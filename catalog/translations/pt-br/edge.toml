@@ -36,7 +36,7 @@ side-effects = "Algumas partes de sites podem não funcionar. O nível não pode
 
 [[tweak]]
 id = "edge.do-not-track"
-title = "Pedir aos sites para não rastrear no Edge"
+title = "Pedir aos sites que não rastreiem você no Edge"
 summary = "O Edge envia uma solicitação Do Not Track em cada página carregada. Os sites decidem se a respeitam."
 
 [[tweak]]
@@ -85,12 +85,12 @@ summary = "Uma nova guia deixa de exibir blocos de sites para abrir, e a caixa d
 [[tweak]]
 id = "edge.search-suggestions"
 title = "Desativar sugestões de pesquisa no Edge"
-summary = "O que você digita na barra de endereços não é mais enviado ao mecanismo de busca para gerar sugestões. Seu histórico e favoritos continuam sendo sugeridos."
+summary = "O que você digita na barra de endereços não é mais enviado ao mecanismo de pesquisa para gerar sugestões. Seu histórico e favoritos continuam sendo sugeridos."
 
 [[tweak]]
 id = "edge.error-page-suggestions"
 title = "Desativar sugestões para páginas que o Edge não encontra"
-summary = "Quando um endereço não funciona, o Edge mostra a página de erro simples em vez de consultar um serviço da Microsoft por páginas parecidas."
+summary = "Quando um endereço não funciona, o Edge mostra a página de erro simples em vez de pedir páginas parecidas a um serviço da Microsoft."
 
 [[tweak]]
 id = "edge.diagnostic-data"
@@ -101,7 +101,7 @@ side-effects = "Entra em vigor quando o Edge é aberto novamente."
 [[tweak]]
 id = "edge.personalization"
 title = "Impedir que a Microsoft use sua navegação no Edge para personalização"
-summary = "A Microsoft deixa de usar o que você navega no Edge para personalizar anúncios, pesquisas, notícias e outros serviços."
+summary = "A Microsoft deixa de usar sua navegação no Edge para personalizar anúncios, pesquisas, notícias e outros serviços."
 
 [[tweak]]
 id = "edge.feedback"
@@ -123,7 +123,7 @@ side-effects = "Entra em vigor quando o Edge é aberto novamente."
 [[tweak]]
 id = "edge.preload"
 title = "Desativar pré-carregamento de páginas no Edge"
-summary = "O Edge deixa de consultar ou se conectar aos sites dos links antes de você abri-los."
+summary = "O Edge deixa de consultar os endereços dos links ou de se conectar aos sites deles antes de você abri-los."
 side-effects = "As páginas podem demorar um pouco mais para abrir."
 
 [[tweak]]
@@ -134,7 +134,7 @@ summary = "Os sites não podem mais verificar se você tem formas de pagamento s
 [[tweak]]
 id = "edge.startup-boost"
 title = "Desativar aumento de inicialização no Edge"
-summary = "O Edge deixa de iniciar quando você entra no Windows e não reinicia em segundo plano após fechar a última janela."
+summary = "O Edge deixa de iniciar quando você entra no Windows e não reinicia em segundo plano depois que você fecha a última janela."
 
 [[tweak]]
 id = "edge.background-mode"
@@ -145,10 +145,10 @@ side-effects = "Extensões e aplicativos que funcionam em segundo plano param qu
 [[tweak]]
 id = "edge.sleeping-tabs"
 title = "Suspender guias sem uso no Edge"
-summary = "Guias que você não usa há algum tempo são suspensas, economizando processador, bateria e memória."
+summary = "Guias que você não usa há algum tempo são suspensas, economizando tempo de processador, bateria e memória."
 
 [[tweak]]
 id = "edge.efficiency-mode"
 title = "Desativar o modo de eficiência no Edge"
-summary = "O Edge deixa de limitar os recursos do PC para prolongar a bateria."
+summary = "O Edge deixa de limitar os recursos do PC para prolongar a duração da bateria."
 side-effects = "O Edge consome mais energia, então a bateria de um notebook acaba mais rápido."

@@ -100,7 +100,7 @@ side-effects = "Prend effet à la prochaine ouverture d'Edge."
 
 [[tweak]]
 id = "edge.personalization"
-title = "Empêcher Microsoft d'utiliser votre navigation dans Edge pour personnaliser"
+title = "Empêcher Microsoft de personnaliser ses services à partir de votre navigation dans Edge"
 summary = "Microsoft n'utilise plus ce que vous consultez dans Edge pour personnaliser les publicités, la recherche, les actualités et ses autres services."
 
 [[tweak]]

@@ -34,7 +34,7 @@ side-effects = "Sans effet sur les éditions autres qu'Enterprise et Education."
 
 [[tweak]]
 id = "other.windows-spotlight"
-title = "Désactiver toutes les fonctionnalités Windows à la une"
+title = "Désactiver toutes les fonctionnalités de Windows à la une"
 summary = "Windows à la une sur l'écran de verrouillage, les conseils Windows et les suggestions associées sont désactivés pour l'utilisateur."
 side-effects = "Sans effet sur les éditions autres qu'Enterprise et Education."
 

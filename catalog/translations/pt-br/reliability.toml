@@ -21,7 +21,7 @@ side-effects = "As atualizações ficam incompletas até alguém reiniciar o PC,
 
 [[tweak]]
 id = "reliability.update-active-hours"
-title = "Limitar reinicializações de atualização entre meia-noite e 6h"
+title = "Restringir reinicializações de atualização ao período entre meia-noite e 6h"
 summary = "O Windows Update não reinicia o PC sozinho entre 6h e meia-noite, então as reinicializações por atualizações acontecem de madrugada."
 side-effects = "O horário ativo definido nas Configurações deixa de valer. Um PC desligado à noite demora mais para concluir atualizações que precisam de reinicialização."
 
@@ -54,13 +54,13 @@ side-effects = "Um PC sem ninguém por perto fica parado após uma falha até al
 id = "reliability.keyboard-crash"
 title = "Permitir forçar uma falha pelo teclado"
 summary = "Segurar a tecla Ctrl direita e pressionar Scroll Lock duas vezes provoca uma falha proposital no PC, permitindo capturar um despejo de um sistema travado."
-risk = "Qualquer pessoa no teclado pode provocar uma falha neste PC de propósito, e um acionamento por engano o interrompe imediatamente e faz perder trabalho não salvo."
+risk = "Qualquer pessoa com acesso ao teclado pode provocar uma falha neste PC de propósito, e um acionamento por engano o interrompe imediatamente e faz perder trabalho não salvo."
 side-effects = "Um despejo de falha só é gravado se os despejos de falha estiverem ativados."
 
 [[tweak]]
 id = "reliability.user-mode-crash-dumps"
-title = "Salvar despejo completo de memória quando um aplicativo trava"
-summary = "Quando um programa trava, o Windows salva um despejo completo de memória dele que um desenvolvedor pode abrir em um depurador."
+title = "Salvar despejo completo de memória quando um aplicativo falha"
+summary = "Quando um programa falha, o Windows salva um despejo completo de memória dele que um desenvolvedor pode abrir em um depurador."
 side-effects = "Cada falha grava um arquivo do tamanho da memória do aplicativo, que pode conter senhas e outros dados privados que ele tinha abertos."
 
 [[tweak]]

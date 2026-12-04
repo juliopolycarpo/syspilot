@@ -31,7 +31,7 @@ side-effects = "Se aplica cuando Edge se vuelve a abrir. Un perfil que ya tiene 
 [[tweak]]
 id = "edge.tracking-prevention-strict"
 title = "Usar la prevención de seguimiento estricta en Edge"
-summary = "Edge bloquea la mayoría de los rastreadores entre sitios, más que con su nivel Equilibrado predeterminado."
+summary = "Edge bloquea la mayoría de los rastreadores entre sitios, más que con su nivel predeterminado, Equilibrada."
 side-effects = "Algunas partes de los sitios podrían no funcionar. El nivel no se puede cambiar en Edge mientras esto esté activado."
 
 [[tweak]]
@@ -90,7 +90,7 @@ summary = "Lo que escribes en la barra de direcciones ya no se envía al motor d
 [[tweak]]
 id = "edge.error-page-suggestions"
 title = "Desactivar las sugerencias para páginas que Edge no encuentra"
-summary = "Cuando una dirección no funciona, Edge muestra su página de error simple en lugar de pedir páginas parecidas a un servicio de Microsoft."
+summary = "Cuando una dirección no funciona, Edge muestra su página de error simple en lugar de pedirle a un servicio de Microsoft páginas parecidas."
 
 [[tweak]]
 id = "edge.diagnostic-data"
@@ -101,7 +101,7 @@ side-effects = "Se aplica cuando Edge se vuelve a abrir."
 [[tweak]]
 id = "edge.personalization"
 title = "Impedir que Microsoft use tu navegación en Edge para personalizar"
-summary = "Microsoft ya no usa lo que navegas en Edge para personalizar anuncios, búsquedas, noticias y sus demás servicios."
+summary = "Microsoft ya no usa tu historial de navegación de Edge para personalizar anuncios, búsquedas, noticias y sus demás servicios."
 
 [[tweak]]
 id = "edge.feedback"

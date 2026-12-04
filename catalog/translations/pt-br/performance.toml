@@ -20,8 +20,8 @@ side-effects = "Gravar clipes e transmitir pela Barra de Jogos deixam de funcion
 
 [[tweak]]
 id = "performance.last-access-time"
-title = "Desativar atualização da data de último acesso"
-summary = "O Windows para de atualizar a data de último acesso dos arquivos, reduzindo gravações no disco. Programas que dependem dessa data podem ver valores desatualizados."
+title = "Desativar atualização da data do último acesso"
+summary = "O Windows para de atualizar a data do último acesso dos arquivos, reduzindo gravações no disco. Programas que dependem dessa data podem ver valores desatualizados."
 side-effects = "Programas que leem a data do último acesso, como algumas ferramentas de backup, podem ver datas desatualizadas."
 
 [[tweak]]

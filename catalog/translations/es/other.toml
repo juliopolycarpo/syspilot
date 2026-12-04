@@ -89,5 +89,5 @@ summary = "Al bloquear el PC se muestra directamente la pantalla de inicio de se
 
 [[tweak]]
 id = "other.game-bar-controller-button"
-title = "Impedir que el botón del mando abra Game Bar"
-summary = "Presionar el botón Xbox de un mando ya no abre Game Bar."
+title = "Impedir que el botón del control abra Game Bar"
+summary = "Presionar el botón Xbox de un control ya no abre Game Bar."
