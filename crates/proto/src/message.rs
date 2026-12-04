@@ -269,7 +269,7 @@ pub enum ActionState {
     /// Windows refuses the change (protected setting or access denied).
     NotEnforceable {
         /// What refused it.
-        reason: String,
+        reason: SystemError,
     },
     /// The target does not exist on this system, so there is nothing to do.
     NotApplicable {
@@ -281,8 +281,92 @@ pub enum ActionState {
     /// Detecting or applying failed unexpectedly.
     Failed {
         /// The error.
+        error: Failure,
+    },
+}
+
+/// What kind of refusal a [`SystemError`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SystemErrorKind {
+    /// Windows refused access.
+    AccessDenied,
+    /// What the operation names isn't there.
+    NotFound,
+    /// The operation didn't finish in time.
+    TimedOut,
+    /// Anything else: the code says what.
+    Other,
+}
+
+/// An operation Windows refused, as data: the app writes a sentence in its
+/// own language and Windows' own text for `code`, and keeps `context`, which
+/// names a registry path or a service, for the Advanced level.
+/// [`fmt::Display`](std::fmt::Display) is the English of the command line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemError {
+    /// The operation and its target, such as `write HKLM\SOFTWARE\X\Value`.
+    pub context: String,
+    /// What kind of refusal it is.
+    pub kind: SystemErrorKind,
+    /// The Win32 error code, or 0 when there is none.
+    pub code: u32,
+}
+
+impl std::fmt::Display for SystemError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self.kind {
+            SystemErrorKind::AccessDenied => "access denied",
+            SystemErrorKind::NotFound => "not found",
+            SystemErrorKind::TimedOut => "timed out",
+            SystemErrorKind::Other => "failed",
+        };
+        write!(f, "{}: {kind}", self.context)?;
+        if self.code != 0 {
+            write!(f, " (error {})", self.code)?;
+        }
+        Ok(())
+    }
+}
+
+/// Why an action couldn't be applied ([`ActionState::Failed`]), as data.
+/// [`fmt::Display`](std::fmt::Display) is the English of the command line
+/// and the history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Failure {
+    /// Windows refused an operation.
+    System(SystemError),
+    /// What a command of a custom action reported, in its own words, such as
+    /// `run C:\x.exe: expected exit code 0 | received: 1`.
+    Stated(String),
+    /// The value that was there couldn't be saved, so nothing was changed.
+    OriginalNotSaved {
+        /// Why the save failed.
         error: String,
     },
+    /// Another entry, applied first, sets the same setting to something else.
+    Clash {
+        /// That entry's ID, so that the app can name it in its language.
+        first_id: String,
+        /// That entry's title, for a custom action, which has no other.
+        first_title: String,
+    },
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::System(error) => error.fmt(f),
+            Self::Stated(text) => f.write_str(text),
+            Self::OriginalNotSaved { error } => {
+                write!(f, "the original value couldn't be saved, so nothing was changed: {error}")
+            }
+            Self::Clash { first_title, .. } => write!(
+                f,
+                "it sets the same setting as {first_title}, but to something else. \
+                 Turn {first_title} off first."
+            ),
+        }
+    }
 }
 
 /// Why an action has nothing to do on this system
@@ -904,7 +988,13 @@ mod tests {
             enabled: true,
             state: ActionState::Contested { retry_in_secs: 120 },
             actions: vec![ActionStatus {
-                state: ActionState::NotEnforceable { reason: "access denied".into() },
+                state: ActionState::NotEnforceable {
+                    reason: SystemError {
+                        context: r"write HKLM\SOFTWARE\X\Value".into(),
+                        kind: SystemErrorKind::AccessDenied,
+                        code: 5,
+                    },
+                },
                 current: "dword:3".into(),
             }],
             drift_count: 4,

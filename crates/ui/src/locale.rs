@@ -21,6 +21,7 @@ use syspilot_proto::win::{
     collect_name, from_wide, machine_subkeys, machine_text, time_zones as time_zones_listed,
     ui_languages, wide,
 };
+use syspilot_text::Language;
 use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Globalization::{
     CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringEx, EnumSystemGeoID,
@@ -261,6 +262,45 @@ pub fn decimal_separator() -> Option<char> {
     characters.next().is_none().then_some(separator)
 }
 
+/// Windows' own message for the Win32 error `code`, in `language` when its
+/// language pack is installed and in Windows' language otherwise, without
+/// the line break Windows ends it with. `None` for a code Windows has no
+/// message for.
+pub fn system_message(code: u32, language: Language) -> Option<String> {
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS, FormatMessageW,
+    };
+    let wanted: u32 = match language {
+        Language::English => 0x0409,
+        Language::PortugueseBrazil => 0x0416,
+        Language::Spanish => 0x0C0A,
+        Language::French => 0x040C,
+    };
+    let mut buffer = [0u16; 1024];
+    // Windows' language (0) when the app's isn't installed: its message is
+    // still better than none.
+    for language_id in [wanted, 0] {
+        // SAFETY: no source or arguments are read (FROM_SYSTEM with
+        // IGNORE_INSERTS); `buffer` is valid for writes of the length passed.
+        let written = unsafe {
+            FormatMessageW(
+                FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                ptr::null(),
+                code,
+                language_id,
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                ptr::null(),
+            )
+        };
+        if written > 0 {
+            let text = String::from_utf16_lossy(&buffer[..written as usize]);
+            return Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        }
+    }
+    None
+}
+
 /// Everything the Time and language page picks from, as this PC has it.
 pub fn region_choices() -> RegionChoices {
     RegionChoices {
@@ -275,6 +315,19 @@ pub fn region_choices() -> RegionChoices {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_has_a_message_for_access_denied_and_none_for_a_code_it_lacks() {
+        for language in Language::ALL {
+            let denied = system_message(5, language);
+            assert!(
+                denied.as_deref().is_some_and(|text| !text.ends_with('\n') && !text.is_empty()),
+                "({language:?} error 5): expected Windows' message, trimmed | received: {denied:?}"
+            );
+        }
+        let unknown = system_message(0x2FFF_FFFF, Language::English);
+        assert_eq!(unknown, None, "(code 0x2FFFFFFF): expected no message | received: {unknown:?}");
+    }
 
     #[test]
     fn time_zones_run_west_to_east() {

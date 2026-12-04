@@ -199,6 +199,7 @@ fn main() {
     if let Some(separator) = locale::decimal_separator() {
         model::use_decimal_separator(separator);
     }
+    model::use_system_messages(locale::system_message);
     if let Err(error) = Reactor::run_component::<App>(launch(&options, arguments)) {
         eprintln!("{error:?}");
         std::process::exit(1);

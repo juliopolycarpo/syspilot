@@ -29,7 +29,9 @@ catalog category and `Tweak.section`; version 7 added `Profile.region`,
 `ServiceStatus.region`, the `region` catalog category and the `ChangeRegion`
 and `ApplyRegion` requests; version 8 added the tuning state `HeldMoved`;
 version 9 made `ActionState::NotApplicable` carry an `Inapplicable` reason
-that the app words in its own language, instead of English text.
+that the app words in its own language, instead of English text; version 10 made
+`NotEnforceable` carry a `SystemError` and `Failed` a `Failure`, for the same
+reason.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first

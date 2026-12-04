@@ -8,6 +8,7 @@ use std::fmt;
 use std::time::Duration;
 
 use syspilot_proto::action::{CommandLine, RegData, RunAs};
+use syspilot_proto::message::{Failure, SystemError, SystemErrorKind};
 
 /// Why an OS operation failed, reduced to what the engine reacts to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +49,28 @@ impl OsError {
     /// after a sentence that is already the failure.
     pub fn stated(context: impl Into<String>) -> Self {
         Self { kind: OsErrorKind::Other, context: context.into(), code: 0, stated: true }
+    }
+}
+
+impl OsError {
+    /// This error as the protocol sends it, for the app to word.
+    pub fn system_error(&self) -> SystemError {
+        let kind = match self.kind {
+            OsErrorKind::AccessDenied => SystemErrorKind::AccessDenied,
+            OsErrorKind::NotFound => SystemErrorKind::NotFound,
+            OsErrorKind::Timeout => SystemErrorKind::TimedOut,
+            OsErrorKind::Other => SystemErrorKind::Other,
+        };
+        SystemError { context: self.context.clone(), kind, code: self.code }
+    }
+
+    /// This error as an action's failure: a stated one keeps its words.
+    pub fn failure(&self) -> Failure {
+        if self.stated {
+            Failure::Stated(self.context.clone())
+        } else {
+            Failure::System(self.system_error())
+        }
     }
 }
 

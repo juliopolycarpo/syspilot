@@ -841,8 +841,8 @@ pub fn version() -> String {
 mod tests {
     use super::*;
     use syspilot_proto::message::{
-        ActionStatus, FanChannelStatus, Feature, HistoryKind, Inapplicable, InfoSection,
-        SystemSummary,
+        ActionStatus, Failure, FanChannelStatus, Feature, HistoryKind, Inapplicable, InfoSection,
+        SystemError, SystemErrorKind, SystemSummary,
     };
     use syspilot_proto::power::{BALANCED_PLAN, PowerPlanStatus};
     use syspilot_proto::region::RegionStatus;
@@ -1534,10 +1534,22 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
             "contested (tries again in 2m 5s)"
         );
         assert_eq!(
-            label(true, ActionState::NotEnforceable { reason: "x".into() }),
+            label(
+                true,
+                ActionState::NotEnforceable {
+                    reason: SystemError {
+                        context: "x".into(),
+                        kind: SystemErrorKind::AccessDenied,
+                        code: 5,
+                    }
+                }
+            ),
             "blocked by Windows"
         );
-        assert_eq!(label(true, ActionState::Failed { error: "x".into() }), "failed");
+        assert_eq!(
+            label(true, ActionState::Failed { error: Failure::Stated("x".into()) }),
+            "failed"
+        );
         assert_eq!(label(true, ActionState::Unknown), "on (not verifiable)");
         assert_eq!(
             label(false, ActionState::NotApplicable { reason: Inapplicable::NoPlanHasSetting }),
