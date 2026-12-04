@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::parse_guid;
 use crate::invalid::{InvalidField, invalid, is_plain_name};
+use crate::message::SystemError;
 
 /// Most languages a user's list may hold.
 pub const MAX_LANGUAGES: usize = 32;
@@ -259,6 +260,194 @@ pub struct UserRegionStatus {
     pub applying: bool,
 }
 
+/// One of the machine's time settings, as a problem names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimePart {
+    /// The time zone.
+    TimeZone,
+    /// Whether Windows sets the time zone automatically.
+    AutoTimeZone,
+    /// Whether Windows sets the time automatically.
+    AutoTime,
+}
+
+impl TimePart {
+    /// The English name, as the history and the command line write it.
+    pub fn english(self) -> &'static str {
+        match self {
+            Self::TimeZone => "the time zone",
+            Self::AutoTimeZone => "setting the time zone automatically",
+            Self::AutoTime => "setting the time automatically",
+        }
+    }
+}
+
+/// One of a user's language settings, as a job sets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UserPart {
+    /// The languages and their keyboards.
+    Languages,
+    /// The default keyboard.
+    DefaultKeyboard,
+    /// Windows' display language.
+    DisplayLanguage,
+    /// The regional format.
+    Format,
+    /// The country or region.
+    Location,
+}
+
+impl UserPart {
+    /// The English name, as the history and the command line write it.
+    pub fn english(self) -> &'static str {
+        match self {
+            Self::Languages => "the languages and keyboards",
+            Self::DefaultKeyboard => "the default keyboard",
+            Self::DisplayLanguage => "the display language",
+            Self::Format => "the regional format",
+            Self::Location => "the country or region",
+        }
+    }
+}
+
+/// `parts` joined as English writes a list: "a", "a and b", "a, b and c".
+fn english_list(parts: &[&str]) -> String {
+    match parts {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Why a job didn't do what it was started for, as data, so that the app
+/// says it in its own language. [`Display`](std::fmt::Display) is the
+/// English of the history and the command line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JobFailure {
+    /// Windows refused a step of a user's job.
+    Refused {
+        /// The step.
+        step: UserPart,
+        /// PowerShell's exit code, which names the step.
+        exit_code: i32,
+    },
+    /// The program ended with a code that says nothing more.
+    ExitCode {
+        /// The program: `PowerShell` or `w32tm`.
+        program: String,
+        /// The code, as the program gives it.
+        code: i64,
+    },
+    /// The user isn't signed in, so the job has nowhere to run.
+    NotSignedIn,
+    /// It was still running after this many seconds and was stopped.
+    TimedOut {
+        /// The limit, in seconds.
+        seconds: u64,
+    },
+    /// It couldn't be started.
+    NotStarted(SystemError),
+    /// Windows can't find `w32tm`.
+    NoW32tm,
+    /// The Windows Time service didn't start.
+    TimeServiceDidNotStart(SystemError),
+    /// The Windows Time service isn't running.
+    TimeServiceStopped,
+    /// No time server answered in time.
+    NoTimeServer,
+    /// The clock is further off than Windows corrects on its own. Trying
+    /// again doesn't help.
+    ClockTooFar,
+}
+
+impl std::fmt::Display for JobFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused { step, exit_code } => {
+                write!(f, "Windows refused {} (PowerShell exit code {exit_code}).", step.english())
+            }
+            Self::ExitCode { program, code } if program == "w32tm" => {
+                write!(f, "w32tm ended with code 0x{:08X}.", *code as u32)
+            }
+            Self::ExitCode { program, code } => write!(f, "{program} ended with code {code}."),
+            Self::NotSignedIn => f.write_str("The user isn't signed in."),
+            Self::TimedOut { seconds } => {
+                write!(f, "It was still running after {seconds} seconds and was stopped.")
+            }
+            Self::NotStarted(error) => write!(f, "It couldn't be started: {error}"),
+            Self::NoW32tm => f.write_str("Windows can't find w32tm."),
+            Self::TimeServiceDidNotStart(error) => {
+                write!(f, "The Windows Time service didn't start: {error}")
+            }
+            Self::TimeServiceStopped => f.write_str("The Windows Time service isn't running."),
+            Self::NoTimeServer => f.write_str("No time server answered in time."),
+            Self::ClockTooFar => f.write_str(
+                "The clock is further off than Windows corrects on its own. Turn on \"Correct the clock however far off it is\" under Clock, restart the PC, then sync again.",
+            ),
+        }
+    }
+}
+
+/// What went wrong reading or keeping the time and language settings, as
+/// data. [`Display`](std::fmt::Display) is the English of the history and
+/// the command line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RegionProblem {
+    /// A time setting couldn't be read.
+    TimeUnread {
+        /// Which.
+        part: TimePart,
+        /// Windows' refusal.
+        error: SystemError,
+    },
+    /// A time setting couldn't be put back.
+    TimeNotPutBack {
+        /// Which.
+        part: TimePart,
+        /// Windows' refusal.
+        error: SystemError,
+    },
+    /// The user's language settings couldn't be read.
+    UserUnread(SystemError),
+    /// The asking account has no session on this PC, as when the app was
+    /// opened as another administrator.
+    NoSession,
+    /// A job didn't set the user's settings.
+    UserNotSet {
+        /// What it was to set.
+        parts: Vec<UserPart>,
+        /// Why it didn't.
+        failure: JobFailure,
+    },
+}
+
+impl std::fmt::Display for RegionProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let capital = |text: &str| {
+            let mut letters = text.chars();
+            letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>())
+        };
+        match self {
+            Self::TimeUnread { part, error } => {
+                write!(f, "{} couldn't be read: {error}", capital(part.english()).unwrap_or_default())
+            }
+            Self::TimeNotPutBack { part, error } => write!(
+                f,
+                "{} couldn't be put back: {error}",
+                capital(part.english()).unwrap_or_default()
+            ),
+            Self::UserUnread(error) => write!(f, "Your language settings couldn't be read: {error}"),
+            Self::NoSession => f.write_str(
+                "Languages, keyboards and the regional format can only be changed for an account that's signed in to this PC. If you opened SysPilot as another administrator, sign in with the account whose settings you want to change.",
+            ),
+            Self::UserNotSet { parts, failure } => {
+                let names: Vec<&str> = parts.iter().map(|part| part.english()).collect();
+                write!(f, "Windows didn't set {}. {failure}", english_list(&names))
+            }
+        }
+    }
+}
+
 /// Syncing the clock with the internet.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ClockStatus {
@@ -268,7 +457,7 @@ pub struct ClockStatus {
     /// since the service started.
     pub synced_unix: Option<u64>,
     /// Why the last sync didn't work, if it didn't.
-    pub problem: Option<String>,
+    pub problem: Option<JobFailure>,
 }
 
 /// The time and language settings as the service sees them. Part of
@@ -292,7 +481,7 @@ pub struct RegionStatus {
     /// stopped putting them back until it is asked to apply them again.
     pub held_back: bool,
     /// What went wrong reading or keeping the settings, if it is still so.
-    pub problem: Option<String>,
+    pub problems: Vec<RegionProblem>,
 }
 
 /// Something to pick, with the name the page shows.

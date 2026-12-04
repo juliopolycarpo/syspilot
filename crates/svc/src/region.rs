@@ -43,15 +43,17 @@ use syspilot_engine::os::{
 };
 use syspilot_proto::message::{ErrorCode, HistoryKind, ServiceError};
 use syspilot_proto::region::{
-    ClockStatus, HELD_BACK_TEXT, Language, MAX_KEYBOARDS, MAX_LANGUAGES, MAX_USERS, RegionChange,
-    RegionConfig, RegionStatus, UserRegion, UserRegionStatus, same_language_tag, validate_location,
-    validate_tag, validate_tip,
+    ClockStatus, HELD_BACK_TEXT, JobFailure, Language, MAX_KEYBOARDS, MAX_LANGUAGES, MAX_USERS,
+    RegionChange, RegionConfig, RegionProblem, RegionStatus, TimePart, UserPart, UserRegion,
+    UserRegionStatus, same_language_tag, validate_location, validate_tag, validate_tip,
 };
 
 /// Why the languages can't be shown or changed for a client with no
 /// session of their own: an app elevated with another administrator's
 /// account, whose jobs would have nowhere to run.
-const NO_SESSION_TEXT: &str = "Languages, keyboards and the regional format can only be changed for an account that's signed in to this PC. If you opened SysPilot as another administrator, sign in with the account whose settings you want to change.";
+fn no_session_text() -> String {
+    RegionProblem::NoSession.to_string()
+}
 
 /// Why a new account's settings can't be kept: the profile keeps at most
 /// [`MAX_USERS`] accounts, and that many are kept.
@@ -80,9 +82,6 @@ fn make_room_for(config: &mut RegionConfig, sid: &str) -> bool {
 const SYNC_RETRY: Duration = Duration::from_secs(60);
 /// How many times a sync SysPilot started on its own is tried again.
 const SYNC_RETRIES: u32 = 3;
-/// Why a sync changed nothing when the clock is further off than Windows
-/// corrects, as after a BIOS reset. Trying again doesn't help.
-pub const CLOCK_TOO_FAR: &str = "The clock is further off than Windows corrects on its own. Turn on \"Correct the clock however far off it is\" under Clock, restart the PC, then sync again.";
 /// What sentences of a problem are joined with.
 const PROBLEM_SEPARATOR: &str = " ";
 
@@ -153,8 +152,8 @@ pub enum RegionJob {
 pub struct RegionOutcome {
     /// The job.
     pub job: RegionJob,
-    /// `Err` says, in words for the user, what didn't happen.
-    pub result: Result<(), String>,
+    /// `Err` says what didn't happen, as data the app words.
+    pub result: Result<(), JobFailure>,
 }
 
 /// Starts jobs.
@@ -195,7 +194,7 @@ struct Queued {
 #[derive(Debug, Default)]
 struct Clock {
     synced_unix: Option<u64>,
-    problem: Option<String>,
+    problem: Option<JobFailure>,
     /// When a sync that failed on its own is tried again.
     retry_at: Option<Instant>,
     /// Tries since the last sync that SysPilot started on its own.
@@ -214,11 +213,11 @@ pub struct RegionKeeper {
     restores: Restores,
     held_back: bool,
     /// What the last attempt to keep the time settings could not put back.
-    problem: Option<String>,
-    /// The failure of `problem` last written to the history.
-    told: Option<String>,
+    problems: Vec<RegionProblem>,
+    /// The failures of `problems` last written to the history.
+    told: Vec<RegionProblem>,
     /// Why a user's last job failed, by upper-case SID.
-    user_problems: HashMap<String, String>,
+    user_problems: HashMap<String, RegionProblem>,
     clock: Clock,
     /// The users with kept settings whose hives were last found loaded, by
     /// upper-case SID: their keys are watched.
@@ -279,6 +278,30 @@ pub fn differences(kept: &UserRegion, now: &UserLanguageSettings) -> UserRegion 
         format: differs(&kept.format, &now.format),
         location: kept.location.filter(|location| now.location != Some(*location)),
     }
+}
+
+/// The parts `settings` sets, in the order a job sets them, for a problem
+/// the app words. The default keyboard goes with the languages.
+fn parts_of(settings: &UserRegion) -> Vec<UserPart> {
+    let mut parts = Vec::new();
+    if !settings.languages.is_empty() {
+        parts.push(UserPart::Languages);
+    }
+    if settings.display_language.is_some() {
+        parts.push(UserPart::DisplayLanguage);
+    }
+    if settings.format.is_some() {
+        parts.push(UserPart::Format);
+    }
+    if settings.location.is_some() {
+        parts.push(UserPart::Location);
+    }
+    parts
+}
+
+/// `problems` in English, one sentence after another, for a history line.
+fn joined(problems: &[RegionProblem]) -> String {
+    problems.iter().map(ToString::to_string).collect::<Vec<_>>().join(PROBLEM_SEPARATOR)
 }
 
 /// The parts of `settings` in words, for a history line or a problem: "the
@@ -443,8 +466,8 @@ impl RegionKeeper {
             waiting: VecDeque::new(),
             restores: Restores::default(),
             held_back: false,
-            problem: None,
-            told: None,
+            problems: Vec::new(),
+            told: Vec::new(),
             user_problems: HashMap::new(),
             clock: Clock::default(),
             signed_in: BTreeSet::new(),
@@ -490,22 +513,20 @@ impl RegionKeeper {
     /// with `sid`, if known. Reads the system. A read that fails leaves its
     /// value out and is named in the problem.
     pub fn status(&self, sid: Option<&str>) -> RegionStatus {
-        let mut problems: Vec<String> = self.problem.iter().cloned().collect();
-        let mut unread = |what: &str, error: OsError| {
-            problems.push(format!("{what} couldn't be read: {error}"));
+        let mut problems = self.problems.clone();
+        let mut unread = |part: TimePart, error: OsError| {
+            problems.push(RegionProblem::TimeUnread { part, error: error.system_error() });
         };
         let time_zone =
-            self.system.time_zone().map_err(|error| unread("The time zone", error)).ok();
+            self.system.time_zone().map_err(|error| unread(TimePart::TimeZone, error)).ok();
         let auto_time_zone = self
             .system
             .auto_time_zone()
-            .map_err(|error| unread("Setting the time zone automatically", error))
+            .map_err(|error| unread(TimePart::AutoTimeZone, error))
             .ok();
-        let auto_time = self
-            .system
-            .auto_time()
-            .map_err(|error| unread("Setting the time automatically", error))
-            .ok();
+        let auto_time =
+            self.system.auto_time().map_err(|error| unread(TimePart::AutoTime, error)).ok();
+        let mut unread_user = None;
         let mut no_session = false;
         let user = sid.and_then(|sid| match self.system.user_settings(sid) {
             Ok(now) => Some(UserRegionStatus {
@@ -523,12 +544,13 @@ impl RegionKeeper {
                 None
             }
             Err(error) => {
-                unread("Your language settings", error);
+                unread_user = Some(RegionProblem::UserUnread(error.system_error()));
                 None
             }
         });
+        problems.extend(unread_user);
         if no_session {
-            problems.push(NO_SESSION_TEXT.to_owned());
+            problems.push(RegionProblem::NoSession);
         }
         if let Some(problem) = sid.and_then(|sid| self.user_problems.get(&sid.to_ascii_uppercase()))
         {
@@ -545,7 +567,7 @@ impl RegionKeeper {
                 problem: self.clock.problem.clone(),
             },
             held_back: self.held_back,
-            problem: (!problems.is_empty()).then(|| problems.join(PROBLEM_SEPARATOR)),
+            problems,
         }
     }
 
@@ -675,7 +697,7 @@ impl RegionKeeper {
         match self.system.user_settings(sid) {
             Ok(_) => {}
             Err(error) if error.kind == OsErrorKind::NotFound => {
-                return Err(refused(ErrorCode::NotFound, NO_SESSION_TEXT.to_owned()));
+                return Err(refused(ErrorCode::NotFound, no_session_text()));
             }
             Err(error) => return Err(failed("find your language settings", &error)),
         }
@@ -753,7 +775,7 @@ impl RegionKeeper {
         // shows as applying.
         let before = (
             self.held_back,
-            self.problem.clone(),
+            self.problems.clone(),
             self.syncing(),
             self.running.clone(),
             self.waiting.clone(),
@@ -788,7 +810,7 @@ impl RegionKeeper {
         // Compared in place: only the snapshot above is copied.
         let (held_back, problem, syncing, running, waiting) = before;
         held_back != self.held_back
-            || problem != self.problem
+            || problem != self.problems
             || syncing != self.syncing()
             || running != self.running
             || waiting != self.waiting
@@ -829,10 +851,11 @@ impl RegionKeeper {
             match self.system.auto_time_zone() {
                 Ok(now) if now == on => {}
                 _ => match self.system.set_auto_time_zone(on) {
-                    Ok(()) => put_back.push("setting the time zone automatically"),
-                    Err(error) => failures.push(format!(
-                        "Setting the time zone automatically couldn't be put back: {error}"
-                    )),
+                    Ok(()) => put_back.push(TimePart::AutoTimeZone.english()),
+                    Err(error) => failures.push(RegionProblem::TimeNotPutBack {
+                        part: TimePart::AutoTimeZone,
+                        error: error.system_error(),
+                    }),
                 },
             }
         }
@@ -840,10 +863,11 @@ impl RegionKeeper {
             match self.system.time_zone() {
                 Ok(now) if now == *id => {}
                 _ => match self.system.set_time_zone(id) {
-                    Ok(()) => put_back.push("the time zone"),
-                    Err(error) => {
-                        failures.push(format!("The time zone couldn't be put back: {error}"));
-                    }
+                    Ok(()) => put_back.push(TimePart::TimeZone.english()),
+                    Err(error) => failures.push(RegionProblem::TimeNotPutBack {
+                        part: TimePart::TimeZone,
+                        error: error.system_error(),
+                    }),
                 },
             }
         }
@@ -851,10 +875,11 @@ impl RegionKeeper {
             match self.system.auto_time() {
                 Ok(now) if now == on => {}
                 _ => match self.system.set_auto_time(on) {
-                    Ok(()) => put_back.push("setting the time automatically"),
-                    Err(error) => failures.push(format!(
-                        "Setting the time automatically couldn't be put back: {error}"
-                    )),
+                    Ok(()) => put_back.push(TimePart::AutoTime.english()),
+                    Err(error) => failures.push(RegionProblem::TimeNotPutBack {
+                        part: TimePart::AutoTime,
+                        error: error.system_error(),
+                    }),
                 },
             }
         }
@@ -865,7 +890,7 @@ impl RegionKeeper {
             }
             self.events.push(RegionEvent { kind: HistoryKind::Restored, detail });
         }
-        self.set_problem((!failures.is_empty()).then(|| failures.join(PROBLEM_SEPARATOR)));
+        self.set_problems(failures);
         !put_back.is_empty()
     }
 
@@ -896,15 +921,14 @@ impl RegionKeeper {
         true
     }
 
-    /// Makes `problem` the one the status shows, told once as a line.
-    fn set_problem(&mut self, problem: Option<String>) {
-        if let Some(text) = &problem
-            && self.told.as_ref() != Some(text)
-        {
-            self.events.push(RegionEvent { kind: HistoryKind::Failed, detail: text.clone() });
+    /// Makes `problems` the ones the status shows, told once as a line.
+    fn set_problems(&mut self, problems: Vec<RegionProblem>) {
+        if !problems.is_empty() && self.told != problems {
+            let detail = joined(&problems);
+            self.events.push(RegionEvent { kind: HistoryKind::Failed, detail });
         }
-        self.told.clone_from(&problem);
-        self.problem = problem;
+        self.told.clone_from(&problems);
+        self.problems = problems;
     }
 
     /// Queues `job` and starts it if nothing runs. A sync already waiting
@@ -979,14 +1003,14 @@ impl RegionKeeper {
                 }
                 look_at = Some(RegionTrigger::Changed(Some(sid.clone())));
             }
-            (RegionJob::User { sid, settings }, Err(problem)) => {
-                let text = format!("Windows didn't set {}. {problem}", what_it_sets(settings));
+            (RegionJob::User { sid, settings }, Err(failure)) => {
+                let problem = RegionProblem::UserNotSet { parts: parts_of(settings), failure };
                 let key = sid.to_ascii_uppercase();
-                if running.cause.is_some() && self.user_problems.get(&key) != Some(&text) {
-                    self.events
-                        .push(RegionEvent { kind: HistoryKind::Failed, detail: text.clone() });
+                if running.cause.is_some() && self.user_problems.get(&key) != Some(&problem) {
+                    let detail = problem.to_string();
+                    self.events.push(RegionEvent { kind: HistoryKind::Failed, detail });
                 }
-                self.user_problems.insert(key, text);
+                self.user_problems.insert(key, problem);
             }
             (RegionJob::SyncClock, Ok(())) => {
                 self.clock = Clock { synced_unix: Some(unix_secs), ..Clock::default() };
@@ -997,13 +1021,12 @@ impl RegionKeeper {
             }
             (RegionJob::SyncClock, Err(problem)) => {
                 let text = format!("The clock couldn't be synced. {problem}");
+                let too_far = problem == JobFailure::ClockTooFar;
                 // A retry carries its cause; a sync the user asked for has
                 // none, even with a retry pending, and leaves that retry be.
                 match running.cause {
                     // Started on its own: the network may not be up yet.
-                    Some(cause)
-                        if self.clock.retries < SYNC_RETRIES && problem != CLOCK_TOO_FAR =>
-                    {
+                    Some(cause) if self.clock.retries < SYNC_RETRIES && !too_far => {
                         self.clock.retry_at = Some(now + SYNC_RETRY * 2u32.pow(self.clock.retries));
                         self.clock.retries += 1;
                         self.clock.retry_cause = Some(cause);
@@ -1019,7 +1042,7 @@ impl RegionKeeper {
                     }
                     None => {}
                 }
-                self.clock.problem = Some(text);
+                self.clock.problem = Some(problem);
             }
         }
         self.start_next();
@@ -1188,14 +1211,14 @@ mod tests {
         keeper: &mut RegionKeeper,
         config: &RegionConfig,
         job: RegionJob,
-        result: Result<(), String>,
+        result: Result<(), JobFailure>,
         now: Instant,
     ) -> bool {
         keeper.finished(RegionOutcome { job, result }, config, now, 1_800_000_000)
     }
 
     /// Ends `job` while nothing is kept, so that no look at the user follows.
-    fn end(keeper: &mut RegionKeeper, job: RegionJob, result: Result<(), String>) -> bool {
+    fn end(keeper: &mut RegionKeeper, job: RegionJob, result: Result<(), JobFailure>) -> bool {
         end_at(keeper, &RegionConfig::default(), job, result, Instant::now())
     }
 
@@ -1519,14 +1542,23 @@ mod tests {
             .change(RegionChange::Format("en-US".into()), &RegionConfig::default(), Some(SID))
             .unwrap();
         let job = user_job(UserRegion { format: Some("en-US".into()), ..UserRegion::default() });
-        end(&mut keeper, job, Err("PowerShell ended with code 14.".into()));
-        let problem = keeper.status(Some(SID)).problem.unwrap_or_default();
+        end(&mut keeper, job, Err(JobFailure::ExitCode { program: "PowerShell".into(), code: 14 }));
+        let problems = keeper.status(Some(SID)).problems;
         assert_eq!(
-            problem, "Windows didn't set the regional format. PowerShell ended with code 14.",
+            problems,
+            [RegionProblem::UserNotSet {
+                parts: vec![UserPart::Format],
+                failure: JobFailure::ExitCode { program: "PowerShell".into(), code: 14 },
+            }],
             "(status problem): expected the failed step, then the reason"
         );
+        assert_eq!(
+            problems[0].to_string(),
+            "Windows didn't set the regional format. PowerShell ended with code 14.",
+            "(history wording): expected the failed step, then the reason"
+        );
         assert!(
-            keeper.status(Some(OTHER_SID)).problem.is_none(),
+            keeper.status(Some(OTHER_SID)).problems.is_empty(),
             "(other user): expected no problem"
         );
         assert_eq!(told(&mut keeper), [], "(history): expected nothing for a change on the page");
@@ -1801,7 +1833,13 @@ mod tests {
         keeper.trigger(&RegionTrigger::Changed(Some(SID.into())), &config, now);
         change_externally(&system, |user| user.location = Some(244));
         let job = runner.started().last().cloned().expect("(jobs): expected one started");
-        end_at(&mut keeper, &config, job, Err("PowerShell ended with code 14.".into()), now);
+        end_at(
+            &mut keeper,
+            &config,
+            job,
+            Err(JobFailure::ExitCode { program: "PowerShell".into(), code: 14 }),
+            now,
+        );
         assert_eq!(
             runner.started().len(),
             1,
@@ -2036,15 +2074,15 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             (refusal.code, refusal.message.as_str()),
-            (ErrorCode::NotFound, NO_SESSION_TEXT),
+            (ErrorCode::NotFound, no_session_text().as_str()),
             "(change for an account with no session): expected it refused"
         );
         assert!(runner.started().is_empty(), "(refused change): expected no job");
         let status = keeper.status(Some(SID));
         assert_eq!(status.user, None, "(status): expected no language settings");
         assert_eq!(
-            status.problem.as_deref(),
-            Some(NO_SESSION_TEXT),
+            status.problems,
+            [RegionProblem::NoSession],
             "(status): expected the reason named"
         );
     }
@@ -2213,7 +2251,7 @@ mod tests {
         let config = RegionConfig { sync_clock: true, ..RegionConfig::default() };
         let now = Instant::now();
         keeper.trigger(&RegionTrigger::Boot, &config, now);
-        let problem = Err("No time server answered.".to_owned());
+        let problem = Err(JobFailure::NoTimeServer);
         let mut waits = Vec::new();
         for _ in 0..=SYNC_RETRIES {
             keeper.finished(
@@ -2240,7 +2278,7 @@ mod tests {
             told(&mut keeper),
             [(
                 HistoryKind::Failed,
-                "The clock couldn't be synced. No time server answered.".into()
+                "The clock couldn't be synced. No time server answered in time.".into()
             )],
             "(history): expected one failed line, once the retries ran out"
         );
@@ -2289,7 +2327,7 @@ mod tests {
         let now = Instant::now();
         keeper.trigger(&RegionTrigger::Boot, &config, now);
         let refused =
-            RegionOutcome { job: RegionJob::SyncClock, result: Err(CLOCK_TOO_FAR.into()) };
+            RegionOutcome { job: RegionJob::SyncClock, result: Err(JobFailure::ClockTooFar) };
         keeper.finished(refused, &config, now, 0);
         assert_eq!(
             keeper.next_wake(now),
@@ -2299,7 +2337,10 @@ mod tests {
         assert_eq!(runner.started().len(), 1, "(jobs): expected only the first sync");
         assert_eq!(
             told(&mut keeper),
-            [(HistoryKind::Failed, format!("The clock couldn't be synced. {CLOCK_TOO_FAR}"))],
+            [(
+                HistoryKind::Failed,
+                format!("The clock couldn't be synced. {}", JobFailure::ClockTooFar)
+            )],
             "(history): expected one failed line naming the clock as too far off"
         );
     }
@@ -2312,10 +2353,8 @@ mod tests {
         config.sync_clock = true;
         let now = Instant::now();
         keeper.trigger(&RegionTrigger::Boot, &config, now);
-        let failed = || RegionOutcome {
-            job: RegionJob::SyncClock,
-            result: Err("No time server answered.".into()),
-        };
+        let failed =
+            || RegionOutcome { job: RegionJob::SyncClock, result: Err(JobFailure::NoTimeServer) };
         for _ in 0..=SYNC_RETRIES {
             keeper.finished(failed(), &config, now, 0);
             keeper.run_due(now + Duration::from_secs(3600));
@@ -2411,7 +2450,7 @@ mod tests {
     fn a_sync_the_user_asked_for_is_not_tried_again() {
         let (_, _, mut keeper) = keeper();
         keeper.change(RegionChange::SyncNow, &RegionConfig::default(), None).unwrap();
-        end(&mut keeper, RegionJob::SyncClock, Err("No time server answered.".into()));
+        end(&mut keeper, RegionJob::SyncClock, Err(JobFailure::NoTimeServer));
         assert_eq!(
             keeper.next_wake(Instant::now()),
             None,
@@ -2419,8 +2458,8 @@ mod tests {
         );
         let status = keeper.status(None);
         assert_eq!(
-            status.clock.problem.as_deref(),
-            Some("The clock couldn't be synced. No time server answered."),
+            status.clock.problem,
+            Some(JobFailure::NoTimeServer),
             "(status problem): expected the clock named, then the reason"
         );
         assert_eq!(
@@ -2436,10 +2475,8 @@ mod tests {
         let config = RegionConfig { sync_clock: true, ..RegionConfig::default() };
         let now = Instant::now();
         keeper.trigger(&RegionTrigger::Boot, &config, now);
-        let failed = || RegionOutcome {
-            job: RegionJob::SyncClock,
-            result: Err("No time server answered.".into()),
-        };
+        let failed =
+            || RegionOutcome { job: RegionJob::SyncClock, result: Err(JobFailure::NoTimeServer) };
         keeper.finished(failed(), &config, now, 0);
         keeper.change(RegionChange::SyncNow, &config, None).unwrap();
         assert_eq!(runner.started().len(), 2, "(sync now): expected it started");
@@ -2609,9 +2646,12 @@ mod tests {
             status.auto_time, None,
             "(automatic time): expected none while it can't be read"
         );
-        let problem = status.problem.unwrap_or_default();
+        let problem = status.problems.iter().map(ToString::to_string).collect::<String>();
         assert!(
-            problem.starts_with("Setting the time automatically couldn't be read"),
+            matches!(
+                status.problems.as_slice(),
+                [RegionProblem::TimeUnread { part: TimePart::AutoTime, .. }]
+            ) && problem.starts_with("Setting the time automatically couldn't be read"),
             "(status problem): expected the setting named as unread | received: {problem}"
         );
         system.stop_failing(RegionPart::AutoTime);
@@ -2628,9 +2668,10 @@ mod tests {
         system.fail(RegionPart::User);
         let status = keeper.status(Some(SID));
         assert_eq!(status.user, None, "(user settings): expected none while they can't be read");
-        let problem = status.problem.unwrap_or_default();
+        let problem = status.problems.iter().map(ToString::to_string).collect::<String>();
         assert!(
-            problem.starts_with("Your language settings couldn't be read"),
+            matches!(status.problems.as_slice(), [RegionProblem::UserUnread(_)])
+                && problem.starts_with("Your language settings couldn't be read"),
             "(status problem): expected the settings named as unread, not a missing session \
              | received: {problem}"
         );

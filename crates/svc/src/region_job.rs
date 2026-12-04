@@ -16,10 +16,10 @@ use std::time::Duration;
 use syspilot_engine::os::{Launcher, OsError, OsErrorKind, TimeAndLanguage};
 use syspilot_engine::win::{WinLauncher, WinTimeAndLanguage, start_service};
 use syspilot_proto::action::{CommandLine, RunAs};
-use syspilot_proto::region::UserRegion;
+use syspilot_proto::region::{JobFailure, UserPart, UserRegion};
 
 use crate::events::{Event, EventQueue};
-use crate::region::{CLOCK_TOO_FAR, RegionJob, RegionOutcome, RegionRunner};
+use crate::region::{RegionJob, RegionOutcome, RegionRunner};
 
 /// Windows PowerShell 5.1, which every Windows has and whose International
 /// module is the one Microsoft documents.
@@ -37,12 +37,12 @@ const SYNC_TIMEOUT: Duration = Duration::from_secs(60);
 const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(30);
 /// What each step of the script is about, by the exit code it ends with
 /// when it fails, from 11.
-const STEPS: [&str; 5] = [
-    "the languages and keyboards",
-    "the default keyboard",
-    "the display language",
-    "the regional format",
-    "the country or region",
+const STEPS: [UserPart; 5] = [
+    UserPart::Languages,
+    UserPart::DefaultKeyboard,
+    UserPart::DisplayLanguage,
+    UserPart::Format,
+    UserPart::Location,
 ];
 /// The code `w32tm` ends with when no time server answered in time
 /// (`HRESULT_FROM_WIN32(ERROR_TIMEOUT)`).
@@ -186,37 +186,32 @@ pub fn powershell_command(script: &str) -> CommandLine {
 }
 
 /// What a user's job ending with `code` means for the user.
-fn user_job_result(code: i32) -> Result<(), String> {
+fn user_job_result(code: i32) -> Result<(), JobFailure> {
     match code {
         0 => Ok(()),
-        11..=15 => {
-            let step = STEPS[(code - 11) as usize];
-            Err(format!("Windows refused {step} (PowerShell exit code {code})."))
-        }
-        other => Err(format!("PowerShell ended with code {other}.")),
+        11..=15 => Err(JobFailure::Refused { step: STEPS[(code - 11) as usize], exit_code: code }),
+        other => Err(JobFailure::ExitCode { program: "PowerShell".into(), code: i64::from(other) }),
     }
 }
 
 /// What a launch that failed means for the user. `not_found` says what a
 /// [`OsErrorKind::NotFound`] means for this launch: a user with no session
 /// for a user's job, a missing program for a sync.
-fn launch_problem(error: &OsError, timeout: Duration, not_found: &str) -> String {
+fn launch_problem(error: &OsError, timeout: Duration, not_found: JobFailure) -> JobFailure {
     match error.kind {
-        OsErrorKind::NotFound => not_found.to_owned(),
-        OsErrorKind::Timeout => {
-            format!("It was still running after {} seconds and was stopped.", timeout.as_secs())
-        }
-        _ => format!("It couldn't be started: {error}"),
+        OsErrorKind::NotFound => not_found,
+        OsErrorKind::Timeout => JobFailure::TimedOut { seconds: timeout.as_secs() },
+        _ => JobFailure::NotStarted(error.system_error()),
     }
 }
 
 /// What `w32tm /resync` ending with `code` means for the user.
-fn sync_result(code: i32) -> Result<(), String> {
+fn sync_result(code: i32) -> Result<(), JobFailure> {
     match code as u32 {
         0 => Ok(()),
-        SYNC_TIMED_OUT => Err("No time server answered in time.".to_owned()),
-        SYNC_SERVICE_NOT_RUNNING => Err("The Windows Time service isn't running.".to_owned()),
-        other => Err(format!("w32tm ended with code 0x{other:08X}.")),
+        SYNC_TIMED_OUT => Err(JobFailure::NoTimeServer),
+        SYNC_SERVICE_NOT_RUNNING => Err(JobFailure::TimeServiceStopped),
+        other => Err(JobFailure::ExitCode { program: "w32tm".into(), code: i64::from(other) }),
     }
 }
 
@@ -227,14 +222,14 @@ pub fn run_job(
     job: &RegionJob,
     launcher: &dyn Launcher,
     system: &dyn TimeAndLanguage,
-) -> Result<(), String> {
+) -> Result<(), JobFailure> {
     match job {
         RegionJob::User { sid, settings } => {
             let command = powershell_command(&user_script(settings));
             match launcher.run_as_user(sid, &command, USER_JOB_TIMEOUT) {
                 Ok(code) => user_job_result(code),
                 Err(error) => {
-                    Err(launch_problem(&error, USER_JOB_TIMEOUT, "The user isn't signed in."))
+                    Err(launch_problem(&error, USER_JOB_TIMEOUT, JobFailure::NotSignedIn))
                 }
             }
         }
@@ -243,11 +238,9 @@ pub fn run_job(
             match launcher.run(&command, RunAs::System, SYNC_TIMEOUT) {
                 // A refusal the log can't confirm is taken as a sync: the
                 // log is only read to explain a clock left as it was.
-                Ok(0) if system.correction_refused() == Ok(true) => Err(CLOCK_TOO_FAR.to_owned()),
+                Ok(0) if system.correction_refused() == Ok(true) => Err(JobFailure::ClockTooFar),
                 Ok(code) => sync_result(code),
-                Err(error) => {
-                    Err(launch_problem(&error, SYNC_TIMEOUT, "Windows can't find w32tm."))
-                }
+                Err(error) => Err(launch_problem(&error, SYNC_TIMEOUT, JobFailure::NoW32tm)),
             }
         }
     }
@@ -275,7 +268,7 @@ impl RegionRunner for ProcessRegionRunner {
                 // `w32tm` only talks to the service, which a PC that isn't
                 // in a domain starts on demand.
                 start_service(TIME_SERVICE, SERVICE_START_TIMEOUT)
-                    .map_err(|error| format!("The Windows Time service didn't start: {error}"))
+                    .map_err(|error| JobFailure::TimeServiceDidNotStart(error.system_error()))
                     .and_then(|()| run(&job))
             } else {
                 run(&job)
@@ -445,8 +438,14 @@ mod tests {
         let job = RegionJob::User { sid: SID.into(), settings: everything() };
         let problem = run_job(&job, &launcher, &system).unwrap_err();
         assert_eq!(
-            problem, "Windows refused the regional format (PowerShell exit code 14).",
+            problem,
+            JobFailure::Refused { step: UserPart::Format, exit_code: 14 },
             "(failed job): expected the step that failed and the exit code"
+        );
+        assert_eq!(
+            problem.to_string(),
+            "Windows refused the regional format (PowerShell exit code 14).",
+            "(failed job, history): expected the English sentence"
         );
         let launched = launcher.launched();
         assert_eq!(launched[0].user.as_deref(), Some(SID), "(job): expected to run as the user");
@@ -462,7 +461,7 @@ mod tests {
         let job = RegionJob::User { sid: SID.into(), settings: everything() };
         assert_eq!(
             run_job(&job, &launcher, &system),
-            Err("The user isn't signed in.".into()),
+            Err(JobFailure::NotSignedIn),
             "(user not logged on): expected a message saying they aren't signed in"
         );
     }
@@ -475,12 +474,13 @@ mod tests {
         launcher.script(W32TM, Ok(0x8000_4005_u32 as i32));
         assert_eq!(
             run_job(&RegionJob::SyncClock, &launcher, &system),
-            Err("No time server answered in time.".into()),
+            Err(JobFailure::NoTimeServer),
             "(w32tm timed out): expected the plain-language timeout message"
         );
+        let unknown = run_job(&RegionJob::SyncClock, &launcher, &system).unwrap_err();
         assert_eq!(
-            run_job(&RegionJob::SyncClock, &launcher, &system),
-            Err("w32tm ended with code 0x80004005.".into()),
+            unknown.to_string(),
+            "w32tm ended with code 0x80004005.",
             "(w32tm unknown code): expected the code in hexadecimal"
         );
         assert_eq!(
@@ -505,7 +505,7 @@ mod tests {
         launcher.script(W32TM, Err(missing));
         assert_eq!(
             run_job(&RegionJob::SyncClock, &launcher, &system),
-            Err("Windows can't find w32tm.".into()),
+            Err(JobFailure::NoW32tm),
             "(w32tm not found): expected the program named, not a user"
         );
     }
@@ -518,7 +518,7 @@ mod tests {
         system.refuse_corrections(true);
         assert_eq!(
             run_job(&RegionJob::SyncClock, &launcher, &system),
-            Err(CLOCK_TOO_FAR.into()),
+            Err(JobFailure::ClockTooFar),
             "(refused correction): expected the clock named as too far off"
         );
         system.refuse_corrections(false);

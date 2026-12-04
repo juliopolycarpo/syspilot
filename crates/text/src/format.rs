@@ -101,6 +101,17 @@ pub fn up_to_date_checked(language: Language, now_unix: u64, checked_unix: u64) 
     }
 }
 
+/// `items` joined as `language` writes a list: "a", "a and b", "a, b and
+/// c", with no comma before the last.
+pub fn list(language: Language, items: &[&str]) -> String {
+    let and = language.pick(Text { en: "and", pt_br: "e", es: "y", fr: "et" });
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} {and} {last}", rest.join(", ")),
+    }
+}
+
 /// Sentence for a tweak that drifted and was put back `count` times.
 pub fn restored_times(language: Language, count: u32) -> String {
     let once = is_singular(language, u64::from(count));
@@ -127,6 +138,16 @@ pub fn restored_times(language: Language, count: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_joins_its_last_item_with_the_language_s_and() {
+        assert_eq!(list(Language::English, &[]), "");
+        assert_eq!(list(Language::French, &["a"]), "a");
+        assert_eq!(list(Language::PortugueseBrazil, &["a", "b"]), "a e b");
+        assert_eq!(list(Language::Spanish, &["a", "b", "c"]), "a, b y c");
+        assert_eq!(list(Language::French, &["a", "b", "c"]), "a, b et c");
+        assert_eq!(list(Language::English, &["a", "b", "c"]), "a, b and c");
+    }
 
     #[test]
     fn duration_keeps_the_two_most_significant_units() {

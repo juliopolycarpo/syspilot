@@ -629,7 +629,8 @@ pub fn inapplicable_text(reason: &Inapplicable, language: Language) -> String {
     }
 }
 
-fn sentence(text: &str) -> String {
+/// `text` as a sentence: a capital first letter and a full stop at the end.
+pub(crate) fn sentence(text: &str) -> String {
     let mut characters = text.trim().chars();
     let Some(first) = characters.next() else { return String::new() };
     let mut out: String = first.to_uppercase().chain(characters).collect();

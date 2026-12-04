@@ -153,7 +153,8 @@ fn date_and_time(app: &App, region: &RegionStatus, context: &ViewContext<App>) -
             widgets::dim(region_model::clock_text(&region.clock, now, language)),
         ),
     ];
-    if let Some(problem) = &region.clock.problem {
+    if let Some(failure) = &region.clock.problem {
+        let problem = region_model::clock_problem_text(failure, language);
         let caution = widgets::toned(widgets::body(problem), Tone::Caution, app.palette);
         clock_text.push(KeyedView::new("problem", caution));
     }
@@ -559,10 +560,10 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             ),
         ));
     }
-    if let Some(problem) = &region.problem {
+    if let Some(problem) = region_model::problems_text(&region.problems, language) {
         content.push(KeyedView::new(
             "problem",
-            widgets::banner(Tone::Bad, app.palette, problem.clone(), None),
+            widgets::banner(Tone::Bad, app.palette, problem, None),
         ));
     }
     content.extend(date_and_time(app, region, context));
