@@ -91,11 +91,11 @@ the Advanced level, fans and graphics card tuning. The
 The app speaks English, Português (Brasil), Español and Français. It follows
 Windows' display language, or the one you pick in Settings.
 
-To look around without changing anything, run `syspilot --demo`: made-up
-data, no service, no administrator rights.
+To look around without changing anything, run `syspilot --demo` from
+`C:\Program Files\SysPilot`: made-up data, no service, no administrator rights.
 
-The command line reads everything the app shows and changes your settings,
-from an elevated terminal:
+The command line, `syspilot-svc` in the same folder, reads everything the app
+shows and changes your settings, from an elevated terminal:
 
 ```console
 > syspilot-svc list
@@ -127,8 +127,10 @@ accepts; start from the defaults and move in small steps
   [roadmap](docs/roadmap.md).
 
 SysPilot is written in Rust. The privileged service and its workers are
-separate from the app, which only talks to them over a local pipe; anyone
-signed in can read, and only an elevated administrator can change anything.
+separate from the app, which talks to the service over a local pipe and reads
+sensor values from a read-only shared section. Anyone signed in can see the
+state; only an elevated administrator can change anything or read the history
+and custom actions.
 
 ## License
 
