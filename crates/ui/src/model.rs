@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use syspilot_proto::catalog::{Catalog, Category, Level, Reboot, Tweak};
@@ -1247,14 +1247,37 @@ pub fn reading_text(value: Option<f64>, kind: SensorKind) -> String {
     match kind {
         SensorKind::Data => bytes_text(value),
         SensorKind::Throughput => format!("{}/s", bytes_text(value)),
-        SensorKind::Frequency if value >= 1000.0 => format!("{:.2} GHz", value / 1000.0),
-        SensorKind::Voltage => format!("{value:.3} V"),
+        SensorKind::Frequency if value >= 1000.0 => {
+            format!("{} GHz", decimal(value / 1000.0, 2))
+        }
+        SensorKind::Voltage => format!("{} V", decimal(value, 3)),
         SensorKind::Temperature | SensorKind::Load | SensorKind::Duty | SensorKind::Level => {
             format!("{value:.0} {}", kind.unit())
         }
         _ if value.abs() >= 100.0 => format!("{value:.0} {}", kind.unit()),
-        _ => format!("{value:.1} {}", kind.unit()),
+        _ => format!("{} {}", decimal(value, 1), kind.unit()),
     }
+}
+
+/// The decimal separator of the user's regional format, set once at start
+/// by [`use_decimal_separator`]. Unset, as in the tests, numbers keep `.`.
+static DECIMAL_SEPARATOR: OnceLock<char> = OnceLock::new();
+
+/// Writes numbers with `separator` from now on: the one the user's regional
+/// format has, as Windows writes numbers. The first call wins.
+pub fn use_decimal_separator(separator: char) {
+    // A second call changes nothing: the format is read once, at start.
+    let _ = DECIMAL_SEPARATOR.set(separator);
+}
+
+/// `value` with `places` decimals and the regional decimal separator.
+fn decimal(value: f64, places: usize) -> String {
+    with_separator(&format!("{value:.places$}"), DECIMAL_SEPARATOR.get().copied().unwrap_or('.'))
+}
+
+/// `number`, written with `.`, written with `separator` instead.
+fn with_separator(number: &str, separator: char) -> String {
+    number.replace('.', separator.encode_utf8(&mut [0; 4]))
 }
 
 /// `1.5 GB`, `512 MB`: binary multiples with Windows' labels.
@@ -1269,7 +1292,7 @@ pub fn bytes_text(bytes: f64) -> String {
     if unit == 0 || value >= 100.0 {
         format!("{value:.0} {}", UNITS[unit])
     } else {
-        format!("{value:.1} {}", UNITS[unit])
+        format!("{} {}", decimal(value, 1), UNITS[unit])
     }
 }
 
@@ -3475,6 +3498,21 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             assert_eq!(more_readings_note(count, Language::English), english);
             assert_eq!(more_readings_note(count, Language::PortugueseBrazil), portuguese);
         }
+    }
+
+    #[test]
+    fn a_decimal_takes_the_separator_of_the_regional_format() {
+        for (number, separator, expected) in
+            [("1.5", ',', "1,5"), ("3.60", '.', "3.60"), ("1.200", '٫', "1٫200"), ("41", ',', "41")]
+        {
+            assert_eq!(
+                with_separator(number, separator),
+                expected,
+                "({number} with {separator:?}): expected {expected:?}"
+            );
+        }
+        // The tests set no separator, so numbers keep the point.
+        assert_eq!(decimal(1.25, 1), "1.2", "(no separator set): expected a point");
     }
 
     #[test]
