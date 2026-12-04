@@ -207,9 +207,9 @@ impl App {
         if !self.can_edit_languages() {
             return;
         }
-        match self
-            .with_user(|choices, user| Some(region_model::edit_languages(choices, user, edit)))
-        {
+        match self.with_user(|choices, user| {
+            Some(region_model::edit_languages(choices, user, edit, self.language))
+        }) {
             Some(Ok(Some(change))) => {
                 self.send(
                     Some(LANGUAGES_EDIT.to_owned()),

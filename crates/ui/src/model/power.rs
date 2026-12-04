@@ -9,6 +9,7 @@ use syspilot_proto::power::{
     HIBERNATE_ACTION, POWER_SETTINGS, PowerChange, PowerConfig, PowerPlanStatus, PowerSection,
     PowerSettingKind, PowerSettingSpec, PowerStatus, fast_startup_in_effect, validate_plan_name,
 };
+use syspilot_text::Language;
 
 use super::{Badge, Tone, ViewLevel};
 
@@ -36,16 +37,106 @@ pub const TIMEOUT_STEPS: [u32; 16] =
 /// plan.
 pub const SAME_AS_PLUGGED_IN: &str = "Same as plugged in";
 
+/// Localized title of a built-in power setting.
+pub fn setting_title(spec: &PowerSettingSpec, language: Language) -> &'static str {
+    if language == Language::English {
+        return spec.title;
+    }
+    match spec.key {
+        "display-off" => "Desligar a tela após",
+        "sleep-after" => "Suspender o PC após",
+        "hibernate-after" => "Hibernar após",
+        "power-button" => "Ao pressionar o botão de energia",
+        "sleep-button" => "Ao pressionar o botão de suspensão",
+        "lid-close" => "Ao fechar a tampa",
+        "energy-saver-at" => "Ativar economia de energia em",
+        "low-battery-level" => "Nível de bateria fraca",
+        "critical-battery-level" => "Nível crítico de bateria",
+        "critical-battery-action" => "No nível crítico de bateria",
+        "hybrid-sleep" => "Suspensão híbrida",
+        "wake-timers" => "Temporizadores de despertar",
+        "usb-selective-suspend" => "Suspensão seletiva USB",
+        "pcie-link-state" => "Gerenciamento de energia do estado de link PCI Express",
+        _ => spec.title,
+    }
+}
+
+/// Localized detail sentence of a built-in power setting, if it has one.
+pub fn setting_detail(spec: &PowerSettingSpec, language: Language) -> Option<&'static str> {
+    let detail = spec.detail?;
+    if language == Language::English {
+        return Some(detail);
+    }
+    Some(match spec.key {
+        "energy-saver-at" => {
+            "A partir desta carga para baixo, o Windows reduz o brilho da tela e limita atividades em segundo plano."
+        }
+        "low-battery-level" => "O Windows avisa que a bateria está fraca nesta carga.",
+        "critical-battery-level" => {
+            "Nesta carga, o Windows executa o que está em \"No nível crítico de bateria\"."
+        }
+        "critical-battery-action" => {
+            "Hibernar mantém tudo aberto mesmo que a bateria acabe depois. Suspender não."
+        }
+        "hybrid-sleep" => {
+            "A suspensão também salva o que está aberto no disco, evitando perdas se faltar energia."
+        }
+        "wake-timers" => {
+            "Permite que tarefas agendadas, como atualizações do Windows, despertem o PC da suspensão."
+        }
+        "usb-selective-suspend" => {
+            "O Windows desliga dispositivos USB ociosos para economizar energia. Desative se algum dispositivo USB desconectar."
+        }
+        "pcie-link-state" => {
+            "Links ociosos para dispositivos como a placa de vídeo consomem menos energia. Desative se algum dispositivo falhar após despertar."
+        }
+        _ => detail,
+    })
+}
+
+/// Localized label for a discrete power setting choice.
+fn choice_label(label: &'static str, language: Language) -> &'static str {
+    if language == Language::English {
+        return label;
+    }
+    match label {
+        "Do nothing" => "Nada a fazer",
+        "Sleep" => "Suspender",
+        "Hibernate" => "Hibernar",
+        "Shut down" => "Desligar",
+        "Turn off the screen" => "Desligar a tela",
+        "Off" => "Desativado",
+        "On" => "Ativado",
+        "Important ones only" => "Somente os importantes",
+        "Moderate" => "Moderada",
+        "Maximum" => "Máxima",
+        other => other,
+    }
+}
+
+/// Localized [`SAME_AS_PLUGGED_IN`] label.
+pub fn same_as_plugged_in(language: Language) -> &'static str {
+    language.pick(SAME_AS_PLUGGED_IN, "Igual ao da tomada")
+}
+
 /// A timeout in words: "Never", "1 minute", "10 minutes", "2 hours".
-pub fn timeout_text(seconds: u32) -> String {
+pub fn timeout_text(seconds: u32, language: Language) -> String {
     let count = |number: u32, one: &str, many: &str| {
         if number == 1 { format!("1 {one}") } else { format!("{number} {many}") }
     };
     match seconds {
-        0 => "Never".to_owned(),
-        _ if seconds.is_multiple_of(3600) => count(seconds / 3600, "hour", "hours"),
-        _ if seconds.is_multiple_of(60) => count(seconds / 60, "minute", "minutes"),
-        _ => count(seconds, "second", "seconds"),
+        0 => language.pick("Never", "Nunca").to_owned(),
+        _ if seconds.is_multiple_of(3600) => {
+            count(seconds / 3600, language.pick("hour", "hora"), language.pick("hours", "horas"))
+        }
+        _ if seconds.is_multiple_of(60) => count(
+            seconds / 60,
+            language.pick("minute", "minuto"),
+            language.pick("minutes", "minutos"),
+        ),
+        _ => {
+            count(seconds, language.pick("second", "segundo"), language.pick("seconds", "segundos"))
+        }
     }
 }
 
@@ -97,6 +188,7 @@ pub fn value_choices(
     kind: PowerSettingKind,
     current: u32,
     limits: &ChoiceLimits,
+    language: Language,
 ) -> Vec<(u32, String)> {
     let mut values: Vec<u32> = match kind {
         PowerSettingKind::Timeout => TIMEOUT_STEPS.to_vec(),
@@ -112,11 +204,12 @@ pub fn value_choices(
             let mut listed: Vec<(u32, String)> = choices
                 .iter()
                 .filter(offered)
-                .map(|(value, label)| (*value, (*label).to_owned()))
+                .map(|(value, label)| (*value, choice_label(label, language).to_owned()))
                 .collect();
             if !listed.iter().any(|(value, _)| *value == current) {
                 // A value Windows has and the list doesn't: shown as it is.
-                listed.push((current, format!("Value {current}")));
+                let prefix = language.pick("Value", "Valor");
+                listed.push((current, format!("{prefix} {current}")));
             }
             return listed;
         }
@@ -129,10 +222,10 @@ pub fn value_choices(
         });
     }
     let label = |value: u32| match (kind, value) {
-        (PowerSettingKind::SaverThreshold, 0) => "Never".to_owned(),
-        (PowerSettingKind::SaverThreshold, 100) => "Always".to_owned(),
+        (PowerSettingKind::SaverThreshold, 0) => language.pick("Never", "Nunca").to_owned(),
+        (PowerSettingKind::SaverThreshold, 100) => language.pick("Always", "Sempre").to_owned(),
         (PowerSettingKind::Percent | PowerSettingKind::SaverThreshold, _) => format!("{value}%"),
-        _ => timeout_text(value),
+        _ => timeout_text(value, language),
     };
     values.into_iter().map(|value| (value, label(value))).collect()
 }
@@ -184,14 +277,32 @@ pub const FAST_STARTUP_HIBERNATION_UNREAD: &str =
 pub const UNREAD_TEXT: &str =
     "Couldn't be read, so it can't be changed here. The problem above says why.";
 
+/// Localized [`UNREAD_TEXT`].
+pub fn unread_text(language: Language) -> &'static str {
+    language.pick(
+        UNREAD_TEXT,
+        "Não foi possível ler, portanto não pode ser alterado aqui. O problema acima explica o motivo.",
+    )
+}
+
+/// Localized [`HELD_BACK_TEXT`].
+pub fn held_back_text(language: Language) -> &'static str {
+    language.pick(
+        HELD_BACK_TEXT,
+        "Algo continuou alterando as configurações de energia, então o SysPilot parou de restaurá-las. Aplique novamente quando o outro programa não estiver em execução.",
+    )
+}
+
 /// The banner text for the service's power problem, which holds a failure
 /// a line. One failure follows "Problem:"; several go under "Problems:",
 /// so that the lines of the list start together.
-pub fn problem_text(problem: &str) -> String {
+pub fn problem_text(problem: &str, language: Language) -> String {
     if problem.contains('\n') {
-        format!("Problems:\n{problem}")
+        let label = language.pick("Problems", "Problemas");
+        format!("{label}:\n{problem}")
     } else {
-        format!("Problem: {problem}")
+        let label = language.pick("Problem", "Problema");
+        format!("{label}: {problem}")
     }
 }
 
@@ -213,23 +324,25 @@ pub struct SwitchShown {
 }
 
 /// The hibernation switch for what was read, or `None` when it could not be.
-pub fn hibernation_switch(hibernation: Option<bool>) -> SwitchShown {
+pub fn hibernation_switch(hibernation: Option<bool>, language: Language) -> SwitchShown {
     SwitchShown {
         on: hibernation == Some(true),
         known: hibernation.is_some(),
         usable: hibernation.is_some(),
-        detail: HIBERNATION_DETAIL,
+        detail: language.pick(
+            HIBERNATION_DETAIL,
+            "Salva o que está aberto no disco e desliga o PC, sem consumir energia. A inicialização rápida precisa dela.",
+        ),
         unread: hibernation.is_none(),
     }
 }
 
 /// The fast startup switch for what was read, `None` where a read failed.
-/// Windows keeps fast startup's own value while hibernation is off, but it
-/// has no effect then, so the switch shows off and says why. It can be
-/// flipped only while hibernation is known to be on and its own value is
-/// known; hibernation off settles the answer, so fast startup is not called
-/// unread then.
-pub fn fast_startup_switch(fast_startup: Option<bool>, hibernation: Option<bool>) -> SwitchShown {
+pub fn fast_startup_switch(
+    fast_startup: Option<bool>,
+    hibernation: Option<bool>,
+    language: Language,
+) -> SwitchShown {
     let in_effect = fast_startup_in_effect(fast_startup, hibernation);
     SwitchShown {
         on: in_effect == Some(true),
@@ -237,9 +350,18 @@ pub fn fast_startup_switch(fast_startup: Option<bool>, hibernation: Option<bool>
         known: in_effect.is_some(),
         usable: hibernation == Some(true) && fast_startup.is_some(),
         detail: match hibernation {
-            Some(true) => FAST_STARTUP_DETAIL,
-            Some(false) => FAST_STARTUP_NEEDS_HIBERNATION,
-            None => FAST_STARTUP_HIBERNATION_UNREAD,
+            Some(true) => language.pick(
+                FAST_STARTUP_DETAIL,
+                "O Windows inicia mais rápido após desligar mantendo parte de si no disco. Desative se algum dispositivo ou outro sistema operacional apresentar problemas após desligar.",
+            ),
+            Some(false) => language.pick(
+                FAST_STARTUP_NEEDS_HIBERNATION,
+                "O Windows precisa da hibernação para a inicialização rápida. Ative a hibernação primeiro.",
+            ),
+            None => language.pick(
+                FAST_STARTUP_HIBERNATION_UNREAD,
+                "O Windows precisa da hibernação para a inicialização rápida, e não foi possível ler o estado da hibernação.",
+            ),
         },
         unread: fast_startup.is_none() && hibernation != Some(false),
     }
@@ -281,9 +403,9 @@ fn listed(power: &PowerStatus, guid: Option<&String>) -> Option<String> {
     guid.filter(|guid| position(power, guid).is_some()).cloned()
 }
 
-/// The battery list's items: [`SAME_AS_PLUGGED_IN`], then the plans.
-pub fn battery_items(power: &PowerStatus) -> Vec<String> {
-    std::iter::once(SAME_AS_PLUGGED_IN.to_owned()).chain(plan_names(power)).collect()
+/// The battery list's items: [`same_as_plugged_in`], then the plans.
+pub fn battery_items(power: &PowerStatus, language: Language) -> Vec<String> {
+    std::iter::once(same_as_plugged_in(language).to_owned()).chain(plan_names(power)).collect()
 }
 
 /// The change a pick in the plugged-in list makes, or `None` when the list
@@ -350,19 +472,30 @@ pub fn hibernates_without_hibernation(row: &PowerRow) -> bool {
         && [row.plugged_in, row.battery].contains(&Some(HIBERNATE_ACTION.0))
 }
 
-/// The power source named above one of `row`'s lists, or `None` on a PC
-/// without a battery: with one source, naming it only adds noise.
-pub fn source_label(row: &PowerRow, battery: bool) -> Option<&'static str> {
-    row.battery.is_some().then_some(if battery { "On battery" } else { "Plugged in" })
+/// Localized [`HIBERNATE_UNAVAILABLE`].
+pub fn hibernate_unavailable(language: Language) -> &'static str {
+    language.pick(
+        HIBERNATE_UNAVAILABLE,
+        "Definido para hibernar, mas a hibernação está desativada. Ative a hibernação ou escolha outra ação.",
+    )
 }
 
-/// What a screen reader calls one of `row`'s lists. The comma keeps a title
-/// that ends in a preposition ("Turn energy saver on at") apart from the
-/// power source after it.
-pub fn value_list_name(row: &PowerRow, battery: bool) -> String {
-    match source_label(row, battery) {
-        Some(source) => format!("{}, {}", row.spec.title, source.to_lowercase()),
-        None => row.spec.title.to_owned(),
+/// The power source named above one of `row`'s lists, or `None` on a PC
+/// without a battery: with one source, naming it only adds noise.
+pub fn source_label(row: &PowerRow, battery: bool, language: Language) -> Option<&'static str> {
+    row.battery.is_some().then_some(if battery {
+        language.pick("On battery", "Na bateria")
+    } else {
+        language.pick("Plugged in", "Na tomada")
+    })
+}
+
+/// What a screen reader calls one of `row`'s lists.
+pub fn value_list_name(row: &PowerRow, battery: bool, language: Language) -> String {
+    let title = setting_title(row.spec, language);
+    match source_label(row, battery, language) {
+        Some(source) => format!("{title}, {}", source.to_lowercase()),
+        None => title.to_owned(),
     }
 }
 
@@ -393,22 +526,31 @@ pub fn setting_rows(
 
 /// The sections of plan settings shown at `level`, with their headings. A
 /// PC without a lid has buttons only.
-pub fn sections(level: ViewLevel, lid: bool) -> Vec<(PowerSection, &'static str)> {
+pub fn sections(
+    level: ViewLevel,
+    lid: bool,
+    language: Language,
+) -> Vec<(PowerSection, &'static str)> {
     let mut sections = vec![
-        (PowerSection::ScreenAndSleep, "Screen and sleep"),
-        (PowerSection::ButtonsAndLid, if lid { "Buttons and lid" } else { "Buttons" }),
-        (PowerSection::Battery, "Battery"),
+        (PowerSection::ScreenAndSleep, language.pick("Screen and sleep", "Tela e suspensão")),
+        (
+            PowerSection::ButtonsAndLid,
+            if lid {
+                language.pick("Buttons and lid", "Botões e tampa")
+            } else {
+                language.pick("Buttons", "Botões")
+            },
+        ),
+        (PowerSection::Battery, language.pick("Battery", "Bateria")),
     ];
     if level == ViewLevel::Advanced {
-        sections.push((PowerSection::Advanced, "Advanced"));
+        sections.push((PowerSection::Advanced, language.pick("Advanced", "Avançado")));
     }
     sections
 }
 
 /// The change a pick in a setting's list makes, or `None` when it only
-/// echoes the value the plan holds. Only the picked power source changes.
-/// `hibernation` must be what the list was drawn with, so that `index`
-/// points at the same value.
+/// echoes the value the plan holds.
 pub fn pick_value(
     plan: &str,
     spec: &PowerSettingSpec,
@@ -417,7 +559,8 @@ pub fn pick_value(
     limits: &ChoiceLimits,
     index: Option<usize>,
 ) -> Option<PowerChange> {
-    let (value, _) = value_choices(spec.kind, current, limits).into_iter().nth(index?)?;
+    let (value, _) =
+        value_choices(spec.kind, current, limits, Language::English).into_iter().nth(index?)?;
     (value != current).then(|| PowerChange::Value {
         plan: plan.to_owned(),
         setting: spec.key.to_owned(),
@@ -431,6 +574,7 @@ pub fn removal_refusal(
     power: &PowerStatus,
     config: Option<&PowerConfig>,
     guid: &str,
+    language: Language,
 ) -> Option<&'static str> {
     let used = config.is_some_and(|config| {
         // A PC without a battery has no battery list to choose another in,
@@ -439,113 +583,148 @@ pub fn removal_refusal(
         [config.plugged_in_plan.as_ref(), battery].into_iter().flatten().any(|plan| plan == guid)
     });
     if guid == power.active_plan {
-        Some("Windows can't remove the plan it uses now.")
+        Some(language.pick(
+            "Windows can't remove the plan it uses now.",
+            "O Windows não pode remover o plano em uso no momento.",
+        ))
     } else if used {
-        Some("SysPilot uses this plan. Choose another plan above first.")
+        Some(language.pick(
+            "SysPilot uses this plan. Choose another plan above first.",
+            "O SysPilot usa este plano. Escolha outro plano acima primeiro.",
+        ))
     } else {
         None
     }
 }
 
 /// The badge of a plan in the plan list: only the active plan has one.
-pub fn plan_badge(power: &PowerStatus, guid: &str) -> Option<Badge> {
-    (guid == power.active_plan).then_some(Badge { text: "Active", tone: Tone::Good })
+pub fn plan_badge(power: &PowerStatus, guid: &str, language: Language) -> Option<Badge> {
+    (guid == power.active_plan)
+        .then_some(Badge { text: language.pick("Active", "Ativo"), tone: Tone::Good })
 }
 
-/// What SysPilot uses a plan for, as a caption, or `None`. A PC without a
-/// battery has one chosen plan; its "Active" badge says enough while it is
-/// in use, so the caption speaks only when another plan is.
+/// What SysPilot uses a plan for, as a caption, or `None`.
 pub fn plan_use(
     power: &PowerStatus,
     config: Option<&PowerConfig>,
     guid: &str,
+    language: Language,
 ) -> Option<&'static str> {
     let config = config?;
     let has_battery = power.hardware.battery;
     let plugged_in = config.plugged_in_plan.as_deref() == Some(guid);
     let battery = config.plan_for(true) == Some(guid);
     match (plugged_in, battery && has_battery) {
-        (true, true) => Some("Used plugged in and on battery"),
-        (true, false) if has_battery => Some("Used while plugged in"),
+        (true, true) => {
+            Some(language.pick("Used plugged in and on battery", "Usado na tomada e na bateria"))
+        }
+        (true, false) if has_battery => {
+            Some(language.pick("Used while plugged in", "Usado na tomada"))
+        }
         (true, false) if guid == power.active_plan => None,
-        (true, false) => Some("Chosen above, but another plan is in use now"),
-        (false, true) => Some("Used on battery"),
+        (true, false) => Some(language.pick(
+            "Chosen above, but another plan is in use now",
+            "Escolhido acima, mas outro plano está em uso agora",
+        )),
+        (false, true) => Some(language.pick("Used on battery", "Usado na bateria")),
         (false, false) => None,
     }
 }
 
-/// Whether a name was typed, so that Add or Save can be pressed. A blank
-/// box needs no sentence: the disabled button says enough.
+/// Whether a name was typed, so that Add or Save can be pressed.
 pub fn name_entered(name: &str) -> bool {
     !name.trim().is_empty()
 }
 
-/// What is wrong with a plan name as it is typed, shown under its box while
-/// Add or Save waits: one Windows would not take, or one another plan has.
-/// `except` is the plan being renamed. A blank box says nothing.
+/// What is wrong with a plan name as it is typed.
 pub fn typed_name_problem(
     power: &PowerStatus,
     typed: &str,
     except: Option<&str>,
+    language: Language,
 ) -> Option<String> {
     if !name_entered(typed) {
         return None;
     }
-    name_problem(typed).map(str::to_owned).or_else(|| name_taken(power, typed, except))
+    name_problem(typed, language)
+        .map(str::to_owned)
+        .or_else(|| name_taken(power, typed, except, language))
 }
 
 /// The line under the plan picker, which speaks for the sections below it.
-/// The tweaks come last and are in no plan, so it stops before them. Only
-/// a user who `can_change` is told where a change goes; to anyone else the
-/// picker only shows another plan's settings.
-pub fn plan_settings_detail(tweaks_follow: bool, can_change: bool) -> &'static str {
+pub fn plan_settings_detail(
+    tweaks_follow: bool,
+    can_change: bool,
+    language: Language,
+) -> &'static str {
     match (tweaks_follow, can_change) {
-        (true, true) => {
-            "The settings below, up to the tweaks, belong to this plan. A change applies to this plan only."
-        }
-        (false, true) => {
-            "The settings below belong to this plan. A change applies to this plan only."
-        }
-        (true, false) => "The settings below, up to the tweaks, belong to this plan.",
-        (false, false) => "The settings below belong to this plan.",
+        (true, true) => language.pick(
+            "The settings below, up to the tweaks, belong to this plan. A change applies to this plan only.",
+            "As configurações abaixo, até os ajustes, pertencem a este plano. Qualquer alteração vale apenas para este plano.",
+        ),
+        (false, true) => language.pick(
+            "The settings below belong to this plan. A change applies to this plan only.",
+            "As configurações abaixo pertencem a este plano. Qualquer alteração vale apenas para este plano.",
+        ),
+        (true, false) => language.pick(
+            "The settings below, up to the tweaks, belong to this plan.",
+            "As configurações abaixo, até os ajustes, pertencem a este plano.",
+        ),
+        (false, false) => language.pick(
+            "The settings below belong to this plan.",
+            "As configurações abaixo pertencem a este plano.",
+        ),
     }
 }
 
-/// Whether Save would change the plan's name: a blank box or the name as it
-/// is would send a rename that does nothing. A change of case is a change.
+/// Whether Save would change the plan's name.
 pub fn rename_entered(current: &str, typed: &str) -> bool {
     name_entered(typed) && typed.trim() != current
 }
 
 /// The sentence for a plan name Windows would not take, or `None`.
-pub fn name_problem(name: &str) -> Option<&'static str> {
-    validate_plan_name(name)
-        .err()
-        .map(|_| "A plan name needs 1 to 64 characters, without line breaks or tabs.")
+pub fn name_problem(name: &str, language: Language) -> Option<&'static str> {
+    validate_plan_name(name).err().map(|_| {
+        language.pick(
+            "A plan name needs 1 to 64 characters, without line breaks or tabs.",
+            "O nome do plano precisa ter de 1 a 64 caracteres, sem quebras de linha ou tabulações.",
+        )
+    })
 }
 
-/// The sentence for a name another plan has, or `None`. Windows takes two
-/// plans of one name, but every plan list would then show it twice. Case
-/// and surrounding spaces don't make a name different; `except` is the plan
-/// being renamed, which may keep its own name in another case.
-pub fn name_taken(power: &PowerStatus, name: &str, except: Option<&str>) -> Option<String> {
+/// The sentence for a name another plan has, or `None`.
+pub fn name_taken(
+    power: &PowerStatus,
+    name: &str,
+    except: Option<&str>,
+    language: Language,
+) -> Option<String> {
     let wanted = name.trim();
-    // Plan names are often not English ("Économie"), so case is folded for
-    // every letter, not only ASCII.
     let folded = wanted.to_lowercase();
     let taken = power.plans.iter().any(|plan| {
         Some(plan.guid.as_str()) != except && plan.name.trim().to_lowercase() == folded
     });
-    taken.then(|| format!("There is already a plan named \"{wanted}\". Choose another name."))
+    taken.then(|| match language {
+        Language::English => {
+            format!("There is already a plan named \"{wanted}\". Choose another name.")
+        }
+        Language::PortugueseBrazil => {
+            format!("Já existe um plano chamado \"{wanted}\". Escolha outro nome.")
+        }
+    })
 }
 
 /// The line under "Keep these settings".
-pub fn keep_detail(config: Option<&PowerConfig>) -> &'static str {
+pub fn keep_detail(config: Option<&PowerConfig>, language: Language) -> &'static str {
     match config {
-        None => "Administrators can choose whether SysPilot keeps these settings.",
-        Some(_) => {
-            "Ticked, SysPilot applies the plans, their settings, hibernation and fast startup again at every start and wake, and puts them back when Windows or an app changes them. Unticked, each change is made once and left alone."
-        }
+        None => language.pick(
+            "Administrators can choose whether SysPilot keeps these settings.",
+            "Administradores podem escolher se o SysPilot mantém estas configurações.",
+        ),
+        Some(_) => language.pick(
+            "Ticked, SysPilot applies the plans, their settings, hibernation and fast startup again at every start and wake, and puts them back when Windows or an app changes them. Unticked, each change is made once and left alone.",
+            "Marcado, o SysPilot reaplica os planos, suas configurações, a hibernação e a inicialização rápida a cada inicialização e retorno da suspensão, e os restaura quando o Windows ou um aplicativo os altera. Desmarcado, cada alteração é feita uma vez e mantida como ficar.",
+        ),
     }
 }
 
@@ -635,28 +814,41 @@ impl PowerForm {
     }
 
     /// The change that adds the plan, or the sentence that says why not.
-    pub fn add_change(&self, power: &PowerStatus) -> Result<PowerChange, String> {
-        if let Some(problem) = name_problem(&self.name) {
+    pub fn add_change(
+        &self,
+        power: &PowerStatus,
+        language: Language,
+    ) -> Result<PowerChange, String> {
+        if let Some(problem) = name_problem(&self.name, language) {
             return Err(problem.to_owned());
         }
-        if let Some(problem) = name_taken(power, &self.name, None) {
+        if let Some(problem) = name_taken(power, &self.name, None, language) {
             return Err(problem);
         }
-        let from = self
-            .copied_index(power)
-            .and_then(|index| power.plans.get(index))
-            .ok_or("There is no plan to copy. Wait for the plans to load and try again.")?;
+        let from =
+            self.copied_index(power)
+                .and_then(|index| power.plans.get(index))
+                .ok_or(language.pick(
+                "There is no plan to copy. Wait for the plans to load and try again.",
+                "Não há nenhum plano para copiar. Aguarde os planos carregarem e tente novamente.",
+            ))?;
         Ok(PowerChange::CreatePlan { from: from.guid.clone(), name: self.name.trim().to_owned() })
     }
 
     /// The change that renames the plan being renamed, or the sentence that
     /// says why not.
-    pub fn rename_change(&self, power: &PowerStatus) -> Result<PowerChange, String> {
-        let (plan, name) = self.renaming.as_ref().ok_or("No plan is being renamed.")?;
-        if let Some(problem) = name_problem(name) {
+    pub fn rename_change(
+        &self,
+        power: &PowerStatus,
+        language: Language,
+    ) -> Result<PowerChange, String> {
+        let (plan, name) = self.renaming.as_ref().ok_or(
+            language.pick("No plan is being renamed.", "Nenhum plano está sendo renomeado."),
+        )?;
+        if let Some(problem) = name_problem(name, language) {
             return Err(problem.to_owned());
         }
-        if let Some(problem) = name_taken(power, name, Some(plan)) {
+        if let Some(problem) = name_taken(power, name, Some(plan), language) {
             return Err(problem);
         }
         Ok(PowerChange::RenamePlan { plan: plan.clone(), name: name.trim().to_owned() })
@@ -741,7 +933,7 @@ mod tests {
             (90, "90 seconds"),
         ];
         for (seconds, expected) in cases {
-            let received = timeout_text(seconds);
+            let received = timeout_text(seconds, Language::English);
             assert_eq!(
                 received, expected,
                 "(timeout {seconds} s): expected {expected:?} | received: {received:?}"
@@ -751,9 +943,19 @@ mod tests {
 
     #[test]
     fn a_value_off_the_usual_steps_is_listed_in_its_place() {
-        let usual = value_choices(PowerSettingKind::Timeout, 600, &ChoiceLimits::open(true));
+        let usual = value_choices(
+            PowerSettingKind::Timeout,
+            600,
+            &ChoiceLimits::open(true),
+            Language::English,
+        );
         assert_eq!(usual.len(), TIMEOUT_STEPS.len(), "(600 s): expected no extra entry");
-        let odd = value_choices(PowerSettingKind::Timeout, 420, &ChoiceLimits::open(true));
+        let odd = value_choices(
+            PowerSettingKind::Timeout,
+            420,
+            &ChoiceLimits::open(true),
+            Language::English,
+        );
         let index = choice_index(&odd, 420).expect("the current value is listed");
         assert_eq!(odd[index].1, "7 minutes");
         assert_eq!((odd[index - 1].0, odd[index + 1].0), (300, 600), "(420 s): expected sorted");
@@ -766,7 +968,12 @@ mod tests {
             );
         }
 
-        let percent = value_choices(PowerSettingKind::Percent, 7, &ChoiceLimits::open(true));
+        let percent = value_choices(
+            PowerSettingKind::Percent,
+            7,
+            &ChoiceLimits::open(true),
+            Language::English,
+        );
         assert_eq!(percent.len(), 22, "(percent): 0 to 100 in fives plus 7");
         assert_eq!(percent[2], (7, "7%".to_owned()));
     }
@@ -775,7 +982,7 @@ mod tests {
     #[test]
     fn energy_saver_reads_never_and_always_at_the_ends() {
         let saver = power_setting("energy-saver-at").unwrap();
-        let choices = value_choices(saver.kind, 30, &ChoiceLimits::open(true));
+        let choices = value_choices(saver.kind, 30, &ChoiceLimits::open(true), Language::English);
         let labels: Vec<&str> = choices.iter().map(|(_, label)| label.as_str()).collect();
         let ends = (labels.first().copied(), labels.get(6).copied(), labels.last().copied());
         assert_eq!(
@@ -784,7 +991,7 @@ mod tests {
             "(energy saver): expected Never, percentages, Always | received: {labels:?}"
         );
         let battery = power_setting("low-battery-level").unwrap();
-        let low = value_choices(battery.kind, 10, &ChoiceLimits::open(true));
+        let low = value_choices(battery.kind, 10, &ChoiceLimits::open(true), Language::English);
         assert_eq!(low[0].1, "0%", "(low battery level): expected plain percentages");
     }
 
@@ -798,7 +1005,12 @@ mod tests {
         let plan = &power.plans[0];
         let offered = |key: &str, current: u32| -> (u32, u32) {
             let spec = power_setting(key).unwrap();
-            let choices = value_choices(spec.kind, current, &ChoiceLimits::of(&power, plan, key));
+            let choices = value_choices(
+                spec.kind,
+                current,
+                &ChoiceLimits::of(&power, plan, key),
+                Language::English,
+            );
             (choices[0].0, choices[choices.len() - 1].0)
         };
         assert_eq!(
@@ -865,7 +1077,7 @@ mod tests {
         let power = PowerStatus { hibernation: None, ..laptop() };
         let plan = &power.plans[0];
         let limits = ChoiceLimits::of(&power, plan, "lid-close");
-        let hibernates = value_choices(lid.kind, 1, &limits)
+        let hibernates = value_choices(lid.kind, 1, &limits, Language::English)
             .iter()
             .any(|(value, _)| *value == HIBERNATE_ACTION.0);
         assert!(hibernates, "(hibernation unread): expected Hibernate offered in the lid list");
@@ -877,7 +1089,7 @@ mod tests {
     fn a_level_outside_its_limits_is_still_shown() {
         let low = power_setting("low-battery-level").unwrap();
         let limits = ChoiceLimits { lowest: 20, ..ChoiceLimits::open(true) };
-        let choices = value_choices(low.kind, 10, &limits);
+        let choices = value_choices(low.kind, 10, &limits, Language::English);
         let received: Vec<u32> = choices.iter().map(|(value, _)| *value).take(2).collect();
         assert_eq!(received, [10, 20], "(low 10, critical 20): expected 10 kept, then 20 up");
     }
@@ -903,9 +1115,9 @@ mod tests {
     #[test]
     fn a_choice_windows_has_and_the_list_lacks_is_shown_by_number() {
         let lid = power_setting("lid-close").unwrap();
-        let usual = value_choices(lid.kind, 1, &ChoiceLimits::open(true));
+        let usual = value_choices(lid.kind, 1, &ChoiceLimits::open(true), Language::English);
         assert_eq!(usual[1], (1, "Sleep".to_owned()));
-        let unknown = value_choices(lid.kind, 9, &ChoiceLimits::open(true));
+        let unknown = value_choices(lid.kind, 9, &ChoiceLimits::open(true), Language::English);
         assert_eq!(unknown.last(), Some(&(9, "Value 9".to_owned())));
     }
 
@@ -915,21 +1127,37 @@ mod tests {
         let hibernates = |choices: &[(u32, String)]| {
             choices.iter().any(|(value, _)| *value == HIBERNATE_ACTION.0)
         };
-        assert!(hibernates(&value_choices(lid.kind, 1, &ChoiceLimits::open(true))));
+        assert!(hibernates(&value_choices(
+            lid.kind,
+            1,
+            &ChoiceLimits::open(true),
+            Language::English
+        )));
         assert!(
-            !hibernates(&value_choices(lid.kind, 1, &ChoiceLimits::open(false))),
+            !hibernates(&value_choices(lid.kind, 1, &ChoiceLimits::open(false), Language::English)),
             "(hibernation off, lid sleeps): expected no Hibernate"
         );
         assert!(
-            hibernates(&value_choices(lid.kind, HIBERNATE_ACTION.0, &ChoiceLimits::open(false))),
+            hibernates(&value_choices(
+                lid.kind,
+                HIBERNATE_ACTION.0,
+                &ChoiceLimits::open(false),
+                Language::English,
+            )),
             "(hibernation off, lid hibernates): expected the plan's value still shown"
         );
         // Other lists that use the same number keep it.
         let pci = power_setting("pcie-link-state").unwrap();
-        assert_eq!(value_choices(pci.kind, 0, &ChoiceLimits::open(false)).len(), 3);
+        assert_eq!(
+            value_choices(pci.kind, 0, &ChoiceLimits::open(false), Language::English).len(),
+            3
+        );
 
         // A pick is read against the list it was drawn with.
-        let shut_down = choice_index(&value_choices(lid.kind, 1, &ChoiceLimits::open(false)), 3);
+        let shut_down = choice_index(
+            &value_choices(lid.kind, 1, &ChoiceLimits::open(false), Language::English),
+            3,
+        );
         let change = pick_value(BALANCED_PLAN, lid, true, 1, &ChoiceLimits::open(false), shut_down);
         assert!(
             matches!(change, Some(PowerChange::Value { battery: Some(3), .. })),
@@ -969,7 +1197,10 @@ mod tests {
         let labels = |power: &PowerStatus| {
             let rows = setting_rows(power, &power.plans[0], PowerSection::ScreenAndSleep);
             let row = rows.into_iter().next().expect("(screen and sleep): expected a row");
-            (source_label(&row, false), source_label(&row, true))
+            (
+                source_label(&row, false, Language::English),
+                source_label(&row, true, Language::English),
+            )
         };
         assert_eq!(labels(&laptop()), (Some("Plugged in"), Some("On battery")));
         assert_eq!(labels(&desktop()), (None, None), "(no battery): expected no source named");
@@ -983,16 +1214,19 @@ mod tests {
         };
         let laptop = laptop();
         let battery = first_row(&laptop, PowerSection::Battery);
-        let received = value_list_name(&battery, true);
+        let received = value_list_name(&battery, true, Language::English);
         assert_eq!(
             received, "Turn energy saver on at, on battery",
             "(energy saver list): expected \"<title>, <source>\" | received: {received:?}"
         );
         let screen = first_row(&laptop, PowerSection::ScreenAndSleep);
-        assert_eq!(value_list_name(&screen, false), "Turn off the screen after, plugged in");
+        assert_eq!(
+            value_list_name(&screen, false, Language::English),
+            "Turn off the screen after, plugged in"
+        );
         let desktop = desktop();
         let screen = first_row(&desktop, PowerSection::ScreenAndSleep);
-        let received = value_list_name(&screen, false);
+        let received = value_list_name(&screen, false, Language::English);
         assert_eq!(
             received, "Turn off the screen after",
             "(no battery): expected the bare title | received: {received:?}"
@@ -1001,7 +1235,9 @@ mod tests {
 
     #[test]
     fn fast_startup_shows_off_while_hibernation_is_off() {
-        let on = |fast_startup, hibernation| fast_startup_switch(fast_startup, hibernation).on;
+        let on = |fast_startup, hibernation| {
+            fast_startup_switch(fast_startup, hibernation, Language::English).on
+        };
         assert!(on(Some(true), Some(true)));
         assert!(
             !on(Some(true), Some(false)),
@@ -1012,12 +1248,15 @@ mod tests {
 
     #[test]
     fn several_power_problems_go_under_a_heading_of_their_own() {
-        let one = problem_text("Hibernation couldn't be read: x");
+        let one = problem_text("Hibernation couldn't be read: x", Language::English);
         assert_eq!(
             one, "Problem: Hibernation couldn't be read: x",
             "(one failure): expected it after \"Problem:\" | received: {one:?}"
         );
-        let two = problem_text("Hibernation couldn't be read: x\nFast startup couldn't be read: y");
+        let two = problem_text(
+            "Hibernation couldn't be read: x\nFast startup couldn't be read: y",
+            Language::English,
+        );
         assert_eq!(
             two, "Problems:\nHibernation couldn't be read: x\nFast startup couldn't be read: y",
             "(two failures): expected \"Problems:\" on a line of its own, then a failure a line | received: {two:?}"
@@ -1026,14 +1265,14 @@ mod tests {
 
     #[test]
     fn an_unread_hibernation_switch_is_unknown_disabled_and_says_so() {
-        let unread = hibernation_switch(None);
+        let unread = hibernation_switch(None, Language::English);
         assert_eq!(
             (unread.known, unread.usable, unread.unread),
             (false, false, true),
             "(hibernation unread): expected unknown, disabled, flagged | received: {unread:?}"
         );
         for (read, on) in [(true, true), (false, false)] {
-            let shown = hibernation_switch(Some(read));
+            let shown = hibernation_switch(Some(read), Language::English);
             assert_eq!(
                 (shown.on, shown.known, shown.usable, shown.unread),
                 (on, true, true, false),
@@ -1059,7 +1298,7 @@ mod tests {
             (None, None, (false, false, false, true, FAST_STARTUP_HIBERNATION_UNREAD)),
         ];
         for (fast_startup, hibernation, expected) in cases {
-            let shown = fast_startup_switch(fast_startup, hibernation);
+            let shown = fast_startup_switch(fast_startup, hibernation, Language::English);
             let received = (shown.on, shown.known, shown.usable, shown.unread, shown.detail);
             assert_eq!(
                 received, expected,
@@ -1097,7 +1336,10 @@ mod tests {
         assert_eq!((screen.plugged_in, screen.battery), (Some(600), None), "no battery");
 
         let headings = |level, lid| {
-            sections(level, lid).into_iter().map(|(_, title)| title).collect::<Vec<_>>()
+            sections(level, lid, Language::English)
+                .into_iter()
+                .map(|(_, title)| title)
+                .collect::<Vec<_>>()
         };
         assert_eq!(
             headings(ViewLevel::Simple, true),
@@ -1123,8 +1365,8 @@ mod tests {
         assert_eq!(plugged_in_index(&power, Some(&chosen)), Some(1));
         assert_eq!(battery_index(&power, Some(&chosen)), Some(3));
         assert_eq!(battery_index(&power, None), Some(0));
-        assert_eq!(battery_items(&power)[0], SAME_AS_PLUGGED_IN);
-        assert_eq!(battery_items(&power).len(), 4);
+        assert_eq!(battery_items(&power, Language::English)[0], SAME_AS_PLUGGED_IN);
+        assert_eq!(battery_items(&power, Language::English).len(), 4);
     }
 
     #[test]
@@ -1167,7 +1409,7 @@ mod tests {
     #[test]
     fn a_picked_value_changes_only_its_power_source() {
         let screen = power_setting("display-off").unwrap();
-        let choices = value_choices(screen.kind, 600, &ChoiceLimits::open(true));
+        let choices = value_choices(screen.kind, 600, &ChoiceLimits::open(true), Language::English);
         let five = choice_index(&choices, 300);
         assert_eq!(
             pick_value(BALANCED_PLAN, screen, true, 600, &ChoiceLimits::open(true), five),
@@ -1228,7 +1470,8 @@ mod tests {
         let desktop = desktop();
         let from_a_laptop =
             PowerConfig { battery_plan: Some(POWER_SAVER.into()), ..PowerConfig::default() };
-        let received = removal_refusal(&desktop, Some(&from_a_laptop), POWER_SAVER);
+        let received =
+            removal_refusal(&desktop, Some(&from_a_laptop), POWER_SAVER, Language::English);
         assert_eq!(received, None, "(desktop, battery plan): expected no refusal");
     }
 
@@ -1287,16 +1530,20 @@ mod tests {
         };
         let cases = [
             (
-                removal_refusal(&power, None, HIGH),
+                removal_refusal(&power, None, HIGH, Language::English),
                 Some("Windows can't remove the plan it uses now."),
                 "the active plan",
             ),
             (
-                removal_refusal(&power, Some(&used), POWER_SAVER),
+                removal_refusal(&power, Some(&used), POWER_SAVER, Language::English),
                 Some("SysPilot uses this plan. Choose another plan above first."),
                 "the plan chosen for on battery",
             ),
-            (removal_refusal(&power, None, POWER_SAVER), None, "a plan nothing uses"),
+            (
+                removal_refusal(&power, None, POWER_SAVER, Language::English),
+                None,
+                "a plan nothing uses",
+            ),
         ];
         for (received, expected, case) in cases {
             assert_eq!(
@@ -1309,21 +1556,37 @@ mod tests {
     #[test]
     fn a_plan_says_what_it_is_used_for() {
         let power = laptop();
-        assert_eq!(plan_badge(&power, BALANCED_PLAN).map(|badge| badge.text), Some("Active"));
-        assert_eq!(plan_badge(&power, HIGH), None);
+        assert_eq!(
+            plan_badge(&power, BALANCED_PLAN, Language::English).map(|badge| badge.text),
+            Some("Active")
+        );
+        assert_eq!(plan_badge(&power, HIGH, Language::English), None);
         let one = PowerConfig { plugged_in_plan: Some(HIGH.into()), ..PowerConfig::default() };
-        assert_eq!(plan_use(&power, Some(&one), HIGH), Some("Used plugged in and on battery"));
+        assert_eq!(
+            plan_use(&power, Some(&one), HIGH, Language::English),
+            Some("Used plugged in and on battery")
+        );
         let two = PowerConfig { battery_plan: Some(POWER_SAVER.into()), ..one.clone() };
-        assert_eq!(plan_use(&power, Some(&two), HIGH), Some("Used while plugged in"));
-        assert_eq!(plan_use(&power, Some(&two), POWER_SAVER), Some("Used on battery"));
-        assert_eq!(plan_use(&power, None, HIGH), None);
+        assert_eq!(
+            plan_use(&power, Some(&two), HIGH, Language::English),
+            Some("Used while plugged in")
+        );
+        assert_eq!(
+            plan_use(&power, Some(&two), POWER_SAVER, Language::English),
+            Some("Used on battery")
+        );
+        assert_eq!(plan_use(&power, None, HIGH, Language::English), None);
 
         // A desktop: the chosen plan in use needs no caption beside "Active".
         let mut desktop = desktop();
         desktop.active_plan = HIGH.into();
-        assert_eq!(plan_use(&desktop, Some(&one), HIGH), None, "(desktop, chosen and active)");
+        assert_eq!(
+            plan_use(&desktop, Some(&one), HIGH, Language::English),
+            None,
+            "(desktop, chosen and active)"
+        );
         desktop.active_plan = BALANCED_PLAN.into();
-        let received = plan_use(&desktop, Some(&one), HIGH);
+        let received = plan_use(&desktop, Some(&one), HIGH, Language::English);
         assert_eq!(
             received,
             Some("Chosen above, but another plan is in use now"),
@@ -1336,7 +1599,7 @@ mod tests {
         let power = laptop();
         let mut form = PowerForm { name: "  Quiet  ".into(), ..PowerForm::default() };
         assert_eq!(
-            form.add_change(&power),
+            form.add_change(&power, Language::English),
             Ok(PowerChange::CreatePlan { from: BALANCED_PLAN.into(), name: "Quiet".into() }),
             "(no plan chosen): expected a copy of the active plan, name trimmed"
         );
@@ -1348,7 +1611,7 @@ mod tests {
             "(High performance chosen): expected its place in the list | received: {copied:?}"
         );
         form.name = "a\tb".into();
-        let received = form.add_change(&power);
+        let received = form.add_change(&power, Language::English);
         assert_eq!(
             received,
             Err(NAME_PROBLEM.to_owned()),
@@ -1356,7 +1619,7 @@ mod tests {
         );
         let empty = PowerStatus::default();
         form.name = "Quiet".into();
-        let received = form.add_change(&empty);
+        let received = form.add_change(&empty, Language::English);
         assert_eq!(
             received,
             Err("There is no plan to copy. Wait for the plans to load and try again.".to_owned()),
@@ -1405,7 +1668,7 @@ mod tests {
             ((false, false), "The settings below belong to this plan."),
         ];
         for ((tweaks_follow, can_change), expected) in cases {
-            let received = plan_settings_detail(tweaks_follow, can_change);
+            let received = plan_settings_detail(tweaks_follow, can_change, Language::English);
             assert_eq!(
                 received, expected,
                 "(tweaks follow {tweaks_follow}, can change {can_change}): expected {expected:?} | received: {received:?}"
@@ -1419,11 +1682,11 @@ mod tests {
         for (typed, except, expected) in [
             ("", None, None),
             ("Quiet", None, None),
-            ("a\tb", None, name_problem("a\tb").map(str::to_owned)),
-            ("balanced", None, name_taken(&power, "balanced", None)),
+            ("a\tb", None, name_problem("a\tb", Language::English).map(str::to_owned)),
+            ("balanced", None, name_taken(&power, "balanced", None, Language::English)),
             ("High Performance", Some(HIGH), None),
         ] {
-            let received = typed_name_problem(&power, typed, except);
+            let received = typed_name_problem(&power, typed, except, Language::English);
             assert_eq!(
                 received, expected,
                 "(typed {typed:?}, renaming {except:?}): expected {expected:?} | received: {received:?}"
@@ -1448,21 +1711,21 @@ mod tests {
     fn a_rename_needs_a_plan_and_a_valid_name() {
         let power = laptop();
         let mut form = PowerForm::default();
-        let received = form.rename_change(&power);
+        let received = form.rename_change(&power, Language::English);
         assert_eq!(
             received,
             Err("No plan is being renamed.".to_owned()),
             "(no plan chosen): expected the refusal | received: {received:?}"
         );
         form.renaming = Some((HIGH.into(), " ".into()));
-        let received = form.rename_change(&power);
+        let received = form.rename_change(&power, Language::English);
         assert_eq!(
             received,
             Err(NAME_PROBLEM.to_owned()),
             "(blank name): expected the name refused | received: {received:?}"
         );
         form.renaming = Some((HIGH.into(), "Fast".into()));
-        let received = form.rename_change(&power);
+        let received = form.rename_change(&power, Language::English);
         assert_eq!(
             received,
             Ok(PowerChange::RenamePlan { plan: HIGH.into(), name: "Fast".into() }),
@@ -1474,7 +1737,7 @@ mod tests {
     fn a_name_that_differs_only_in_the_case_of_an_accented_letter_is_taken() {
         let mut power = laptop();
         power.plans.push(plan("6e5c2e1a-0000-4000-8000-000000000001", "Économie"));
-        let received = name_taken(&power, "économie", None);
+        let received = name_taken(&power, "économie", None, Language::English);
         assert_eq!(
             received.as_deref(),
             Some("There is already a plan named \"économie\". Choose another name."),
@@ -1487,7 +1750,7 @@ mod tests {
         let power = laptop();
         let taken = "There is already a plan named \"balanced\". Choose another name.";
         let form = PowerForm { name: " balanced ".into(), ..PowerForm::default() };
-        let received = form.add_change(&power);
+        let received = form.add_change(&power, Language::English);
         assert_eq!(
             received,
             Err(taken.to_owned()),
@@ -1498,13 +1761,13 @@ mod tests {
             renaming: Some((HIGH.into(), name.into())),
             ..PowerForm::default()
         };
-        let received = renaming("balanced").rename_change(&power);
+        let received = renaming("balanced").rename_change(&power, Language::English);
         assert_eq!(
             received,
             Err(taken.to_owned()),
             "(rename High performance to balanced): expected the name refused | received: {received:?}"
         );
-        let received = renaming("HIGH PERFORMANCE").rename_change(&power);
+        let received = renaming("HIGH PERFORMANCE").rename_change(&power, Language::English);
         assert_eq!(
             received,
             Ok(PowerChange::RenamePlan { plan: HIGH.into(), name: "HIGH PERFORMANCE".into() }),
@@ -1514,18 +1777,48 @@ mod tests {
 
     #[test]
     fn the_keep_line_says_who_can_choose() {
-        let received = keep_detail(None);
+        let received = keep_detail(None, Language::English);
         assert_eq!(
             received, "Administrators can choose whether SysPilot keeps these settings.",
             "(reader who can't see the profile): expected the administrators line | received: {received}"
         );
-        let received = keep_detail(Some(&PowerConfig::default()));
+        let received = keep_detail(Some(&PowerConfig::default()), Language::English);
         assert_eq!(
             received,
             "Ticked, SysPilot applies the plans, their settings, hibernation and fast startup again at every start and wake, and puts them back when Windows or an app changes them. Unticked, each change is made once and left alone.",
             "(administrator): expected the line on ticking | received: {received}"
         );
-        let received = name_problem("Quiet");
+        let received = name_problem("Quiet", Language::English);
         assert_eq!(received, None, "(name Quiet): expected no problem | received: {received:?}");
+    }
+
+    #[test]
+    fn portuguese_brazil_power_strings_are_localized() {
+        let pt = Language::PortugueseBrazil;
+        assert_eq!(timeout_text(0, pt), "Nunca");
+        assert_eq!(timeout_text(60, pt), "1 minuto");
+        assert_eq!(timeout_text(600, pt), "10 minutos");
+        assert_eq!(timeout_text(3600, pt), "1 hora");
+        assert_eq!(timeout_text(7200, pt), "2 horas");
+        assert_eq!(timeout_text(1, pt), "1 segundo");
+        assert_eq!(timeout_text(90, pt), "90 segundos");
+
+        let power = laptop();
+        assert_eq!(plan_badge(&power, BALANCED_PLAN, pt).map(|badge| badge.text), Some("Ativo"));
+        assert_eq!(battery_items(&power, pt)[0], "Igual ao da tomada");
+        let lid = power_setting("lid-close").unwrap();
+        assert_eq!(setting_title(lid, pt), "Ao fechar a tampa");
+        let choices = value_choices(lid.kind, 1, &ChoiceLimits::open(true), pt);
+        assert_eq!(choices[1], (1, "Suspender".to_owned()));
+        assert_eq!(
+            problem_text("Erro", pt),
+            "Problema: Erro",
+            "(pt-BR single problem): expected Problema:"
+        );
+        assert_eq!(
+            problem_text("Erro 1\nErro 2", pt),
+            "Problemas:\nErro 1\nErro 2",
+            "(pt-BR multiple problems): expected Problemas:"
+        );
     }
 }

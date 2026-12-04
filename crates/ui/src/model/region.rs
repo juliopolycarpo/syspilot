@@ -12,6 +12,7 @@ use syspilot_proto::region::{
     ClockStatus, Language, MAX_KEYBOARDS, MAX_LANGUAGES, RegionChange, RegionChoices, RegionConfig,
     RegionStatus, UserRegionStatus, input_tip, same_language_tag,
 };
+use syspilot_text::Language as UiLanguage;
 
 pub use syspilot_proto::region::HELD_BACK_TEXT;
 
@@ -85,17 +86,45 @@ impl std::ops::Deref for LoadedChoices {
     }
 }
 
+/// Localized [`FIRST_KEYBOARD`].
+pub fn first_keyboard_label(language: UiLanguage) -> &'static str {
+    language.pick(FIRST_KEYBOARD, "O primeiro teclado do primeiro idioma")
+}
+
+/// Localized [`APPLYING_LANGUAGES`].
+pub fn applying_languages(language: UiLanguage) -> &'static str {
+    language.pick(APPLYING_LANGUAGES, "Aplicando suas configurações de idioma…")
+}
+
+/// Localized [`LANGUAGES_LOADING`].
+pub fn languages_loading(language: UiLanguage) -> &'static str {
+    language.pick(LANGUAGES_LOADING, "Carregando os idiomas do Windows…")
+}
+
+/// Localized [`HELD_BACK_TEXT`].
+pub fn held_back_text(language: UiLanguage) -> &'static str {
+    language.pick(
+        HELD_BACK_TEXT,
+        "Algo continuou alterando as configurações de hora e idioma, então o SysPilot parou de restaurá-las. Aplique novamente quando o outro programa não estiver em execução.",
+    )
+}
+
 /// The line under "Keep these settings", or for someone who can't read the
 /// profile, who can choose.
-pub fn keep_detail(config: Option<&RegionConfig>) -> &'static str {
+pub fn keep_detail(config: Option<&RegionConfig>, language: UiLanguage) -> &'static str {
     match config {
-        None => "Administrators can have SysPilot keep these settings.",
-        Some(config) if config.enforce => {
-            "SysPilot puts these back when Windows starts, the PC wakes up, you sign in, or something else changes them."
-        }
-        Some(_) => {
-            "Changes made here apply now. Tick this to have SysPilot put them back when something else changes them, such as another operating system or a BIOS reset."
-        }
+        None => language.pick(
+            "Administrators can have SysPilot keep these settings.",
+            "Administradores podem fazer o SysPilot manter estas configurações.",
+        ),
+        Some(config) if config.enforce => language.pick(
+            "SysPilot puts these back when Windows starts, the PC wakes up, you sign in, or something else changes them.",
+            "O SysPilot restaura estas configurações quando o Windows inicia, o PC desperta, você entra ou algo mais as altera.",
+        ),
+        Some(_) => language.pick(
+            "Changes made here apply now. Tick this to have SysPilot put them back when something else changes them, such as another operating system or a BIOS reset.",
+            "Alterações feitas aqui entram em vigor agora. Marque esta opção para que o SysPilot as restaure se algo mais as alterar, como outro sistema operacional ou um reset da BIOS.",
+        ),
     }
 }
 
@@ -260,14 +289,17 @@ fn all_keyboards(languages: &[Language]) -> Vec<String> {
     distinct_keyboards(languages).into_iter().map(|(_, tip)| tip.to_owned()).collect()
 }
 
-/// The default keyboard list: [`FIRST_KEYBOARD`], then every keyboard of
-/// the user's languages, named with its language. It lists what
-/// [`distinct_keyboards`] does, so [`default_keyboard_index`] stays aligned.
-pub fn default_keyboard_items(choices: &RegionChoices, user: &UserRegionStatus) -> Vec<String> {
+/// The default keyboard list: [`first_keyboard_label`], then every keyboard of
+/// the user's languages, named with its language.
+pub fn default_keyboard_items(
+    choices: &RegionChoices,
+    user: &UserRegionStatus,
+    language: UiLanguage,
+) -> Vec<String> {
     let keyboards = distinct_keyboards(&user.languages).into_iter().map(|(language, tip)| {
         format!("{}, {}", choices.keyboard_name(tip), language_name(Some(choices), &language.tag))
     });
-    std::iter::once(FIRST_KEYBOARD.to_owned()).chain(keyboards).collect()
+    std::iter::once(first_keyboard_label(language).to_owned()).chain(keyboards).collect()
 }
 
 /// Where the default keyboard is in [`default_keyboard_items`].
@@ -285,6 +317,7 @@ pub fn edit_languages(
     choices: &RegionChoices,
     user: &UserRegionStatus,
     edit: LanguageEdit,
+    ui_language: UiLanguage,
 ) -> Result<Option<RegionChange>, String> {
     let mut languages = user.languages.clone();
     let mut default_keyboard = user.default_keyboard.clone();
@@ -295,10 +328,22 @@ pub fn edit_languages(
         LanguageEdit::Add(index) => {
             let Some(choice) = choices.languages.get(index) else { return Ok(None) };
             if position(&languages, &choice.tag).is_some() {
-                return Err(format!("{} is already in your languages.", choice.name));
+                return Err(match ui_language {
+                    UiLanguage::English => format!("{} is already in your languages.", choice.name),
+                    UiLanguage::PortugueseBrazil => {
+                        format!("{} já está na sua lista de idiomas.", choice.name)
+                    }
+                });
             }
             if languages.len() >= MAX_LANGUAGES {
-                return Err(format!("Windows takes up to {MAX_LANGUAGES} languages."));
+                return Err(match ui_language {
+                    UiLanguage::English => {
+                        format!("Windows takes up to {MAX_LANGUAGES} languages.")
+                    }
+                    UiLanguage::PortugueseBrazil => {
+                        format!("O Windows aceita até {MAX_LANGUAGES} idiomas.")
+                    }
+                });
             }
             let keyboard = first_keyboard(choices, choice.id);
             languages.push(Language { tag: choice.tag.clone(), keyboards: vec![keyboard] });
@@ -306,7 +351,12 @@ pub fn edit_languages(
         LanguageEdit::Remove(tag) => {
             let Some(at) = position(&languages, &tag) else { return Ok(None) };
             if languages.len() == 1 {
-                return Err("Windows needs at least one language.".into());
+                return Err(ui_language
+                    .pick(
+                        "Windows needs at least one language.",
+                        "O Windows precisa de pelo menos um idioma.",
+                    )
+                    .to_owned());
             }
             languages.remove(at);
         }
@@ -317,8 +367,6 @@ pub fn edit_languages(
         LanguageEdit::AddKeyboard(tag, index) => {
             let Some(at) = position(&languages, &tag) else { return Ok(None) };
             let Some(layout) = choices.keyboards.get(index) else { return Ok(None) };
-            // A keyboard added to a language takes that language's ID, as
-            // Windows Settings does.
             let id = languages[at]
                 .keyboards
                 .first()
@@ -328,10 +376,24 @@ pub fn edit_languages(
             let tip = input_tip(id, &layout.id);
             let keyboards = &mut languages[at].keyboards;
             if keyboards.iter().any(|own| own.eq_ignore_ascii_case(&tip)) {
-                return Err(format!("{} is already a keyboard of this language.", layout.name));
+                return Err(match ui_language {
+                    UiLanguage::English => {
+                        format!("{} is already a keyboard of this language.", layout.name)
+                    }
+                    UiLanguage::PortugueseBrazil => {
+                        format!("{} já é um teclado deste idioma.", layout.name)
+                    }
+                });
             }
             if keyboards.len() >= MAX_KEYBOARDS {
-                return Err(format!("Windows takes up to {MAX_KEYBOARDS} keyboards a language."));
+                return Err(match ui_language {
+                    UiLanguage::English => {
+                        format!("Windows takes up to {MAX_KEYBOARDS} keyboards a language.")
+                    }
+                    UiLanguage::PortugueseBrazil => {
+                        format!("O Windows aceita até {MAX_KEYBOARDS} teclados por idioma.")
+                    }
+                });
             }
             keyboards.push(tip);
         }
@@ -343,9 +405,12 @@ pub fn edit_languages(
                 return Ok(None);
             };
             if keyboards.len() == 1 {
-                return Err(
-                    "A language needs at least one keyboard. Remove the language instead.".into()
-                );
+                return Err(ui_language
+                    .pick(
+                        "A language needs at least one keyboard. Remove the language instead.",
+                        "Um idioma precisa de pelo menos um teclado. Remova o idioma em vez disso.",
+                    )
+                    .to_owned());
             }
             keyboards.remove(index);
         }
@@ -356,8 +421,6 @@ pub fn edit_languages(
             if index > 0 && picked.is_none() {
                 return Ok(None);
             }
-            // Tips are the same keyboard in any letter case, as
-            // `default_keyboard_index` reads them.
             let same = match (&picked, &default_keyboard) {
                 (Some(picked), Some(saved)) => picked.eq_ignore_ascii_case(saved),
                 (picked, saved) => picked == saved,
@@ -368,8 +431,6 @@ pub fn edit_languages(
             default_keyboard = picked;
         }
     }
-    // A default that is no longer one of the keyboards falls back to the
-    // first one.
     if let Some(tip) = &default_keyboard
         && !all_keyboards(&languages).iter().any(|own| own.eq_ignore_ascii_case(tip))
     {
@@ -382,20 +443,38 @@ pub fn edit_languages(
 }
 
 /// What the clock line says: syncing, when it last synced, or nothing yet.
-pub fn clock_text(clock: &ClockStatus, now_unix: u64) -> String {
+pub fn clock_text(clock: &ClockStatus, now_unix: u64, language: UiLanguage) -> String {
     if clock.syncing {
-        return CLOCK_SYNCING.to_owned();
+        return language.pick(CLOCK_SYNCING, "Sincronizando o relógio com a internet…").to_owned();
     }
     match clock.synced_unix {
         Some(synced) => {
             let ago = now_unix.saturating_sub(synced);
-            if ago < 60 {
-                "Synced with the internet just now.".to_owned()
-            } else {
-                format!("Synced with the internet {} ago.", super::duration_text(ago))
+            match language {
+                UiLanguage::English if ago < 60 => "Synced with the internet just now.".to_owned(),
+                UiLanguage::English => {
+                    format!(
+                        "Synced with the internet {} ago.",
+                        syspilot_text::format::duration(ago)
+                    )
+                }
+                UiLanguage::PortugueseBrazil if ago < 60 => {
+                    "Sincronizado com a internet agora mesmo.".to_owned()
+                }
+                UiLanguage::PortugueseBrazil => {
+                    format!(
+                        "Sincronizado com a internet há {}.",
+                        syspilot_text::format::duration(ago)
+                    )
+                }
             }
         }
-        None => "SysPilot hasn't synced the clock since the service started.".to_owned(),
+        None => language
+            .pick(
+                "SysPilot hasn't synced the clock since the service started.",
+                "O SysPilot não sincronizou o relógio desde que o serviço iniciou.",
+            )
+            .to_owned(),
     }
 }
 
@@ -465,17 +544,17 @@ mod tests {
         let kept = RegionConfig { enforce: true, ..RegionConfig::default() };
         let cases = [
             (
-                keep_detail(None),
+                keep_detail(None, UiLanguage::English),
                 "Administrators can have SysPilot keep these settings.",
                 "reader who can't see the profile",
             ),
             (
-                keep_detail(Some(&kept)),
+                keep_detail(Some(&kept), UiLanguage::English),
                 "SysPilot puts these back when Windows starts, the PC wakes up, you sign in, or something else changes them.",
                 "keeping on",
             ),
             (
-                keep_detail(Some(&RegionConfig::default())),
+                keep_detail(Some(&RegionConfig::default()), UiLanguage::English),
                 "Changes made here apply now. Tick this to have SysPilot put them back when something else changes them, such as another operating system or a BIOS reset.",
                 "keeping off",
             ),
@@ -600,7 +679,8 @@ mod tests {
             "Chinese (Simplified, China)",
             "(zh-Hans-CN): expected the name of zh-CN"
         );
-        let twice = edit_languages(&choices, &user, LanguageEdit::Add(3)).unwrap_err();
+        let twice =
+            edit_languages(&choices, &user, LanguageEdit::Add(3), UiLanguage::English).unwrap_err();
         assert_eq!(
             twice, "Chinese (Simplified, China) is already in your languages.",
             "(zh-CN added to zh-Hans-CN): expected it refused"
@@ -620,14 +700,16 @@ mod tests {
             "0454:00000409",
             "(Lao keyboard): expected the US layout, as Windows has none of its own"
         );
-        let (languages, _) =
-            languages_of(edit_languages(&choices, &user(), LanguageEdit::Add(2)).unwrap());
+        let (languages, _) = languages_of(
+            edit_languages(&choices, &user(), LanguageEdit::Add(2), UiLanguage::English).unwrap(),
+        );
         assert_eq!(
             languages.last().map(|l| (l.tag.as_str(), l.keyboards.clone())),
             Some(("lo-LA", vec!["0454:00000409".into()])),
             "(added language): expected it last, with the US layout"
         );
-        let twice = edit_languages(&choices, &user(), LanguageEdit::Add(1)).unwrap_err();
+        let twice = edit_languages(&choices, &user(), LanguageEdit::Add(1), UiLanguage::English)
+            .unwrap_err();
         assert_eq!(
             twice, "Portuguese (Brazil) is already in your languages.",
             "(language added twice): expected it refused"
@@ -638,14 +720,15 @@ mod tests {
     fn a_keyboard_added_to_a_language_takes_its_id_and_is_not_added_twice() {
         let choices = choices();
         let edit = LanguageEdit::AddKeyboard("pt-BR".into(), 1);
-        let (languages, _) = languages_of(edit_languages(&choices, &user(), edit).unwrap());
+        let (languages, _) =
+            languages_of(edit_languages(&choices, &user(), edit, UiLanguage::English).unwrap());
         assert_eq!(
             languages[0].keyboards,
             [US_INTERNATIONAL, ABNT],
             "(added keyboard): expected it after the language's own"
         );
         let again = LanguageEdit::AddKeyboard("pt-BR".into(), 2);
-        let error = edit_languages(&choices, &user(), again).unwrap_err();
+        let error = edit_languages(&choices, &user(), again, UiLanguage::English).unwrap_err();
         assert_eq!(
             error, "United States-International is already a keyboard of this language.",
             "(keyboard added twice): expected it refused"
@@ -657,14 +740,19 @@ mod tests {
         let choices = choices();
         let mut alone = user();
         alone.languages.truncate(1);
-        let error =
-            edit_languages(&choices, &alone, LanguageEdit::Remove("pt-BR".into())).unwrap_err();
+        let error = edit_languages(
+            &choices,
+            &alone,
+            LanguageEdit::Remove("pt-BR".into()),
+            UiLanguage::English,
+        )
+        .unwrap_err();
         assert_eq!(
             error, "Windows needs at least one language.",
             "(last language removed): expected it refused"
         );
         let edit = LanguageEdit::RemoveKeyboard("pt-BR".into(), US_INTERNATIONAL.into());
-        let error = edit_languages(&choices, &alone, edit).unwrap_err();
+        let error = edit_languages(&choices, &alone, edit, UiLanguage::English).unwrap_err();
         assert_eq!(
             error, "A language needs at least one keyboard. Remove the language instead.",
             "(last keyboard removed): expected it refused | received: {error}"
@@ -675,7 +763,13 @@ mod tests {
     fn moving_up_swaps_with_the_one_above_and_the_first_stays() {
         let choices = choices();
         let (languages, _) = languages_of(
-            edit_languages(&choices, &user(), LanguageEdit::MoveUp("en-US".into())).unwrap(),
+            edit_languages(
+                &choices,
+                &user(),
+                LanguageEdit::MoveUp("en-US".into()),
+                UiLanguage::English,
+            )
+            .unwrap(),
         );
         let tags: Vec<&str> = languages.iter().map(|l| l.tag.as_str()).collect();
         assert_eq!(
@@ -684,7 +778,12 @@ mod tests {
             "(move up): expected en-US swapped with the one above"
         );
         assert_eq!(
-            edit_languages(&choices, &user(), LanguageEdit::MoveUp("pt-BR".into())),
+            edit_languages(
+                &choices,
+                &user(),
+                LanguageEdit::MoveUp("pt-BR".into()),
+                UiLanguage::English,
+            ),
             Ok(None),
             "(move up of the first): expected no change"
         );
@@ -694,7 +793,7 @@ mod tests {
     fn the_default_keyboard_is_picked_from_the_users_keyboards_and_falls_back_when_removed() {
         let choices = choices();
         let user = user();
-        let items = default_keyboard_items(&choices, &user);
+        let items = default_keyboard_items(&choices, &user, UiLanguage::English);
         assert_eq!(
             items,
             [
@@ -710,12 +809,13 @@ mod tests {
             "(no default keyboard): expected the first-keyboard line"
         );
         assert_eq!(
-            edit_languages(&choices, &user, LanguageEdit::Default(0)),
+            edit_languages(&choices, &user, LanguageEdit::Default(0), UiLanguage::English),
             Ok(None),
             "(default keyboard echoed): expected no change"
         );
-        let (_, default) =
-            languages_of(edit_languages(&choices, &user, LanguageEdit::Default(2)).unwrap());
+        let (_, default) = languages_of(
+            edit_languages(&choices, &user, LanguageEdit::Default(2), UiLanguage::English).unwrap(),
+        );
         assert_eq!(
             default.as_deref(),
             Some("0409:00000409"),
@@ -730,7 +830,9 @@ mod tests {
             "(default keyboard set): expected its place in the list"
         );
         let removed = LanguageEdit::Remove("en-US".into());
-        let (_, default) = languages_of(edit_languages(&choices, &with_default, removed).unwrap());
+        let (_, default) = languages_of(
+            edit_languages(&choices, &with_default, removed, UiLanguage::English).unwrap(),
+        );
         assert_eq!(default, None, "(default's language removed): expected the first keyboard");
     }
 
@@ -750,7 +852,8 @@ mod tests {
         };
         let index = default_keyboard_index(&user);
         assert_eq!(index, 1, "(default in other case): expected the first keyboard item");
-        let received = edit_languages(&choices, &user, LanguageEdit::Default(index));
+        let received =
+            edit_languages(&choices, &user, LanguageEdit::Default(index), UiLanguage::English);
         assert_eq!(
             received,
             Ok(None),
@@ -766,7 +869,7 @@ mod tests {
         let repeated = user.languages[0].keyboards[0].to_lowercase();
         user.languages[1].keyboards.push(repeated);
         let tips = all_keyboards(&user.languages);
-        let items = default_keyboard_items(&choices, &user);
+        let items = default_keyboard_items(&choices, &user, UiLanguage::English);
         assert_eq!(
             tips,
             [US_INTERNATIONAL, "0409:00000409"],
@@ -797,27 +900,48 @@ mod tests {
     fn the_clock_line_says_when_it_last_synced() {
         let mut clock = ClockStatus::default();
         assert_eq!(
-            clock_text(&clock, 100),
+            clock_text(&clock, 100, UiLanguage::English),
             "SysPilot hasn't synced the clock since the service started.",
             "(never synced): expected the line to say SysPilot hasn't synced"
         );
         clock.synced_unix = Some(1_000);
         assert_eq!(
-            clock_text(&clock, 1_030),
+            clock_text(&clock, 1_030, UiLanguage::English),
             "Synced with the internet just now.",
             "(synced 30 s ago): expected just now"
         );
         assert_eq!(
-            clock_text(&clock, 1_000 + 3_600),
+            clock_text(&clock, 1_000 + 3_600, UiLanguage::English),
             "Synced with the internet 1 h ago.",
             "(synced an hour ago): expected the time in hours"
         );
         clock.syncing = true;
         assert_eq!(
-            clock_text(&clock, 0),
+            clock_text(&clock, 0, UiLanguage::English),
             "Syncing the clock with the internet…",
             "(sync in progress): expected the line to say it is syncing"
         );
+    }
+
+    #[test]
+    fn portuguese_brazil_region_strings_are_localized() {
+        let pt = UiLanguage::PortugueseBrazil;
+        let choices = choices();
+        let user = user();
+        assert_eq!(
+            default_keyboard_items(&choices, &user, pt)[0],
+            "O primeiro teclado do primeiro idioma"
+        );
+        let mut clock = ClockStatus::default();
+        assert_eq!(
+            clock_text(&clock, 100, pt),
+            "O SysPilot não sincronizou o relógio desde que o serviço iniciou."
+        );
+        clock.synced_unix = Some(1_000);
+        assert_eq!(clock_text(&clock, 1_030, pt), "Sincronizado com a internet agora mesmo.");
+        assert_eq!(clock_text(&clock, 1_000 + 3_600, pt), "Sincronizado com a internet há 1 h.");
+        clock.syncing = true;
+        assert_eq!(clock_text(&clock, 0, pt), "Sincronizando o relógio com a internet…");
     }
 
     fn texts(names: &Names) -> Vec<&str> {
