@@ -144,7 +144,7 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
             Language::English => format!("There's nothing with the ID {id}."),
             Language::PortugueseBrazil => format!("Não há nada com o ID {id}."),
             Language::Spanish => format!("No hay nada con el ID {id}."),
-            Language::French => format!("Il n'y a rien avec l'identifiant {id}."),
+            Language::French => format!("Aucun élément n'a l'identifiant {id}."),
         },
         RefusalReason::NoTweak { id } => match language {
             Language::English => format!("There's no tweak with the ID {id}."),
@@ -205,7 +205,7 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
             language,
             Text {
                 en: "Fan control isn't in this build of SysPilot.",
-                pt_br: "O controle das ventoinhas não está nesta versão do SysPilot.",
+                pt_br: "O controle das ventoinhas não está nesta compilação do SysPilot.",
                 es: "El control de los ventiladores no está en esta compilación de SysPilot.",
                 fr: "Le contrôle des ventilateurs n'est pas inclus dans cette version de SysPilot.",
             },
@@ -234,7 +234,7 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
                 en: "A Windows service is stopped through the service control manager.",
                 pt_br: "Um serviço do Windows é parado pelo gerenciador de controle de serviços.",
                 es: "Un servicio de Windows se detiene mediante el administrador de control de servicios.",
-                fr: "Un service Windows s'arrête par le gestionnaire de contrôle des services.",
+                fr: "Un service Windows s'arrête depuis le Gestionnaire de contrôle des services.",
             },
         ),
         RefusalReason::WindowsDidNot { action, error } => {
@@ -279,7 +279,7 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
                 en: "SysPilot uses this plan. Choose another plan for when the PC is plugged in or on battery first.",
                 pt_br: "O SysPilot usa este plano. Escolha primeiro outro plano para quando o PC estiver na tomada ou na bateria.",
                 es: "SysPilot usa este plan. Elige primero otro plan para cuando el PC esté conectado o con batería.",
-                fr: "SysPilot utilise ce mode. Choisissez d'abord un autre mode pour quand le PC est sur secteur ou sur batterie.",
+                fr: "SysPilot utilise ce mode. Choisissez d'abord un autre mode pour l'utilisation sur secteur ou sur batterie.",
             },
         ),
         RefusalReason::UnknownUser => fixed(
@@ -309,7 +309,7 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
                     "O SysPilot mantém as configurações de idioma de até {max} contas, e esse número já foi atingido. Desmarcar e marcar {keep} novamente recomeça do zero, mas esquece o que está mantido para todas as contas."
                 ),
                 Language::Spanish => format!(
-                    "SysPilot mantiene la configuración de idioma de hasta {max} cuentas, y ya mantiene esa cantidad. Desactivar y volver a activar {keep} empieza de nuevo, pero olvida lo que se mantiene para todas las cuentas."
+                    "SysPilot mantiene la configuración de idioma de hasta {max} cuentas, y ya mantiene esa cantidad. Desmarcar y volver a marcar {keep} empieza de nuevo, pero olvida lo que se mantiene para todas las cuentas."
                 ),
                 Language::French => format!(
                     "SysPilot conserve les paramètres de langue de {max}\u{a0}comptes au plus, et en conserve déjà autant. Décocher puis recocher {keep} repart de zéro, mais oublie ce qui est conservé pour tous les comptes."
@@ -340,7 +340,7 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
             if still_off.is_some() {
                 let off = language.pick(Text {
                     en: "Setting the time zone automatically couldn't be turned back on either, so it's still off.",
-                    pt_br: "Também não foi possível reativar o ajuste automático do fuso horário, que continua desativado.",
+                    pt_br: "Também não foi possível reativar a definição automática do fuso horário, que continua desativada.",
                     es: "Tampoco se pudo volver a activar el ajuste automático de la zona horaria, que sigue desactivado.",
                     fr: "Le réglage automatique du fuseau horaire n'a pas non plus pu être réactivé et reste désactivé.",
                 });
@@ -486,13 +486,13 @@ fn action_text(action: WindowsAction, language: Language) -> &'static str {
             on,
             Text {
                 en: "turn on setting the time zone automatically",
-                pt_br: "ativar o ajuste automático do fuso horário",
+                pt_br: "ativar a definição automática do fuso horário",
                 es: "activar el ajuste automático de la zona horaria",
                 fr: "activer le réglage automatique du fuseau horaire",
             },
             Text {
                 en: "turn off setting the time zone automatically",
-                pt_br: "desativar o ajuste automático do fuso horário",
+                pt_br: "desativar a definição automática do fuso horário",
                 es: "desactivar el ajuste automático de la zona horaria",
                 fr: "désactiver le réglage automatique du fuseau horaire",
             },
@@ -501,13 +501,13 @@ fn action_text(action: WindowsAction, language: Language) -> &'static str {
             on,
             Text {
                 en: "turn on setting the time automatically",
-                pt_br: "ativar o ajuste automático do horário",
+                pt_br: "ativar a definição automática do horário",
                 es: "activar el ajuste automático de la hora",
                 fr: "activer le réglage automatique de l'heure",
             },
             Text {
                 en: "turn off setting the time automatically",
-                pt_br: "desativar o ajuste automático do horário",
+                pt_br: "desativar a definição automática do horário",
                 es: "desactivar el ajuste automático de la hora",
                 fr: "désactiver le réglage automatique de l'heure",
             },

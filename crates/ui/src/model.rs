@@ -456,7 +456,7 @@ pub fn entry_badge(status: &EntryStatus, audit: bool, language: Language) -> Opt
             Tone::Neutral,
         ),
         (ActionState::Compliant, _, true) => badge(
-            language.pick(Text { en: "Passed", pt_br: "Aprovado", es: "Correcto", fr: "Réussie" }),
+            language.pick(Text { en: "Passed", pt_br: "Aprovada", es: "Correcto", fr: "Réussie" }),
             Tone::Good,
         ),
         (ActionState::Different, _, true) => badge(
@@ -762,8 +762,8 @@ fn update_installing(language: Language) -> &'static str {
     language.pick(Text {
         en: "Installing the new version of SysPilot. This window closes when it is ready; open SysPilot again afterward.",
         pt_br: "Instalando a nova versão do SysPilot. Esta janela será fechada quando estiver pronta; abra o SysPilot novamente depois.",
-        es: "Instalando la nueva versión de SysPilot. Esta ventana se cierra cuando esté lista; después vuelve a abrir SysPilot.",
-        fr: "Installation de la nouvelle version de SysPilot. Cette fenêtre se ferme quand elle est prête\u{a0}; rouvrez ensuite SysPilot.",
+        es: "Instalando la nueva versión de SysPilot. Esta ventana se cierra cuando esté lista; después tendrás que volver a abrir SysPilot.",
+        fr: "Installation de la nouvelle version de SysPilot. Cette fenêtre se ferme quand la nouvelle version est prête\u{a0}; rouvrez ensuite SysPilot.",
     })
 }
 
@@ -974,7 +974,7 @@ pub fn category_blurb(category: Category, language: Language) -> &'static str {
             en: "How the Edge browser syncs, tracks, searches and runs.",
             pt_br: "Como o navegador Edge sincroniza, rastreia, pesquisa e funciona.",
             es: "Cómo el navegador Edge sincroniza, rastrea, busca y funciona.",
-            fr: "Comment le navigateur Edge synchronise, suit, recherche et fonctionne.",
+            fr: "Synchronisation, suivi, recherche et fonctionnement du navigateur Edge.",
         }),
         Category::Region => language.pick(Text {
             en: "The time zone, the clock, your languages, keyboards and formats, and spelling.",
@@ -1257,7 +1257,7 @@ pub fn category_note(category: Category, language: Language) -> Option<&'static 
             pt_br: "Estas opções definem políticas do Edge. Enquanto uma estiver ativada, o Edge informa \
              que é gerenciado pela sua organização e você não pode alterar essa configuração no Edge.",
             es: "Estos interruptores establecen las directivas de Edge. Mientras uno está activado, Edge indica que lo administra tu organización y no puedes cambiar esa configuración en Edge.",
-            fr: "Ces commutateurs définissent les stratégies d'Edge. Tant que l'un d'eux est activé, Edge indique qu'il est géré par votre organisation et vous ne pouvez pas modifier ce paramètre dans Edge.",
+            fr: "Ces boutons bascule définissent les stratégies d'Edge. Tant que l'un d'eux est activé, Edge indique qu'il est géré par votre organisation et vous ne pouvez pas modifier ce paramètre dans Edge.",
         })),
         _ => None,
     }
@@ -2730,7 +2730,7 @@ pub fn fan_read_only_text(reason: &FanReadOnly, language: Language) -> String {
                 format!("La entrada de la placa es para {catalog}, pero la placa tiene {detected}.")
             }
             Language::French => format!(
-                "L'entrée de la carte mère vise la puce {catalog}, mais la carte a la puce {detected}."
+                "L'entrée de la carte mère est prévue pour la puce {catalog}, mais la carte a la puce {detected}."
             ),
         },
         FanReadOnly::CatalogUnread { detail } => {
@@ -3261,7 +3261,7 @@ pub fn curve_description(curve: &[CurvePoint], language: Language) -> String {
         .collect();
     let prefix = language.pick(Text {
         en: "Fan curve, temperature to duty.",
-        pt_br: "Curva de ventoinha, temperatura para ciclo de trabalho.",
+        pt_br: "Curva da ventoinha, de temperatura para ciclo.",
         es: "Curva del ventilador, de temperatura a ciclo.",
         fr: "Courbe du ventilateur, de la température au cycle.",
     });
@@ -3503,7 +3503,7 @@ pub fn tuning_control_name(kind: TuningKind, language: Language) -> &'static str
     match kind {
         TuningKind::PowerLimit => language.pick(Text {
             en: "Power limit",
-            pt_br: "Limite de energia",
+            pt_br: "Limite de potência",
             es: "Límite de potencia",
             fr: "Limite de puissance",
         }),
@@ -3554,7 +3554,7 @@ pub fn tuning_control_name(kind: TuningKind, language: Language) -> &'static str
         }),
         TuningKind::MemoryVoltage => language.pick(Text {
             en: "Memory voltage",
-            pt_br: "Tensão de memória",
+            pt_br: "Tensão da memória",
             es: "Voltaje de la memoria",
             fr: "Tension de la mémoire",
         }),
@@ -3566,7 +3566,7 @@ pub fn tuning_control_detail(kind: TuningKind, language: Language) -> &'static s
     match kind {
         TuningKind::PowerLimit => language.pick(Text {
             en: "How much more or less power than its default the device may draw.",
-            pt_br: "Quanto mais ou menos energia do que o padrão o dispositivo pode consumir.",
+            pt_br: "Quanto mais ou menos potência do que o padrão o dispositivo pode consumir.",
             es: "Cuánta más o menos potencia que la predeterminada puede consumir el dispositivo.",
             fr: "La puissance que l'appareil peut consommer en plus ou en moins par rapport à sa valeur par défaut.",
         }),

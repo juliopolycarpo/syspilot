@@ -59,7 +59,7 @@ fn keep(app: &App, config: Option<&RegionConfig>, context: &ViewContext<App>) ->
                     en: "Sync the clock after applying",
                     pt_br: "Sincronizar o relógio após aplicar",
                     es: "Sincronizar el reloj después de aplicar",
-                    fr: "Synchroniser l'horloge après l'application",
+                    fr: "Synchroniser l'horloge après l'application des paramètres",
                 }),
                 sync,
                 app.can_change(),
@@ -67,7 +67,7 @@ fn keep(app: &App, config: Option<&RegionConfig>, context: &ViewContext<App>) ->
             ),
             widgets::dim(language.pick(Text {
                 en: "Syncs the clock with the internet after each change here, when Windows starts, when the PC wakes up, and when settings are put back. This fixes a clock that another operating system or a BIOS reset left wrong.",
-                pt_br: "Sincroniza o relógio com a internet após cada alteração aqui, quando o Windows inicia, quando o PC desperta e quando as configurações são restauradas. Isso corrige um relógio desajustado por outro sistema operacional ou por uma redefinição da BIOS.",
+                pt_br: "Sincroniza o relógio com a internet após cada alteração aqui, quando o Windows inicia, quando o PC sai da suspensão e quando as configurações são restauradas. Isso corrige um relógio desajustado por outro sistema operacional ou por uma redefinição da BIOS.",
                 es: "Sincroniza el reloj con internet después de cada cambio aquí, cuando se inicia Windows, cuando el PC se reactiva y cuando se restaura la configuración. Esto corrige un reloj que otro sistema operativo o un restablecimiento de la BIOS dejó mal.",
                 fr: "Synchronise l'horloge avec Internet après chaque modification faite ici, au démarrage de Windows, à la sortie de veille du PC et quand les paramètres sont rétablis. Cela corrige une horloge qu'un autre système d'exploitation ou une réinitialisation du BIOS a déréglée.",
             })),
@@ -365,7 +365,7 @@ fn language_and_keyboard(
             display_lang_label,
             ui_lang.pick(Text {
                 en: "The language of Windows' menus and messages. It changes the next time you sign in.",
-                pt_br: "O idioma dos menus e mensagens do Windows. Entra em vigor na próxima vez que você entrar.",
+                pt_br: "O idioma dos menus e mensagens do Windows. Vale a partir da próxima vez que você entrar na conta.",
                 es: "El idioma de los menús y mensajes de Windows. Cambia la próxima vez que inicies sesión.",
                 fr: "La langue des menus et des messages de Windows. Elle change à votre prochaine connexion.",
             }),
@@ -394,7 +394,7 @@ fn language_and_keyboard(
         widgets::dim(ui_lang.pick(Text {
             en: "Apps that use your language take the first one they know. Keyboards switch with Windows key+Space.",
             pt_br: "Aplicativos que seguem seu idioma usam o primeiro que conhecem. Alterne os teclados com a tecla Windows+Espaço.",
-            es: "Las aplicaciones que usan tu idioma toman el primero que conocen. Los teclados se cambian con la tecla Windows+Espacio.",
+            es: "Las aplicaciones que usan tu idioma toman el primero que conocen. Los teclados se cambian con Windows+Barra espaciadora.",
             fr: "Les applications qui suivent votre langue prennent la première qu'elles connaissent. Les claviers se changent avec la touche Windows+Espace.",
         })),
     ));

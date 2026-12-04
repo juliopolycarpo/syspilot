@@ -48,12 +48,14 @@ fn fixed_label(label: &str) -> Option<Text<&'static str>> {
         "Total" => Text { en: "Total", pt_br: "Uso total", es: "Uso total", fr: "Charge totale" },
         "Load" => Text { en: "Load", pt_br: "Uso", es: "Uso", fr: "Charge" },
         "Clock" => Text { en: "Clock", pt_br: "Frequência", es: "Frecuencia", fr: "Fréquence" },
-        "Package" => Text { en: "Package", pt_br: "Pacote", es: "Paquete", fr: "Boîtier" },
+        "Package" => {
+            Text { en: "Package", pt_br: "Pacote", es: "Paquete", fr: "Package processeur" }
+        }
         "Package power" => Text {
             en: "Package power",
             pt_br: "Potência do pacote",
             es: "Potencia del paquete",
-            fr: "Puissance du boîtier",
+            fr: "Puissance du package processeur",
         },
         "Cores power" => Text {
             en: "Cores power",
@@ -146,7 +148,7 @@ fn numbered_label(label: &str, language: Language) -> Option<String> {
             Language::English => format!("{letter}: used"),
             Language::PortugueseBrazil => format!("{letter}: em uso"),
             Language::Spanish => format!("{letter}: en uso"),
-            Language::French => format!("{letter}\u{a0}: utilisé"),
+            Language::French => format!("{letter}: utilisé"),
         });
     }
     let (word, number) = label.split_once(' ')?;
@@ -237,7 +239,7 @@ mod tests {
             ("Fan 2", Language::French, "Ventilateur 2"),
             ("Fan 2 duty", Language::PortugueseBrazil, "Ciclo da ventoinha 2"),
             ("Temperature 4", Language::Spanish, "Temperatura 4"),
-            ("C: used", Language::French, "C\u{a0}: utilisé"),
+            ("C: used", Language::French, "C: utilisé"),
             // Hardware names: a chip's pin, an AMD die, an ACPI zone.
             ("SYSTIN", Language::PortugueseBrazil, "SYSTIN"),
             ("CCD 1", Language::French, "CCD 1"),

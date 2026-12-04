@@ -603,7 +603,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     });
     let subtitle = app.language.pick(Text {
         en: "Power limits, clocks and voltages of devices whose driver lets them be set.",
-        pt_br: "Limites de energia, frequências e tensões de dispositivos cujo driver permite ajustá-los.",
+        pt_br: "Limites de potência, frequências e tensões de dispositivos cujo driver permite ajustá-los.",
         es: "Límites de potencia, frecuencias y voltajes de los dispositivos cuyo controlador permite cambiarlos.",
         fr: "Limites de puissance, fréquences et tensions des appareils dont le pilote permet de les régler.",
     });

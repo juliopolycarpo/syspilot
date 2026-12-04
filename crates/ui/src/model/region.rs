@@ -223,13 +223,13 @@ pub(crate) fn time_part_name(part: TimePart, language: UiLanguage) -> &'static s
         }),
         TimePart::AutoTimeZone => language.pick(Text {
             en: "the automatic time zone setting",
-            pt_br: "o ajuste automático do fuso horário",
+            pt_br: "a definição automática do fuso horário",
             es: "el ajuste automático de la zona horaria",
             fr: "le réglage automatique du fuseau horaire",
         }),
         TimePart::AutoTime => language.pick(Text {
             en: "the automatic time setting",
-            pt_br: "o ajuste automático do horário",
+            pt_br: "a definição automática do horário",
             es: "el ajuste automático de la hora",
             fr: "le réglage automatique de l'heure",
         }),
@@ -400,7 +400,7 @@ pub fn keep_detail(config: Option<&RegionConfig>, language: UiLanguage) -> &'sta
         }),
         Some(config) if config.enforce => language.pick(Text {
             en: "SysPilot puts these back when Windows starts, the PC wakes up, you sign in, or something else changes them.",
-            pt_br: "O SysPilot restaura estas configurações quando o Windows inicia, o PC desperta, você entra ou algo mais as altera.",
+            pt_br: "O SysPilot restaura estas configurações quando o Windows inicia, o PC sai da suspensão, você entra na conta ou algo mais as altera.",
             es: "SysPilot la restaura cuando se inicia Windows, el PC se reactiva, inicias sesión o algo más la cambia.",
             fr: "SysPilot les rétablit au démarrage de Windows, à la sortie de veille du PC, à votre connexion ou quand autre chose les modifie.",
         }),
@@ -714,7 +714,7 @@ pub fn edit_languages(
                     .pick(Text {
                         en: "A language needs at least one keyboard. Remove the language instead.",
                         pt_br: "Um idioma precisa de pelo menos um teclado. Remova o idioma em vez disso.",
-                        es: "Un idioma necesita al menos un teclado. Quita el idioma en su lugar.",
+                        es: "Un idioma necesita al menos un teclado. En lugar de eso, quita el idioma.",
                         fr: "Une langue a besoin d'au moins un clavier. Supprimez plutôt la langue.",
                     })
                     .to_owned());
