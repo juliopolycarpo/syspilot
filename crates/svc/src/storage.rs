@@ -710,7 +710,7 @@ mod tests {
             panic!("(history): expected a History response");
         };
         assert!(
-            history.iter().any(|event| event.detail.starts_with("The saved original settings")),
+            history.iter().any(|event| event.text().starts_with("The saved original settings")),
             "(UTF-16 applied.toml): expected a line that they couldn't be read | received: {history:?}"
         );
         // The copy has the bytes of the file, not its lossy text.
@@ -770,7 +770,7 @@ mod tests {
         };
         drop(held);
         assert!(
-            history.iter().any(|event| event.detail.starts_with(
+            history.iter().any(|event| event.text().starts_with(
                 "The saved original settings couldn't be read, so nothing is changed"
             )),
             "(held applied.toml): expected a line that nothing is changed | received: {history:?}"

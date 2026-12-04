@@ -67,7 +67,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                     ),
                 ],
             ),
-            widgets::dim(&event.detail).is_text_selection_enabled(true),
+            widgets::dim(model::history::history_line_text(event, app.language))
+                .is_text_selection_enabled(true),
         ));
         let row = history_row(
             app.narrow(),
