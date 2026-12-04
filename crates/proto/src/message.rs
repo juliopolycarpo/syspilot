@@ -470,7 +470,7 @@ impl std::fmt::Display for RefusalReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NeedsAdmin => {
-                f.write_str("This needs administrator rights. Restart the app as administrator.")
+                f.write_str("This needs administrator rights. Run the command again from an elevated terminal.")
             }
             Self::ProfileUnread { detail } => write!(
                 f,
@@ -480,7 +480,7 @@ impl std::fmt::Display for RefusalReason {
                 f,
                 "The history can't be cleared while it can't be read. Try again in a minute: {detail}"
             ),
-            Self::NoEntry { id } => write!(f, "There is no entry with the ID {id}."),
+            Self::NoEntry { id } => write!(f, "There's nothing with the ID {id}."),
             Self::NoTweak { id } => write!(f, "There is no tweak with the ID {id}."),
             Self::NoCustom { id } => write!(f, "There is no custom action with the ID {id}."),
             Self::IsACheck { title, .. } => {
@@ -491,7 +491,7 @@ impl std::fmt::Display for RefusalReason {
                 f,
                 "{title} sets the same setting as {other_title}, but to something else. Turn {other_title} off first."
             ),
-            Self::FanControlNotInBuild => f.write_str("Fan control isn't enabled in this build."),
+            Self::FanControlNotInBuild => f.write_str("Fan control isn't in this build of SysPilot."),
             Self::ProfileNotLoadable { detail } => write!(
                 f,
                 "SysPilot didn't save the change, because a setting it would keep isn't one it can load again: {detail}"
@@ -929,7 +929,7 @@ impl HistoryEvent {
                 "The saved history couldn't be read, so new lines are kept in memory until it can be. The file is left as it is: {detail}"
             ),
             HistoryNote::OriginalsSetAside { kept } => format!(
-                "The saved original settings couldn't be read, so earlier changes can't be reverted automatically. The file was kept as {kept}: {detail}"
+                "The saved original settings couldn't be read, so earlier changes can't be put back automatically. The file was kept as {kept}: {detail}"
             ),
             HistoryNote::OriginalsHeld => format!(
                 "The saved original settings couldn't be read, so nothing is changed until they can be. The file is left as it is: {detail}"
@@ -946,9 +946,9 @@ impl HistoryEvent {
                 )
             }
             HistoryNote::OriginalUnknown => format!(
-                "Couldn't revert {detail}: the plan already had this value when SysPilot first saw it, so its own value is unknown. It keeps whatever it holds now."
+                "Couldn't put back {detail}: the plan already had this value when SysPilot first saw it, so its own value is unknown. It keeps whatever it holds now."
             ),
-            HistoryNote::NotReverted { error } => format!("Couldn't revert {detail}: {error}"),
+            HistoryNote::NotReverted { error } => format!("Couldn't put back {detail}: {error}"),
             HistoryNote::Contested { value, retry_secs } => format!(
                 "{detail} keeps being changed to {value} by another program. Next attempt in {retry_secs} s."
             ),
@@ -1031,7 +1031,7 @@ pub enum HistoryNote {
     /// it can be. The detail is why.
     HistoryHeld,
     /// The saved original settings couldn't be read and were set aside under
-    /// `kept`, so earlier changes can't be reverted automatically.
+    /// `kept`, so earlier changes can't be put back automatically.
     OriginalsSetAside {
         /// The name the file was kept under.
         kept: String,

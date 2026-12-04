@@ -3039,7 +3039,7 @@ mod tests {
         // What follows the prefix is the TOML parser's own message, which a
         // dependency update may reword.
         let prefix = "The saved original settings couldn't be read, so earlier changes can't be \
-                      reverted automatically. The file was kept as applied.rejected.toml: ";
+                      put back automatically. The file was kept as applied.rejected.toml: ";
         let detail = &enforcer.history(1)[0].text();
         assert!(
             detail.starts_with(prefix),
@@ -3563,7 +3563,7 @@ mod tests {
     /// whose original value was unknown.
     fn unknown_original_failure(plan_name: &str) -> String {
         format!(
-            "Couldn't revert Power setting {SUBGROUP}/{SETTING} AC = 100, DC unchanged in plan \
+            "Couldn't put back Power setting {SUBGROUP}/{SETTING} AC = 100, DC unchanged in plan \
              {plan_name}: the plan already had this value when SysPilot first saw it, so its \
              own value is unknown. It keeps whatever it holds now."
         )
@@ -7134,7 +7134,7 @@ kind = \"Applied\"
 
         let failed: Vec<String> = details_of_kind(&enforcer, HistoryKind::Failed)
             .into_iter()
-            .filter(|line| line.starts_with("Couldn't revert"))
+            .filter(|line| line.starts_with("Couldn't put back"))
             .collect();
         assert_eq!(
             failed.len(),
@@ -7323,7 +7323,7 @@ kind = \"Applied\"
         assert!(
             details_of_kind(&fixture.enforcer, HistoryKind::Failed)
                 .iter()
-                .all(|line| !line.contains("Couldn't revert")),
+                .all(|line| !line.contains("Couldn't put back")),
             "(history): expected no revert left undone"
         );
     }
@@ -7352,7 +7352,7 @@ kind = \"Applied\"
         assert_power_values(&fixture, BALANCED, "balanced with everything off", 20, 10);
         let failed = details_of_kind(&fixture.enforcer, HistoryKind::Failed);
         assert!(
-            failed.iter().any(|line| line.contains("Couldn't revert")),
+            failed.iter().any(|line| line.contains("Couldn't put back")),
             "(history): expected the unknown original told | received: {failed:?}"
         );
     }

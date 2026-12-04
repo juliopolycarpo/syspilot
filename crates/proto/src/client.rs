@@ -80,9 +80,9 @@ pub enum ClientError {
 impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotRunning => f.write_str("the service is not running"),
+            Self::NotRunning => f.write_str("the service isn't running"),
             Self::UntrustedServer => {
-                f.write_str("the pipe is not owned by the system; refusing to talk to it")
+                f.write_str("the pipe isn't owned by the system, so SysPilot won't talk to it")
             }
             Self::ProtocolMismatch { message } => write!(f, "protocol mismatch: {message}"),
             Self::Service(error) => write!(f, "{}", error.message),
@@ -94,7 +94,7 @@ impl fmt::Display for ClientError {
             Self::TimedOut { after } => {
                 write!(f, "(service answer): expected one within {after:?} | received: nothing")
             }
-            Self::Io(error) => write!(f, "cannot connect to the service: {error}"),
+            Self::Io(error) => write!(f, "can't connect to the service: {error}"),
         }
     }
 }
@@ -530,7 +530,7 @@ mod tests {
         );
         assert_eq!(
             error.to_string(),
-            "This needs administrator rights. Restart the app as administrator.",
+            "This needs administrator rights. Run the command again from an elevated terminal.",
             "(refusal, command line): expected the English sentence"
         );
     }
