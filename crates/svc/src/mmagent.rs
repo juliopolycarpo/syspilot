@@ -9,9 +9,8 @@
 //! - Settings are read and applied by a background PowerShell job
 //!   ([`MmAgentRunner`]); an `Event::MmAgentFinished` reports how it ended.
 //! - Kept, the settings are applied again when the service starts, when the
-//!   PC wakes and when the watched prefetch parameters key changes; a key
-//!   change while a job is already in flight is ignored so our own `Apply`
-//!   doesn't look like an external change.
+//!   PC wakes and when a value of the watched Superfetch key changes; a key
+//!   change while an `Apply` runs is that `Apply`'s own write and is ignored.
 //! - Something that keeps changing them back gets them held back: the third
 //!   change within a minute is not put back, until the next start or wake, or
 //!   until the user applies them again.
@@ -28,9 +27,15 @@ use syspilot_proto::mmagent::{
 
 use crate::keeper::{Restores, refused};
 
-/// Registry key watched while `MMAgent` keeping is on.
-pub const PREFETCH_PARAMETERS_KEY: &str =
-    r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters";
+/// Registry key watched while `MMAgent` keeping is on. `Enable-MMAgent` and
+/// `Disable-MMAgent` record the switches in its `AdminEnable`,
+/// `AdminDisable` and `StartedComponents` values (seen on build 26300);
+/// nothing under `PrefetchParameters` changes with them. Only the key's own
+/// values are watched: its subkeys (`PfAp`, ...) change with every app
+/// launch. Its `PfIuHistory` value changes now and then too; that costs a
+/// read that finds nothing to put back. `MaxOperationAPIFiles` changes no value seen here, so a change to
+/// it made elsewhere is found at the next start or wake.
+pub const SUPERFETCH_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Superfetch";
 
 /// Something that happened that may call for checking or restoring the
 /// `MMAgent` settings.
@@ -186,11 +191,7 @@ impl MmAgentKeeper {
     /// Registry watches needed while `config.enforce` is true.
     pub fn watches(&self, config: &MmAgentConfig) -> Vec<WatchSpec> {
         if config.enforce {
-            vec![WatchSpec {
-                hive: Hive::Machine,
-                key: PREFETCH_PARAMETERS_KEY.to_owned(),
-                subtree: false,
-            }]
+            vec![WatchSpec { hive: Hive::Machine, key: SUPERFETCH_KEY.to_owned(), subtree: false }]
         } else {
             Vec::new()
         }
@@ -201,7 +202,7 @@ impl MmAgentKeeper {
         config.enforce
             && !spec.subtree
             && spec.hive == Hive::Machine
-            && spec.key.eq_ignore_ascii_case(PREFETCH_PARAMETERS_KEY)
+            && spec.key.eq_ignore_ascii_case(SUPERFETCH_KEY)
     }
 
     /// Starts the first read when nothing is known or out yet. A read that
@@ -630,6 +631,24 @@ mod tests {
         (runner, keeper, config)
     }
 
+    /// Regression: the keeper watched `PrefetchParameters`, which no
+    /// `Enable-MMAgent` or `Disable-MMAgent` changes.
+    #[test]
+    fn keeping_watches_the_values_of_the_superfetch_key_alone() {
+        let keeper = MmAgentKeeper::new(Box::new(FakeMmAgentRunner::default()));
+        let config = MmAgentConfig { enforce: true, ..MmAgentConfig::default() };
+        let watches = keeper.watches(&config);
+        let expected = vec![WatchSpec {
+            hive: Hive::Machine,
+            key: r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Superfetch".to_owned(),
+            subtree: false,
+        }];
+        assert_eq!(
+            watches, expected,
+            "(kept): expected the Superfetch key, without its subkeys | received: {watches:?}"
+        );
+    }
+
     #[test]
     fn changed_trigger_is_ignored_while_an_apply_is_in_flight() {
         let now = Instant::now();
@@ -836,11 +855,8 @@ mod tests {
         let mut config = MmAgentConfig { enforce: true, ..MmAgentConfig::default() };
         config.capture(&sample_settings());
 
-        let spec = WatchSpec {
-            hive: Hive::Machine,
-            key: PREFETCH_PARAMETERS_KEY.to_owned(),
-            subtree: false,
-        };
+        let spec =
+            WatchSpec { hive: Hive::Machine, key: SUPERFETCH_KEY.to_owned(), subtree: false };
         assert!(keeper.watched(&config, &spec), "(kept): expected {spec:?} watched");
 
         keeper.trigger(&config, MmAgentTrigger::Boot);
