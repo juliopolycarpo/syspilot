@@ -89,6 +89,8 @@ const PROPER_NOUNS: &[&str] = &[
     "Rewards",
     "Manager",
     "Installer",
+    "Click",
+    "Do",
 ];
 
 /// Verbs a title must not start with: titles say "Turn on" and "Turn off".

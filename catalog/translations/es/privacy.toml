@@ -148,3 +148,30 @@ id = "privacy.delivery-optimization-peering"
 title = "Desactivar las descargas entre pares"
 summary = "Windows descarga las actualizaciones y aplicaciones solo de los servidores de Microsoft o de un servidor de caché, y no las comparte con otros PC."
 side-effects = "Las descargas no pueden usar otros PC de tu red como origen, así que una conexión a internet lenta se nota más."
+
+[[tweak]]
+id = "privacy.click-to-do"
+title = "Desactivar Click to Do"
+summary = "Click to Do y sus puntos de acceso se desactivan, por lo que no puede hacer capturas de pantalla para analizar el contenido."
+
+[[tweak]]
+id = "privacy.cloud-search"
+title = "Desactivar la búsqueda en la nube"
+summary = "Búsqueda deja de buscar en orígenes en la nube como OneDrive y SharePoint."
+side-effects = "Búsqueda ya no muestra resultados de OneDrive, SharePoint ni otros orígenes en la nube de Microsoft."
+
+[[tweak]]
+id = "privacy.explorer-recent-searches"
+title = "Desactivar las búsquedas recientes en el Explorador de archivos"
+summary = "El cuadro de búsqueda del Explorador de archivos deja de sugerir búsquedas anteriores mientras escribes y deja de guardar lo que buscas."
+
+[[tweak]]
+id = "privacy.device-metadata-network"
+title = "Dejar de descargar metadatos de dispositivos de internet"
+summary = "Windows deja de enviar identificadores de hardware a Microsoft para descargar iconos y descripciones de dispositivos."
+side-effects = "Los dispositivos conectados muestran iconos y nombres genéricos en lugar de los metadatos del fabricante."
+
+[[tweak]]
+id = "privacy.app-diagnostic-info"
+title = "Impedir que las aplicaciones lean información de diagnóstico"
+summary = "Las aplicaciones de Microsoft Store no pueden leer información de diagnóstico sobre otras aplicaciones que se ejecutan en este PC."
