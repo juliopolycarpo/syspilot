@@ -520,7 +520,7 @@ impl std::fmt::Display for RefusalReason {
             }
             Self::TooManyUsers { max } => write!(
                 f,
-                "SysPilot keeps the language settings of up to {max} accounts, and that many are kept already. Turning \"Keep these settings\" off and on again starts over, but it forgets what's kept for every account."
+                "SysPilot keeps the language settings of up to {max} accounts, and that many are kept already. Unchecking \"Keep these settings\" and checking it again starts over, but it forgets what's kept for every account."
             ),
             Self::NoSession => f.write_str(
                 "Languages, keyboards and the regional format can only be changed for an account that's signed in to this PC. If you opened SysPilot as another administrator, sign in with the account whose settings you want to change.",
