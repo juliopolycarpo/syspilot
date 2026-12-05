@@ -12,8 +12,9 @@ use syspilot_proto::catalog::{Catalog, Category, Level, Reboot, Tweak};
 use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, Failure, FanAvailability, FanChannelStatus, FanPhase,
     FanProblem, FanReadOnly, FanStatus, FanStep, Feature, FeatureProblem, HistoryEvent,
-    HistoryKind, Inapplicable, POWER_HISTORY_ID, Request, ServiceStatus, StatusProblem,
-    SystemError, SystemErrorKind, SystemInfo, UpdateState, UpdateStatus, tuning_history_device,
+    HistoryKind, Inapplicable, MMAGENT_HISTORY_ID, POWER_HISTORY_ID, REGION_HISTORY_ID, Request,
+    ServiceStatus, StatusProblem, SystemError, SystemErrorKind, SystemInfo, UpdateState,
+    UpdateStatus, tuning_history_device,
 };
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
 use syspilot_proto::sensor::{DeviceClass, Sample, SensorInfo, SensorKind, SensorList};
@@ -2411,6 +2412,13 @@ pub fn entry_title(snapshot: &Snapshot, id: &str, language: Language) -> String 
                 fr: "Paramètres d'alimentation",
             })
             .to_owned();
+    }
+    // The page's own name: these lines are about the settings it shows.
+    if id == REGION_HISTORY_ID {
+        return category_name(Category::Region, language).to_owned();
+    }
+    if id == MMAGENT_HISTORY_ID {
+        return mmagent::title(language).to_owned();
     }
     if let Some(key) = tuning_history_device(id) {
         return tuning_history_title(snapshot, key, language);
@@ -5596,6 +5604,27 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             "gone.tweak",
             "(an ID that is no entry and not reserved): expected the ID itself"
         );
+    }
+
+    /// Regression for #530: these lines showed their bare ID as the title.
+    #[test]
+    fn time_and_language_and_memory_management_lines_are_titled_in_each_language() {
+        let snapshot = snapshot(vec![]);
+        for (id, english, french) in [
+            (REGION_HISTORY_ID, "Time and language", "Heure et langue"),
+            (MMAGENT_HISTORY_ID, "Memory management", "Gestion de la mémoire"),
+        ] {
+            let titled = entry_title(&snapshot, id, Language::English);
+            assert_eq!(
+                titled, english,
+                "(history id {id:?}, English): expected {english:?} | received: {titled:?}"
+            );
+            let titled = entry_title(&snapshot, id, Language::French);
+            assert_eq!(
+                titled, french,
+                "(history id {id:?}, French): expected {french:?} | received: {titled:?}"
+            );
+        }
     }
 
     #[test]
