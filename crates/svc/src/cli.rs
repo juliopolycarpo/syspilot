@@ -109,6 +109,11 @@ Options:
   -V, --version              Show the version
 ";
 
+/// `one` for a count of 1, `many` for any other.
+pub(crate) fn plural<'a>(count: impl TryInto<u64>, one: &'a str, many: &'a str) -> &'a str {
+    if count.try_into().ok() == Some(1) { one } else { many }
+}
+
 fn usage_error(problem: impl std::fmt::Display) -> String {
     format!("{problem}\nRun `syspilot-svc --help` for the commands.")
 }
@@ -597,7 +602,11 @@ pub fn render_tweak(tweak: &Tweak, status: Option<&EntryStatus>) -> String {
         if status.drift_count > 0 {
             field(
                 "Restored",
-                &format!("{} time(s) after something changed it", status.drift_count),
+                &format!(
+                    "{} {} after something changed it",
+                    status.drift_count,
+                    plural(status.drift_count, "time", "times")
+                ),
             );
         }
     }
@@ -822,10 +831,11 @@ pub fn run_client_command(instance: &Instance, command: Command) -> Result<Strin
             let text = std::fs::read_to_string(&path)
                 .map_err(|error| format!("read {}: {error}", path.display()))?;
             let profile = Profile::parse(&text).map_err(|error| error.to_string())?;
+            let (tweaks, actions) = (profile.enabled.len(), profile.custom.len());
             let summary = format!(
-                "Profile applied: {} tweak(s) on, {} custom action(s)\n",
-                profile.enabled.len(),
-                profile.custom.len()
+                "Profile applied: {tweaks} {} on, {actions} {}\n",
+                plural(tweaks, "tweak", "tweaks"),
+                plural(actions, "custom action", "custom actions")
             );
             client.command(&Request::SetProfile(profile)).map_err(client_problem)?;
             Ok(summary)
@@ -1605,7 +1615,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
              \x20 Category     privacy\n\
              \x20 Source       https://learn.microsoft.com/windows/\n\
              \x20 State        on\n\
-             \x20 Restored     2 time(s) after something changed it\n\
+             \x20 Restored     2 times after something changed it\n\
              Settings\n\
              \x20 HKCU\\Software\\Example\\Enabled = dword:0\n\
              \x20   now: 1\n",
@@ -1648,6 +1658,14 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
 
     /// Regression test: the command line printed "reverted" and "refused",
     /// words the glossary replaces with the app's "turned off" and "blocked".
+    /// Regression test: counts read "2 time(s)" and "1 tweak(s)".
+    #[test]
+    fn a_count_takes_the_word_that_agrees_with_it() {
+        assert_eq!(plural(1_usize, "time", "times"), "time");
+        assert_eq!(plural(0_usize, "time", "times"), "times");
+        assert_eq!(plural(2_u32, "tweak", "tweaks"), "tweaks");
+    }
+
     #[test]
     fn history_kinds_use_the_apps_words() {
         let words: Vec<&str> = [
