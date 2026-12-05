@@ -3666,3 +3666,29 @@ again on its own, so a status that reports the failure can't start another.
 Protocol version 23 adds `MmAgentConfig`, `MmAgentStatus`, `MmAgentChange`,
 `ChangeMmAgent`, `ApplyMmAgent`, `RefreshMmAgent`, the refusal
 `MmAgentUnread` and the `MmAgent*` history notes.
+
+*The watched key is superseded by 93.*
+
+## 93. Kept memory management settings are watched through the Superfetch key
+
+**Decision.** While memory management settings are kept, the service watches
+the values of `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Superfetch`,
+not its subkeys, instead of `PrefetchParameters`. This supersedes the watched
+key of decision 92; the rest of 92 stands.
+
+**Why.** `Enable-MMAgent` and `Disable-MMAgent` never write
+`PrefetchParameters`. Turning page combining, application prelaunch and
+memory compression off and on again on build 26300 changed only
+`AdminEnable`, `AdminDisable` and `StartedComponents` of the Superfetch key,
+so a change made elsewhere went unseen until the next start or wake. An
+installed test instance with this key put page combining back within seconds
+of an outside `Disable-MMAgent`.
+
+**Cost.** The key's `PfIuHistory` value also changes now and then, and each
+change costs a PowerShell read that finds nothing to put back; in a minute of
+watching it didn't change. Its subkeys (`PfAp`, ...) change with every app
+launch, which is why they aren't watched. `MaxOperationAPIFiles` changed no
+value under the Superfetch, `Memory Management` or `SysMain` keys, so a change
+to it made elsewhere is still found only at the next start or wake. Operation
+recorder and application launch prefetching couldn't be changed on that
+build at all (#534).
