@@ -699,7 +699,7 @@ fn power_tweaks(app: &App, context: &ViewContext<App>) -> Option<View> {
                     fr: "Réglages",
                 })),
                 widgets::dim(language.pick(Text {
-                    en: "Each of these applies whatever plan is in use, and is kept on its own switch, whether or not \"Keep these settings\" is ticked.",
+                    en: "Each of these applies whatever plan is in use, and is kept on its own switch, whether or not \"Keep these settings\" is checked.",
                     pt_br: "Cada um destes ajustes vale para qualquer plano em uso e tem sua própria opção, esteja \"Manter estas configurações\" marcado ou não.",
                     es: "Cada uno se aplica al plan que esté en uso y se mantiene con su propio interruptor, esté o no marcada \"Mantener esta configuración\".",
                     fr: "Chacun s'applique au mode utilisé, quel qu'il soit, et est conservé par son propre bouton bascule, que la case «\u{a0}Conserver ces paramètres\u{a0}» soit cochée ou non.",

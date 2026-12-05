@@ -312,25 +312,25 @@ fn job_failure_text(failure: &JobFailure, language: UiLanguage) -> String {
             let after = syspilot_text::format::duration(language, *seconds);
             match language {
                 UiLanguage::English => {
-                    format!("It was still running after {after} and was stopped.")
+                    format!("The attempt was still running after {after} and was stopped.")
                 }
                 UiLanguage::PortugueseBrazil => {
-                    format!("Ainda estava em execução após {after} e foi interrompido.")
+                    format!("A tentativa ainda estava em execução após {after} e foi interrompida.")
                 }
                 UiLanguage::Spanish => {
-                    format!("Seguía ejecutándose después de {after} y se detuvo.")
+                    format!("El intento seguía en curso después de {after} y se detuvo.")
                 }
                 UiLanguage::French => {
-                    format!("Il s'exécutait encore après {after} et a été arrêté.")
+                    format!("La tentative était toujours en cours après {after} et a été arrêtée.")
                 }
             }
         }
         JobFailure::NotStarted(error) => {
             let lead = language.pick(Text {
-                en: "It couldn't be started.",
-                pt_br: "Não foi possível iniciá-lo.",
-                es: "No se pudo iniciar.",
-                fr: "Il n'a pas pu être démarré.",
+                en: "The attempt couldn't be started.",
+                pt_br: "Não foi possível iniciar a tentativa.",
+                es: "No se pudo iniciar el intento.",
+                fr: "La tentative n'a pas pu être démarrée.",
             });
             format!("{lead} {}", model::system_error_text(error, language))
         }
@@ -405,7 +405,7 @@ pub fn keep_detail(config: Option<&RegionConfig>, language: UiLanguage) -> &'sta
             fr: "SysPilot les rétablit au démarrage de Windows, à la sortie de veille du PC, à votre connexion ou quand autre chose les modifie.",
         }),
         Some(_) => language.pick(Text {
-            en: "Changes made here apply now. Tick this to have SysPilot put them back when something else changes them, such as another operating system or a BIOS reset.",
+            en: "Changes made here apply now. Check this to have SysPilot put them back when something else changes them, such as another operating system or a BIOS reset.",
             pt_br: "Alterações feitas aqui entram em vigor agora. Marque esta opção para que o SysPilot as restaure se algo mais as alterar, como outro sistema operacional ou uma redefinição da BIOS.",
             es: "Los cambios que hagas aquí se aplican ahora. Marca esta casilla para que SysPilot los restaure cuando algo más los cambie, como otro sistema operativo o un restablecimiento de la BIOS.",
             fr: "Les modifications faites ici s'appliquent tout de suite. Cochez cette case pour que SysPilot les rétablisse quand autre chose les modifie, comme un autre système d'exploitation ou une réinitialisation du BIOS.",
@@ -882,7 +882,7 @@ mod tests {
         assert_eq!(
             problems_text(&every_problem()[4..5], UiLanguage::PortugueseBrazil).as_deref(),
             Some(
-                "O Windows não definiu os idiomas e teclados, o formato regional e o país ou região. Ainda estava em execução após 2 min e foi interrompido."
+                "O Windows não definiu os idiomas e teclados, o formato regional e o país ou região. A tentativa ainda estava em execução após 2 min e foi interrompida."
             ),
             "(job that timed out): expected the parts as a list, then the reason"
         );
@@ -979,7 +979,7 @@ mod tests {
             ),
             (
                 keep_detail(Some(&RegionConfig::default()), UiLanguage::English),
-                "Changes made here apply now. Tick this to have SysPilot put them back when something else changes them, such as another operating system or a BIOS reset.",
+                "Changes made here apply now. Check this to have SysPilot put them back when something else changes them, such as another operating system or a BIOS reset.",
                 "keeping off",
             ),
         ];

@@ -1151,7 +1151,7 @@ pub fn keep_detail(config: Option<&PowerConfig>, language: Language) -> &'static
             fr: "Les administrateurs peuvent choisir si SysPilot conserve ces paramètres.",
         }),
         Some(_) => language.pick(Text {
-            en: "Ticked, SysPilot applies the plans, their settings, hibernation and fast startup again at every start and wake, and puts them back when Windows or an app changes them. Unticked, each change is made once and left alone.",
+            en: "Checked, SysPilot applies the plans, their settings, hibernation and fast startup again at every start and wake, and puts them back when Windows or an app changes them. Unchecked, each change is made once and left alone.",
             pt_br: "Marcado, o SysPilot reaplica os planos, suas configurações, a hibernação e a inicialização rápida a cada inicialização e retorno da suspensão, e os restaura quando o Windows ou um aplicativo os altera. Desmarcado, cada alteração é feita uma vez e não é mais acompanhada.",
             es: "Si está marcada, SysPilot vuelve a aplicar los planes, su configuración, la hibernación y el inicio rápido en cada inicio y reactivación, y los restaura cuando Windows o una aplicación los cambia. Si no está marcada, cada cambio se hace una vez y no se vigila.",
             fr: "Cochée, SysPilot réapplique les modes, leurs paramètres, la veille prolongée et le démarrage rapide à chaque démarrage et sortie de veille, et les rétablit quand Windows ou une application les modifie. Décochée, chaque modification est faite une fois puis laissée telle quelle.",
@@ -2300,7 +2300,7 @@ mod tests {
         let received = keep_detail(Some(&PowerConfig::default()), Language::English);
         assert_eq!(
             received,
-            "Ticked, SysPilot applies the plans, their settings, hibernation and fast startup again at every start and wake, and puts them back when Windows or an app changes them. Unticked, each change is made once and left alone.",
+            "Checked, SysPilot applies the plans, their settings, hibernation and fast startup again at every start and wake, and puts them back when Windows or an app changes them. Unchecked, each change is made once and left alone.",
             "(administrator): expected the line on ticking | received: {received}"
         );
         let received = name_problem("Quiet", Language::English);
