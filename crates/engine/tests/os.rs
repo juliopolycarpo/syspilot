@@ -689,6 +689,55 @@ fn launcher_reports_a_missing_program() {
 }
 
 #[test]
+fn launcher_captures_stdout_up_to_the_byte_limit() {
+    let command = CommandLine {
+        program: r"%SystemRoot%\System32\cmd.exe".into(),
+        args: vec!["/C".into(), "echo".into(), "hello-syspilot".into()],
+    };
+    let (exit, output) =
+        WinLauncher.run_output(&command, RunAs::System, Duration::from_secs(10), 1024).unwrap();
+    let text = String::from_utf8_lossy(&output);
+    assert_eq!(exit, 0, "(echo exit): expected 0 | received: {exit}");
+    assert_eq!(
+        text.trim(),
+        "hello-syspilot",
+        "(captured stdout): expected echo text | received: {text:?}"
+    );
+
+    let (exit, capped) =
+        WinLauncher.run_output(&command, RunAs::System, Duration::from_secs(10), 5).unwrap();
+    assert_eq!(exit, 0, "(capped echo exit): expected 0 | received: {exit}");
+    assert_eq!(capped, b"hello", "(capped stdout): expected first 5 bytes | received: {capped:?}");
+}
+
+/// A process the command leaves running inherits its stdout; the capture
+/// must end with the command, not wait for that process.
+#[test]
+fn launcher_output_ends_with_the_command_not_its_leftover_processes() {
+    let command = CommandLine {
+        program: r"%SystemRoot%\System32\cmd.exe".into(),
+        args: ["/C", "start", "/B", "ping", "-n", "30", "127.0.0.1", "&", "echo", "done"]
+            .map(String::from)
+            .to_vec(),
+    };
+    let started = Instant::now();
+    let (exit, output) = WinLauncher
+        .run_output(&command, RunAs::System, Duration::from_secs(60), 64 * 1024)
+        .unwrap();
+    let elapsed = started.elapsed();
+    let text = String::from_utf8_lossy(&output);
+    assert_eq!(exit, 0, "(cmd exit): expected 0 | received: {exit}");
+    assert!(
+        text.contains("done"),
+        "(captured stdout): expected the echo before cmd ended | received: {text:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "(capture with a leftover ping -n 30): expected it to end with cmd | received: {elapsed:?}"
+    );
+}
+
+#[test]
 fn at_least_the_current_user_is_logged_on() {
     let sids = WinSessions.interactive_user_sids();
     assert!(!sids.is_empty(), "expected at least one user SID | received: none");

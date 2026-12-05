@@ -1,7 +1,11 @@
 //! Command execution and logged-on users.
 
 use std::ffi::c_void;
+use std::fs::File;
+use std::io::Read as _;
+use std::os::windows::io::FromRawHandle as _;
 use std::ptr;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use syspilot_proto::action::{CommandLine, RunAs};
@@ -9,8 +13,8 @@ use syspilot_proto::win::{
     OwnedHandle, current_process_token, last_error_code, token_user_sid, wide,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, HANDLE, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, HANDLE,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::TOKEN_QUERY;
 use windows_sys::Win32::System::Environment::{
@@ -22,13 +26,14 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject,
 };
+use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::RemoteDesktop::{
     WTS_SESSION_INFOW, WTSActive, WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
     CreateProcessW, GetCurrentThread, GetExitCodeProcess, OpenThreadToken, PROCESS_INFORMATION,
-    ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 
 use super::last_error;
@@ -308,7 +313,7 @@ impl Launcher for WinLauncher {
             RunAs::System => None,
             RunAs::User => user_token(None)?,
         };
-        run_with_token(command, user_token, timeout)
+        run_with_token(command, user_token, timeout, None).map(|(code, _)| code)
     }
 
     fn run_as_user(
@@ -317,17 +322,110 @@ impl Launcher for WinLauncher {
         command: &CommandLine,
         timeout: Duration,
     ) -> Result<i32, OsError> {
-        run_with_token(command, user_token(Some(sid))?, timeout)
+        run_with_token(command, user_token(Some(sid))?, timeout, None).map(|(code, _)| code)
+    }
+
+    fn run_output(
+        &self,
+        command: &CommandLine,
+        run_as: RunAs,
+        timeout: Duration,
+        max_bytes: usize,
+    ) -> Result<(i32, Vec<u8>), OsError> {
+        let user_token = match run_as {
+            RunAs::System => None,
+            RunAs::User => user_token(None)?,
+        };
+        run_with_token(command, user_token, timeout, Some(max_bytes))
     }
 }
 
+/// Reads at most `max_bytes` from `pipe` and drains the rest until EOF so a
+/// chatty child never blocks on a full pipe buffer.
+fn read_bounded(mut pipe: File, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                let room = max_bytes.saturating_sub(out.len());
+                if room > 0 {
+                    let take = count.min(room);
+                    out.extend_from_slice(&chunk[..take]);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// How long [`run_with_token`] waits for captured output to reach its end
+/// once the command and its job are gone. The job's processes are dead by
+/// then; only a process outside the job that inherited the write end by
+/// accident (another thread's `std::process::Command` spawning in the
+/// moment the handle was inheritable) can keep it open.
+const OUTPUT_GRACE: Duration = Duration::from_secs(2);
+
+/// Waits up to `grace` for the reader thread to deliver the output it read.
+fn wait_for_output(
+    output: &Receiver<Vec<u8>>,
+    grace: Duration,
+    context: &str,
+) -> Result<Vec<u8>, OsError> {
+    match output.recv_timeout(grace) {
+        Ok(bytes) => Ok(bytes),
+        Err(RecvTimeoutError::Timeout) => Err(OsError::new(
+            OsErrorKind::Timeout,
+            format!(
+                "{context}: output still open {} s after the program ended",
+                grace.as_secs_f32()
+            ),
+            WAIT_TIMEOUT,
+        )),
+        Err(RecvTimeoutError::Disconnected) => Err(OsError::new(
+            OsErrorKind::Other,
+            format!("{context}: the output reader stopped without a result"),
+            0,
+        )),
+    }
+}
+
+/// Creates an anonymous stdout pipe whose write end is inherited by the child
+/// process and whose read end stays private to the parent.
+fn create_stdout_pipe(context: &str) -> Result<(File, OwnedHandle), OsError> {
+    let mut read_raw: HANDLE = ptr::null_mut();
+    let mut write_raw: HANDLE = ptr::null_mut();
+    // SAFETY: `read_raw` and `write_raw` are valid out-pointers; null
+    // security attributes create non-inheritable handles by default.
+    if unsafe { CreatePipe(&mut read_raw, &mut write_raw, ptr::null(), 0) } == 0 {
+        return Err(last_error(context));
+    }
+    // SAFETY: `CreatePipe` succeeded, so `read_raw` is a new open pipe handle
+    // owned by the caller.
+    let read_pipe = unsafe { File::from_raw_handle(read_raw) };
+    // SAFETY: `CreatePipe` succeeded, so `write_raw` is a new open pipe handle
+    // owned by the caller.
+    let write_pipe = unsafe { OwnedHandle::new(write_raw) }.map_err(|_| last_error(context))?;
+    // SAFETY: `write_pipe` is a valid pipe handle owned here; only the write
+    // end is marked inheritable so the child never inherits the read end.
+    if unsafe { SetHandleInformation(write_pipe.raw(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) }
+        == 0
+    {
+        return Err(last_error(context));
+    }
+    Ok((read_pipe, write_pipe))
+}
+
 /// Runs `command` as the user `user_token` belongs to, in that user's
-/// session, or as this process without one; see [`Launcher::run`].
+/// session, or as this process without one; see [`Launcher::run`] and
+/// [`Launcher::run_output`].
 fn run_with_token(
     command: &CommandLine,
     user_token: Option<OwnedHandle>,
     timeout: Duration,
-) -> Result<i32, OsError> {
+    capture_output: Option<usize>,
+) -> Result<(i32, Vec<u8>), OsError> {
     // Expanded for the account the command runs as; arguments are passed as
     // written, never expanded.
     let program = expand_program(&command.program, user_token.as_ref())?;
@@ -381,6 +479,18 @@ fn run_with_token(
         // The interactive desktop of the user's session.
         startup.lpDesktop = desktop.as_mut_ptr();
     }
+    let pipe = match capture_output {
+        Some(max_bytes) => {
+            let (read_pipe, write_pipe) = create_stdout_pipe(&context())?;
+            startup.dwFlags |= STARTF_USESTDHANDLES;
+            startup.hStdInput = INVALID_HANDLE_VALUE;
+            startup.hStdOutput = write_pipe.raw();
+            startup.hStdError = INVALID_HANDLE_VALUE;
+            Some((read_pipe, write_pipe, max_bytes))
+        }
+        None => None,
+    };
+    let inherit_handles = i32::from(pipe.is_some());
     let mut process = PROCESS_INFORMATION::default();
     let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
     let environment_pointer =
@@ -398,7 +508,7 @@ fn run_with_token(
                 command_line.as_mut_ptr(),
                 ptr::null(),
                 ptr::null(),
-                0,
+                inherit_handles,
                 flags,
                 environment_pointer,
                 ptr::null(),
@@ -416,7 +526,7 @@ fn run_with_token(
                 command_line.as_mut_ptr(),
                 ptr::null(),
                 ptr::null(),
-                0,
+                inherit_handles,
                 flags,
                 environment_pointer,
                 ptr::null(),
@@ -428,6 +538,19 @@ fn run_with_token(
     if created == 0 {
         return Err(last_error(context()));
     }
+    let reader = pipe.map(|(read_pipe, write_pipe, max_bytes)| {
+        // Close the parent's write end before reading so the pipe reaches EOF
+        // as soon as the child (and any descendant) exits.
+        drop(write_pipe);
+        let (sender, receiver) = mpsc::channel();
+        // Detached: `wait_for_output` bounds the wait for its result, and the
+        // thread ends at EOF whoever holds the write end last.
+        std::thread::spawn(move || {
+            // The receiver is gone only when the wait gave up; nothing to do.
+            let _ = sender.send(read_bounded(read_pipe, max_bytes));
+        });
+        receiver
+    });
     // SAFETY: `created` is non-zero, so the process creation call stored a
     // new process handle in `process` that nothing else owns.
     let process_handle =
@@ -468,7 +591,20 @@ fn run_with_token(
             if unsafe { GetExitCodeProcess(process_handle.raw(), &mut exit_code) } == 0 {
                 return Err(last_error(context()));
             }
-            Ok(exit_code as i32)
+            let output = match reader {
+                Some(receiver) => {
+                    // A process the command started (`cmd /c start ...`)
+                    // inherits the write end and would hold the output open
+                    // until it ends. It dies with the job when this function
+                    // returns anyway, so end it now and let the pipe close.
+                    // SAFETY: `job` is the handle `CreateJobObjectW`
+                    // returned, with full access, open until it drops.
+                    unsafe { TerminateJobObject(job.raw(), 1) };
+                    wait_for_output(&receiver, OUTPUT_GRACE, &context())?
+                }
+                None => Vec::new(),
+            };
+            Ok((exit_code as i32, output))
         }
         WAIT_TIMEOUT => {
             // The result is ignored: the process is being killed on a
@@ -538,6 +674,47 @@ mod tests {
         let mut out = String::new();
         quote_argument(argument, &mut out);
         out
+    }
+
+    #[test]
+    fn output_wait_returns_what_the_reader_sent() {
+        let (sender, receiver) = mpsc::channel();
+        sender.send(b"read".to_vec()).unwrap();
+        let output = wait_for_output(&receiver, Duration::from_millis(10), "run x");
+        assert_eq!(
+            output,
+            Ok(b"read".to_vec()),
+            "(reader sent \"read\"): expected Ok(the bytes) | received: {output:?}"
+        );
+    }
+
+    #[test]
+    fn output_wait_gives_up_on_a_pipe_that_stays_open() {
+        // The sender stays alive and silent: a write end held open elsewhere.
+        let (_sender, receiver) = mpsc::channel::<Vec<u8>>();
+        let error = wait_for_output(&receiver, Duration::from_millis(10), "run x").unwrap_err();
+        assert_eq!(
+            error.kind,
+            OsErrorKind::Timeout,
+            "(silent reader): expected a Timeout error | received: {error:?}"
+        );
+        assert!(
+            error.context.starts_with("run x: output still open"),
+            "(silent reader): expected the command named in the context | received: {}",
+            error.context
+        );
+    }
+
+    #[test]
+    fn output_wait_reports_a_reader_that_stopped_without_a_result() {
+        let (sender, receiver) = mpsc::channel::<Vec<u8>>();
+        drop(sender);
+        let error = wait_for_output(&receiver, Duration::from_millis(10), "run x").unwrap_err();
+        assert_eq!(
+            error.kind,
+            OsErrorKind::Other,
+            "(reader dropped its sender): expected an Other error | received: {error:?}"
+        );
     }
 
     #[test]
