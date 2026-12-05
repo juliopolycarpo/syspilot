@@ -76,13 +76,16 @@ not wake up at all.
 
 ### Core and host
 
-`core.rs` holds the decisions and no Win32: catalog, profile, enforcer and
-the power keeper (`power.rs`, the plans and settings of the Power page) and
-the time and language keeper (`region.rs`) behind
+`core.rs` holds the decisions and no Win32: catalog, profile, enforcer,
+the power keeper (`power.rs`, the plans and settings of the Power page),
+the time and language keeper (`region.rs`), and the memory management keeper
+(`mmagent.rs`, the `Get-MMAgent` settings of the Performance page) behind
 `handle(request, elevated) -> (response, effects)`. It is tested against a
 fake operating system. The time and language keeper hands a user's language
 settings to jobs (`region_job.rs`) that run Windows PowerShell as that user,
-outside the event loop, and hear back through the event queue. `host.rs` is the Win32 shell around it: it routes
+outside the event loop, and hear back through the event queue; the memory
+management keeper does the same with `Get-MMAgent` and `Set-MMAgent` as
+`LocalSystem` (`mmagent_job.rs`). `host.rs` is the Win32 shell around it: it routes
 events, keeps watches in line with what the enforcer wants watched, opens
 sensor providers when someone needs values and tells subscribers what changed.
 

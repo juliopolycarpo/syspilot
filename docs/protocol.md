@@ -42,7 +42,8 @@ each `Feature` a `FeatureProblem` and `FanAvailability::ReadOnly` a
 `HistoryEvent` a `HistoryNote`; version 19 added the power settings'
 notes; version 20 the time and language settings' notes;
 version 21 the tuning notes. Version 22 made a fan channel's
-problem a `FanProblem`.
+problem a `FanProblem`. Version 23 added memory management (`MMAgent`)
+settings, status, requests and history notes.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first
@@ -108,6 +109,9 @@ none either: a subscription with nothing to report is quiet.
 | `ApplyPower`                    | `Ok`          | yes             |
 | `ChangeRegion(change)`          | `Ok`          | yes             |
 | `ApplyRegion`                   | `Ok`          | yes             |
+| `ChangeMmAgent(change)`         | `Ok`          | yes             |
+| `ApplyMmAgent`                  | `Ok`          | yes             |
+| `RefreshMmAgent`                | `Ok`          | no              |
 
 Any request can instead be answered with `Refused(Refusal { code, reason })`.
 The reason is data (`RefusalReason`: which entry, which plan, what Windows
@@ -334,6 +338,19 @@ back at start, on wake and when a user signs in; `ApplyRegion` applies them
 again now, also after they were held back, and syncs the clock if
 `Profile.region.sync-clock` asks for it. The history lines the service writes
 for these have the `id` `region`.
+
+### Memory management (`MMAgent`)
+
+`Status` carries `mmagent`, an `MmAgentStatus` with `values` (`Option<MmAgentSettings>`
+covering `application-launch-prefetching`, `application-pre-launch`,
+`memory-compression`, `operation-api`, `page-combining` and
+`max-operation-api-files` in `1..=8192`), `busy`, `held_back` and `problems`.
+`ChangeMmAgent(change)` applies one change (`Keep`, one of the five boolean
+switches, or `MaxOperationApiFiles(u32)`); before the first read the service
+refuses it with `MmAgentUnread` and starts the read. `ApplyMmAgent` clears
+`held_back` and applies the kept settings again, and `RefreshMmAgent` reads
+them again with `Get-MMAgent`, unless a job is out or the last read is under
+10 s old. History lines use the `id` `mmagent`.
 
 ## Sensor section
 

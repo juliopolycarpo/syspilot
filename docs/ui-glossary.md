@@ -42,6 +42,7 @@ does; the exact values are detail for the Advanced level.
 | Fast startup | Windows keeping part of itself on the disk at shutdown, to start faster. Needs hibernation. | Fast boot, hybrid boot |
 | Couldn't be read | What the Power page says of hibernation or fast startup when Windows gave the service no answer. The page shows **Unknown** in place of the switch, with a line saying it couldn't be read, and `syspilot-svc status` prints `unknown`. Never shown as off: off is an answer. | Unavailable, error |
 | Energy saver | The Windows feature that dims the screen and limits background activity; a plan says from which charge it turns on. Windows' own current name. | Battery saver, power saving mode |
+| Memory management | Windows' `MMAgent` settings (application launch prefetching, application prelaunch, memory compression, operation recorder and page combining) shown on the Performance page. | Superfetch, SysMain |
 | Read-only board | A board whose fan speeds are shown while SysPilot doesn't control them: its catalog entry isn't validated, it isn't in the catalog, or PawnIO is missing. The page says which. | Locked, unsupported |
 
 ## States
@@ -97,8 +98,8 @@ information.
 | Verb | For | Not |
 | ---- | --- | --- |
 | Turn on, turn off | A tweak, a custom action, sensor recording, tuning of a device. | Enable, disable, activate, apply |
-| Apply again | Trying again with a tweak that isn't in place, tuning values that keep changing, are held back or failed, or power settings SysPilot stopped putting back. | Reapply, retry, force |
-| Keep these settings | The check box on the Power page: SysPilot applies the plans, their settings, hibernation and fast startup again and puts them back. Unchecked, a change is made once. The Time and language page has one too, for the time zone, the clock settings and your language settings. | Enforce, lock |
+| Apply again | Trying again with a tweak that isn't in place, tuning values that keep changing, are held back or failed, or power, time and language or memory management settings SysPilot stopped putting back. | Reapply, retry, force |
+| Keep these settings | The check box on the Power page: SysPilot applies the plans, their settings, hibernation and fast startup again and puts them back. Unchecked, a change is made once. The Time and language page has one too, for the time zone, the clock settings and your language settings, and the Performance page one for the memory management settings. | Enforce, lock |
 | Sync the clock | Setting the clock from a time server on the internet, as Windows' own "Sync now" does. *Sync the clock after applying* does it when Windows starts, the PC wakes up, a setting on the page is changed or put back, and the settings are applied again. | Resync, NTP update |
 | Keyboard | A keyboard layout used for a language, as Windows Settings calls it. The default keyboard is the one every app starts with. | Input method, layout, IME, input locale |
 | Regional format | How dates, times, numbers and money are written. | Culture, locale |
@@ -158,6 +159,7 @@ Windows has one. A new piece of text uses these words or adds a row here.
 | Sleep, hibernation | Suspensão, hibernação | Suspensión, hibernación | Veille, veille prolongée |
 | Fast startup | Inicialização rápida | Inicio rápido | Démarrage rapide |
 | Energy saver | Economia de energia | Ahorro de energía | Économiseur d'énergie |
+| Memory management | Gerenciamento de memória | Administración de memoria | Gestion de la mémoire |
 | Keyboard, display language | Teclado, idioma de exibição | Teclado, idioma para mostrar | Clavier, langue d'affichage |
 | Regional format | Formato regional | Formato regional | Format régional |
 | Turn on, turn off | Ativar, desativar | Activar, desactivar | Activer, désactiver |
