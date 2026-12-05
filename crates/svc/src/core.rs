@@ -3322,6 +3322,60 @@ enabled = [\"performance.power-throttling\", \"power.power-throttling\"]
             effects.profile && kept == Some(1024),
             "(kept change): expected 1024 saved | received: {kept:?}, {effects:?}"
         );
+        let mut applied = mmagent_settings();
+        applied.max_operation_api_files = 1024;
+        fixture.core.mmagent_finished(
+            MmAgentOutcome { job: MmAgentJob::Apply(applied.clone()), result: Ok(applied) },
+            Instant::now(),
+        );
+
+        // Something else turns memory compression off: it is put back, and
+        // a failed read after that is written down too.
+        fixture.core.mmagent_trigger(MmAgentTrigger::Changed);
+        let mut drifted = mmagent_settings();
+        drifted.max_operation_api_files = 1024;
+        drifted.memory_compression = false;
+        fixture.core.mmagent_finished(
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(drifted) },
+            Instant::now(),
+        );
+        let mut restored = mmagent_settings();
+        restored.max_operation_api_files = 1024;
+        fixture.core.mmagent_finished(
+            MmAgentOutcome { job: MmAgentJob::Apply(restored.clone()), result: Ok(restored) },
+            Instant::now(),
+        );
+        fixture.core.mmagent_trigger(MmAgentTrigger::Resume);
+        fixture.core.mmagent_finished(
+            MmAgentOutcome { job: MmAgentJob::Read, result: Err(MmAgentFailure::BadOutput) },
+            Instant::now(),
+        );
+
+        let lines: Vec<(HistoryKind, Option<HistoryNote>)> = fixture
+            .history()
+            .into_iter()
+            .filter(|event| event.id == MMAGENT_HISTORY_ID)
+            .map(|event| (event.kind, event.note))
+            .collect();
+        let expected = vec![
+            (
+                HistoryKind::Failed,
+                Some(HistoryNote::MmAgentProblems(vec![
+                    syspilot_proto::mmagent::MmAgentProblem::ReadFailed(MmAgentFailure::BadOutput),
+                ])),
+            ),
+            (
+                HistoryKind::Restored,
+                Some(HistoryNote::MmAgentPutBack {
+                    parts: vec![syspilot_proto::mmagent::MmAgentPart::MemoryCompression],
+                    cause: Some(syspilot_proto::message::HistoryCause::ChangedElsewhere),
+                }),
+            ),
+        ];
+        assert_eq!(
+            lines, expected,
+            "(put back, then a failed read): expected both mmagent lines, newest first | received: {lines:?}"
+        );
     }
 
     #[test]
