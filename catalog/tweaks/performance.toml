@@ -73,11 +73,10 @@ registry = { scope = "machine", key = 'SOFTWARE\Microsoft\Windows NT\CurrentVers
 id = "performance.ntfs-short-names"
 title = "Turn off NTFS 8.3 short file names"
 summary = "Windows stops creating legacy 8.3 short names for new files, which speeds up file creation and directory lookups."
-detail = '''Sets HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\NtfsDisable8dot3NameCreation (REG_DWORD) to 1 (disables 8.3 name creation for all volumes on the system). Other documented values are 0 (enables 8.3 name creation for all volumes), 2 (sets 8.3 name creation on a per-volume basis) and 3 (disables 8.3 name creation on all volumes except the system volume). Existing short names are left in place. A restart is needed for the change to take effect.'''
+detail = '''Sets HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\NtfsDisable8dot3NameCreation (REG_DWORD) to 1 (disables 8.3 name creation for all volumes on the system). Other documented values are 0 (enables 8.3 name creation for all volumes), 2 (sets 8.3 name creation on a per-volume basis) and 3 (disables 8.3 name creation on all volumes except the system volume). Existing short names are left in place.'''
 level = "advanced"
 category = "performance"
 side-effects = "Older 16-bit programs or scripts that rely on 8.3 short paths may not find newly created files."
-reboot = "restart"
 source = "https://learn.microsoft.com/windows-server/administration/windows-commands/fsutil-8dot3name"
 
 [[tweak.action]]
