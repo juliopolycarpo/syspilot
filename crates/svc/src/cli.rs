@@ -1093,6 +1093,7 @@ mod tests {
                 auto_time: Some(true),
                 ..RegionStatus::default()
             },
+            mmagent: Default::default(),
             problems: vec![StatusProblem::NotSaved { detail: "disk full".into() }],
         }
     }

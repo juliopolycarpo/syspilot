@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::{Action, Trigger, declared_or_default_triggers, validate_triggers};
 use crate::invalid::InvalidField;
+use crate::mmagent::MmAgentConfig;
 use crate::power::PowerConfig;
 use crate::region::RegionConfig;
 use crate::tuning::{MAX_TUNING_DEVICES, MAX_TUNING_VALUES, TuningSetting, is_tuning_key};
@@ -56,6 +57,9 @@ pub struct Profile {
     /// Power plans and settings.
     #[serde(default)]
     pub power: PowerConfig,
+    /// Memory management (`MMAgent`) settings.
+    #[serde(default)]
+    pub mmagent: MmAgentConfig,
     /// The time zone, the clock and the users' languages.
     #[serde(default)]
     pub region: RegionConfig,
@@ -72,6 +76,7 @@ impl Default for Profile {
             fans: Vec::new(),
             tuning: Vec::new(),
             power: PowerConfig::default(),
+            mmagent: MmAgentConfig::default(),
             region: RegionConfig::default(),
         }
     }
@@ -333,6 +338,7 @@ impl Profile {
         }
         validate_tuning(&self.tuning)?;
         self.power.validate().map_err(|error| from_field("power", error))?;
+        self.mmagent.validate().map_err(|error| from_field("mmagent", error))?;
         self.region.validate().map_err(|error| from_field("region", error))
     }
 }

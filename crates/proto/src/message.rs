@@ -15,6 +15,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::Catalog;
+use crate::mmagent::{MmAgentChange, MmAgentPart, MmAgentProblem, MmAgentStatus};
 use crate::power::{PowerChange, PowerStatus};
 use crate::profile::{CustomAction, FanCurve, LoggingConfig, Profile, UpdateMode};
 use crate::region::{RegionChange, RegionStatus};
@@ -118,6 +119,15 @@ pub enum Request {
     /// they were held back, and syncs the clock if that is asked for.
     /// Mutating.
     ApplyRegion,
+    /// Changes the memory management (`MMAgent`) settings or whether they are
+    /// kept. Mutating.
+    ChangeMmAgent(MmAgentChange),
+    /// Applies the kept memory management settings again now, also after they
+    /// were held back. Mutating.
+    ApplyMmAgent,
+    /// Reads the current memory management (`MMAgent`) settings. Changes
+    /// nothing.
+    RefreshMmAgent,
 }
 
 impl Request {
@@ -133,7 +143,8 @@ impl Request {
             | Self::Sensors
             | Self::SystemInfo
             | Self::Subscribe { .. }
-            | Self::RefreshTuning => false,
+            | Self::RefreshTuning
+            | Self::RefreshMmAgent => false,
             Self::Profile
             | Self::History { .. }
             | Self::SetTweak { .. }
@@ -153,7 +164,9 @@ impl Request {
             | Self::ChangePower(_)
             | Self::ApplyPower
             | Self::ChangeRegion(_)
-            | Self::ApplyRegion => true,
+            | Self::ApplyRegion
+            | Self::ChangeMmAgent(_)
+            | Self::ApplyMmAgent => true,
         }
     }
 }
@@ -464,6 +477,9 @@ pub enum RefusalReason {
         /// What is wrong with the value.
         error: crate::tuning::TuningValueError,
     },
+    /// A memory management setting was changed before the service could
+    /// read the current ones; it is reading them now.
+    MmAgentUnread,
 }
 
 impl std::fmt::Display for RefusalReason {
@@ -543,6 +559,9 @@ impl std::fmt::Display for RefusalReason {
                 "This copy of SysPilot doesn't update itself. Install a release to get updates.",
             ),
             Self::TuningValues { device, error } => write!(f, "{device}: {error}"),
+            Self::MmAgentUnread => f.write_str(
+                "The memory management settings haven't been read yet. Try again in a moment.",
+            ),
         }
     }
 }
@@ -1012,6 +1031,19 @@ impl HistoryEvent {
             HistoryNote::TuningContested => crate::tuning::CONTESTED_TEXT.to_owned(),
             HistoryNote::TuningHeld => crate::tuning::HELD_TEXT.to_owned(),
             HistoryNote::TuningHeldMoved => crate::tuning::HELD_MOVED_TEXT.to_owned(),
+            HistoryNote::MmAgentProblems(problems) => {
+                problems.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
+            }
+            HistoryNote::MmAgentHeldBack => crate::mmagent::HELD_BACK_TEXT.to_owned(),
+            HistoryNote::MmAgentPutBack { parts, cause } => {
+                let parts: Vec<String> =
+                    parts.iter().map(|part| part.english().to_owned()).collect();
+                let line = format!("Put back {}", english_list(&parts));
+                match cause {
+                    Some(cause) => format!("{line} {cause}"),
+                    None => line,
+                }
+            }
         }
     }
 }
@@ -1139,6 +1171,18 @@ pub enum HistoryNote {
     /// A device's values weren't set because cards of its kind changed slots
     /// ([`crate::tuning::HELD_MOVED_TEXT`]).
     TuningHeldMoved,
+    /// What went wrong keeping the memory management settings.
+    MmAgentProblems(Vec<MmAgentProblem>),
+    /// Something kept changing the memory management settings, so SysPilot
+    /// stopped putting them back until the PC restarts or wakes up.
+    MmAgentHeldBack,
+    /// Memory management settings were put back.
+    MmAgentPutBack {
+        /// Which settings were put back.
+        parts: Vec<MmAgentPart>,
+        /// Why, when it wasn't the user who asked.
+        cause: Option<HistoryCause>,
+    },
 }
 
 /// Why settings were put back or set again on their own, for a history
@@ -1613,6 +1657,8 @@ pub struct ServiceStatus {
     /// The time zone, the clock, and the asking user's languages,
     /// keyboards and formats.
     pub region: RegionStatus,
+    /// The memory management (`MMAgent`) settings.
+    pub mmagent: MmAgentStatus,
     /// Things the user should know about, e.g. a profile that could not be
     /// read. Empty when all is well.
     pub problems: Vec<StatusProblem>,
@@ -1697,6 +1743,29 @@ mod tests {
             HistoryNote::TuningSetAgain { count: 2, cause: HistoryCause::SignIn },
             HistoryNote::TuningNotSet,
             HistoryNote::TuningHeldMoved,
+            HistoryNote::MmAgentProblems(vec![
+                crate::mmagent::MmAgentProblem::ReadFailed(
+                    crate::mmagent::MmAgentFailure::TimedOut { seconds: 30 },
+                ),
+                crate::mmagent::MmAgentProblem::ApplyFailed(
+                    crate::mmagent::MmAgentFailure::ExitCode(-1),
+                ),
+                crate::mmagent::MmAgentProblem::ReadFailed(
+                    crate::mmagent::MmAgentFailure::NotStarted(SystemError {
+                        context: "start powershell.exe".into(),
+                        kind: SystemErrorKind::NotFound,
+                        code: 2,
+                    }),
+                ),
+                crate::mmagent::MmAgentProblem::ReadFailed(
+                    crate::mmagent::MmAgentFailure::BadOutput,
+                ),
+            ]),
+            HistoryNote::MmAgentHeldBack,
+            HistoryNote::MmAgentPutBack {
+                parts: vec![crate::mmagent::MmAgentPart::MemoryCompression],
+                cause: Some(HistoryCause::Wake),
+            },
         ];
         let file = File {
             event: notes
@@ -1789,6 +1858,10 @@ mod tests {
             }),
             Request::ChangeRegion(RegionChange::Location(32)),
             Request::ApplyRegion,
+            Request::ChangeMmAgent(crate::mmagent::MmAgentChange::MaxOperationApiFiles(512)),
+            Request::ChangeMmAgent(crate::mmagent::MmAgentChange::Keep(true)),
+            Request::ApplyMmAgent,
+            Request::RefreshMmAgent,
         ];
         for request in requests {
             assert_eq!(round_trip(&request), request);
@@ -1806,6 +1879,7 @@ mod tests {
             Request::SystemInfo,
             Request::Subscribe { sensors: false },
             Request::RefreshTuning,
+            Request::RefreshMmAgent,
         ];
         for request in &open {
             assert!(
@@ -1836,6 +1910,8 @@ mod tests {
             Request::ChangeRegion(RegionChange::SyncNow),
             Request::ChangeRegion(RegionChange::Format("pt-BR".into())),
             Request::ApplyRegion,
+            Request::ChangeMmAgent(crate::mmagent::MmAgentChange::MemoryCompression(false)),
+            Request::ApplyMmAgent,
         ];
         for request in &privileged {
             assert!(
