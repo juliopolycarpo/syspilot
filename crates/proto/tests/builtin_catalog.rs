@@ -38,59 +38,55 @@ const MAX_TITLE_CHARS: usize = 60;
 /// feature names as Microsoft writes them. Everything else that is capitalized
 /// is treated as Title Case. Acronyms (`SMB`, `NTLMv2`) are never flagged
 /// because their second letter is also upper case. Add a word here only when
-/// it is a name, not to silence a Title Case title.
+/// it is a name, not to silence a Title Case title. Keep the list in
+/// alphabetical order and drop a word once no title uses it; a test checks
+/// both.
 const PROPER_NOUNS: &[&str] = &[
-    "Windows",
-    "Update",
-    "Microsoft",
-    "Defender",
-    "Edge",
-    "Bing",
-    "Copilot",
-    "Recall",
-    "Widgets",
-    "Cortana",
-    "Spotlight",
-    "PowerShell",
-    "Bluetooth",
-    // The Customer Experience Improvement Program, a program's name.
-    "Customer",
-    "Experience",
-    "Improvement",
-    "Program",
-    "Xbox",
-    "Game",
-    "Bar",
-    "Mode",
-    "OneDrive",
-    "AutoRun",
-    "AutoPlay",
-    "Wi-Fi",
-    "Store",
-    "Start",
-    "File",
-    "Explorer",
-    "Search",
-    "Storage",
-    "Sense",
-    "Task",
-    "Find",
-    "My",
-    "Device",
-    "Remote",
-    "Desktop",
     "Assistance",
-    "Error",
-    "Reporting",
-    "Secure",
+    "AutoPlay",
+    "AutoRun",
+    "Bar",
     "Boot",
-    "Spectre",
-    "Meltdown",
-    "Rewards",
-    "Manager",
-    "Installer",
     "Click",
+    "Copilot",
+    "Cortana",
+    // Customer, Experience, Improvement and Program: the CEIP, a program's name.
+    "Customer",
+    "Defender",
+    "Desktop",
+    "Device",
     "Do",
+    "Edge",
+    "Error",
+    "Experience",
+    "Explorer",
+    "File",
+    "Find",
+    "Game",
+    "Improvement",
+    "Installer",
+    "Manager",
+    "Meltdown",
+    "Microsoft",
+    "Mode",
+    "My",
+    "PowerShell",
+    "Program",
+    "Recall",
+    "Remote",
+    "Reporting",
+    "Rewards",
+    "Search",
+    "Secure",
+    "Sense",
+    "Spectre",
+    "Spotlight",
+    "Start",
+    "Storage",
+    "Task",
+    "Update",
+    "Widgets",
+    "Windows",
 ];
 
 /// Verbs a title must not start with: titles say "Turn on" and "Turn off".
@@ -253,6 +249,42 @@ fn is_title_cased(word: &str) -> bool {
         if first.is_uppercase() && second.is_lowercase())
 }
 
+/// The Title Case words of a title after its first word, without punctuation
+/// or a possessive: the words the sentence-case rule looks at.
+fn title_cased_words(title: &str) -> impl Iterator<Item = &str> {
+    title
+        .split_whitespace()
+        .skip(1)
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
+        // A name's possessive is still the name: "Edge's address bar".
+        .map(|word| {
+            word.strip_suffix("'s").or_else(|| word.strip_suffix("\u{2019}s")).unwrap_or(word)
+        })
+        .filter(|word| is_title_cased(word))
+}
+
+/// Problems with the proper noun list itself: a word out of alphabetical
+/// order, or one no title needs. Sorted, parallel catalog changes add words in
+/// different places instead of all at the end; a word no title uses would let a
+/// later Title Case title through unnoticed.
+fn proper_noun_problems(nouns: &[&str], titles: &[&str]) -> Vec<String> {
+    let mut found: Vec<String> = nouns
+        .windows(2)
+        .filter(|pair| pair[0].to_lowercase() >= pair[1].to_lowercase())
+        .map(|pair| {
+            format!(
+                "(PROPER_NOUNS): expected {:?} after {:?} in alphabetical order | received: before",
+                pair[0], pair[1]
+            )
+        })
+        .collect();
+    let used: BTreeSet<&str> = titles.iter().flat_map(|title| title_cased_words(title)).collect();
+    found.extend(nouns.iter().filter(|noun| !used.contains(*noun)).map(|noun| {
+        format!("(PROPER_NOUNS): expected each word in a title after its first word | received: {noun:?} in none")
+    }));
+    found
+}
+
 fn title_problems(id: &str, title: &str) -> Vec<String> {
     let mut found = Vec::new();
     let length = title.chars().count();
@@ -273,16 +305,8 @@ fn title_problems(id: &str, title: &str) -> Vec<String> {
     if FORBIDDEN_TITLE_VERBS.contains(&first_word) {
         found.push(problem(id, "title starting with \"Turn on\" or \"Turn off\"", first_word));
     }
-    let title_cased: Vec<&str> = title
-        .split_whitespace()
-        .skip(1)
-        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
-        // A name's possessive is still the name: "Edge's address bar".
-        .map(|word| {
-            word.strip_suffix("'s").or_else(|| word.strip_suffix("\u{2019}s")).unwrap_or(word)
-        })
-        .filter(|word| is_title_cased(word) && !PROPER_NOUNS.contains(word))
-        .collect();
+    let title_cased: Vec<&str> =
+        title_cased_words(title).filter(|word| !PROPER_NOUNS.contains(word)).collect();
     if !title_cased.is_empty() {
         found.push(problem(
             id,
@@ -567,6 +591,26 @@ fn titles_are_sentence_case_short_and_unpunctuated() {
     let problems: Vec<String> =
         load_catalog().tweaks.iter().flat_map(|t| title_problems(&t.id, &t.title)).collect();
     assert_clean("titles", &problems);
+}
+
+#[test]
+fn proper_nouns_are_sorted_and_each_names_a_title_word() {
+    let catalog = load_catalog();
+    let titles: Vec<&str> = catalog.tweaks.iter().map(|t| t.title.as_str()).collect();
+    assert_clean("proper nouns", &proper_noun_problems(PROPER_NOUNS, &titles));
+}
+
+#[test]
+fn proper_noun_problems_name_an_unsorted_pair_and_an_unused_word() {
+    let problems =
+        proper_noun_problems(&["Windows", "Edge", "Xbox"], &["Turn off Edge in Windows"]);
+    assert_eq!(
+        problems,
+        [
+            "(PROPER_NOUNS): expected \"Windows\" after \"Edge\" in alphabetical order | received: before",
+            "(PROPER_NOUNS): expected each word in a title after its first word | received: \"Xbox\" in none",
+        ]
+    );
 }
 
 #[test]
