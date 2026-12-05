@@ -67,3 +67,21 @@ side-effects = "Cada falha grava um arquivo do tamanho da memória do aplicativo
 id = "reliability.disk-failure-prediction"
 title = "Manter a previsão de falha de disco atualizada"
 summary = "O Windows continua baixando atualizações para o modelo usado para prever quando um disco de armazenamento está prestes a falhar."
+
+[[tweak]]
+id = "reliability.update-defer-feature"
+title = "Adiar atualizações de recursos do Windows por 30 dias"
+summary = "As grandes atualizações de recursos do Windows aguardam 30 dias antes de serem oferecidas, enquanto as atualizações mensais de segurança e qualidade continuam chegando no prazo."
+side-effects = "As grandes versões do Windows chegam 30 dias depois de a Microsoft publicá-las. Sem efeito nas edições Home."
+
+[[tweak]]
+id = "reliability.periodic-registry-backup"
+title = "Ativar backups periódicos do Registro"
+summary = "O Windows salva backups automáticos dos hives do Registro do sistema na pasta RegBack para recuperação offline."
+side-effects = 'Usa espaço extra em disco na pasta Windows\System32\config\RegBack.'
+
+[[tweak]]
+id = "reliability.no-auto-restart-signon"
+title = "Impedir entrada automática após reinício por atualização"
+summary = "Após um reinício por atualizações, o Windows aguarda na tela de entrada em vez de conectar o último usuário e bloquear a sessão."
+side-effects = "A configuração da atualização só é concluída depois que você entra novamente. Sem efeito nas edições Home."

@@ -164,3 +164,46 @@ source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-s
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\StorageHealth', name = "AllowDiskHealthModelUpdates", data = { dword = 1 } }
+
+[[tweak]]
+id = "reliability.update-defer-feature"
+title = "Defer Windows feature updates for 30 days"
+summary = "Major Windows feature updates wait 30 days before they're offered, while monthly security and quality updates keep arriving on time."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Update > Manage updates offered from Windows Update > Select when Preview Builds and Feature Updates are received, enabled with a 30-day deferral. Sets two REG_DWORD values under HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate: DeferFeatureUpdates to 1 and DeferFeatureUpdatesPeriodInDays to 30 (range 0 to 365 on the General Availability Channel). Microsoft lists the policy for the Pro, Enterprise and Education editions.'''
+level = "advanced"
+category = "reliability"
+side-effects = "Major Windows releases arrive 30 days after Microsoft publishes them. No effect on Home editions."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-update#deferfeatureupdatesperiodindays"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\WindowsUpdate', name = "DeferFeatureUpdates", data = { dword = 1 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\WindowsUpdate', name = "DeferFeatureUpdatesPeriodInDays", data = { dword = 30 } }
+
+[[tweak]]
+id = "reliability.periodic-registry-backup"
+title = "Turn on periodic registry backups"
+summary = "Windows saves automatic backups of the system registry hives to the RegBack folder for offline recovery."
+detail = '''Sets HKLM\System\CurrentControlSet\Control\Session Manager\Configuration Manager\EnablePeriodicBackup (REG_DWORD) to 1. Starting with Windows 10 1803, Windows stopped automatically backing up the system registry to \Windows\System32\config\RegBack to save disk space. Microsoft documents that with EnablePeriodicBackup set to 1, Windows backs up the registry to RegBack when the PC restarts and creates the RegIdleBackup scheduled task for later backups.'''
+level = "advanced"
+category = "reliability"
+side-effects = 'Uses extra disk space in the Windows\System32\config\RegBack folder.'
+reboot = "restart"
+source = "https://learn.microsoft.com/troubleshoot/windows-client/deployment/system-registry-no-backed-up-regback-folder"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'System\CurrentControlSet\Control\Session Manager\Configuration Manager', name = "EnablePeriodicBackup", data = { dword = 1 } }
+
+[[tweak]]
+id = "reliability.no-auto-restart-signon"
+title = "Stop automatic sign-in after an update restart"
+summary = "After a restart for updates, Windows waits at the sign-in screen instead of signing the last user in and locking the session."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Logon Options > Sign-in and lock last interactive user automatically after a restart (AutomaticRestartSignOn), disabled. Sets HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\System\DisableAutomaticRestartSignOn (REG_DWORD) to 1 (0 enables automatic restart sign-on). Microsoft lists the policy for the Pro, Enterprise and Education editions on Windows 10 1903 and later and Windows 11.'''
+level = "advanced"
+category = "reliability"
+side-effects = "Update setup finishes only after you sign in again. No effect on Home editions."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowslogon"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Microsoft\Windows\CurrentVersion\Policies\System', name = "DisableAutomaticRestartSignOn", data = { dword = 1 } }

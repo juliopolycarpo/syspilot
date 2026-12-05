@@ -116,6 +116,26 @@ them, so a PC you don't keep an eye on stays open to flaws that already have
 a fix. "Ask before downloading Windows updates" in the catalog holds the same
 value at 0; don't turn both on, or they will contest it.
 
+## Turn off optional Windows updates
+
+Windows doesn't offer optional non-security updates or early feature rollouts;
+monthly security updates keep arriving.
+
+```toml
+[[custom]]
+id = "custom.optional-updates-off"
+title = "Turn off optional Windows updates"
+action = { registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate', name = "SetAllowOptionalContent", data = { dword = 0 } } }
+```
+
+The [Update Policy CSP](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-update#allowoptionalcontent)
+maps the *Enable optional updates* policy to `SetAllowOptionalContent`, but
+its value table (0 is "don't receive optional updates") is the MDM one, not
+the registry's. [Windows Update policies](https://learn.microsoft.com/windows/deployment/update/waas-configure-wufb)
+names a different value, `AllowOptionalContent`, where only 1 to 3 are listed
+and anything else means no optional updates. With the two pages at odds, the
+catalog leaves it out.
+
 ## Uninstall the Microsoft Copilot app
 
 Removes the Copilot app for each user when they sign in, and again if Windows
