@@ -3,6 +3,90 @@
 Every change to SysPilot, by release. This file is generated from the commit
 messages by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [0.6.0](https://github.com/juliopolycarpo/syspilot/compare/v0.5.0...v0.6.0) - 2026-12-05
+
+### Features
+
+- **text:** Add syspilot-text crate for UI localization ([#443](https://github.com/juliopolycarpo/syspilot/pull/443))
+- **companion:** Translate update companion to Portuguese (Brazil) ([#444](https://github.com/juliopolycarpo/syspilot/pull/444))
+- **text:** Add Brazilian Portuguese catalog translations ([#445](https://github.com/juliopolycarpo/syspilot/pull/445))
+- **ui:** Add language preference, Windows auto-detection and core PT-BR UI ([#446](https://github.com/juliopolycarpo/syspilot/pull/446))
+- **ui:** Translate Power and Time and language pages to Portuguese (Brazil) ([#447](https://github.com/juliopolycarpo/syspilot/pull/447))
+- **ui:** Translate Sensors, Fans, Tuning, Custom actions and History pages to Portuguese (Brazil) ([#448](https://github.com/juliopolycarpo/syspilot/pull/448))
+- Speak Spanish and French ([#459](https://github.com/juliopolycarpo/syspilot/pull/459))
+- **installer:** Describe the service and shortcut in the user's language ([#461](https://github.com/juliopolycarpo/syspilot/pull/461))
+- **proto:** Send why an entry doesn't apply as data ([#462](https://github.com/juliopolycarpo/syspilot/pull/462))
+- **proto:** Send why an action failed as data ([#463](https://github.com/juliopolycarpo/syspilot/pull/463))
+- **proto:** Send time and language problems as data ([#464](https://github.com/juliopolycarpo/syspilot/pull/464))
+- **proto:** Send power problems as data ([#465](https://github.com/juliopolycarpo/syspilot/pull/465))
+- **proto:** Send why a request was refused as data ([#467](https://github.com/juliopolycarpo/syspilot/pull/467))
+- **proto:** Send why an update failed as data ([#468](https://github.com/juliopolycarpo/syspilot/pull/468))
+- **proto:** Send the service's own problems as data ([#469](https://github.com/juliopolycarpo/syspilot/pull/469))
+- **proto:** Send why hardware access is limited as data ([#470](https://github.com/juliopolycarpo/syspilot/pull/470))
+- **ui:** Word sensor and device names in the app's language ([#471](https://github.com/juliopolycarpo/syspilot/pull/471))
+- **proto:** Send why tuning values were refused as data ([#472](https://github.com/juliopolycarpo/syspilot/pull/472))
+- **proto:** Send what the history's settings lines say as data ([#474](https://github.com/juliopolycarpo/syspilot/pull/474))
+- **proto:** Send the power settings' history lines as data ([#476](https://github.com/juliopolycarpo/syspilot/pull/476))
+- **proto:** Send the time and language history lines as data ([#477](https://github.com/juliopolycarpo/syspilot/pull/477))
+- **proto:** Send the tuning history lines as data ([#478](https://github.com/juliopolycarpo/syspilot/pull/478))
+- **proto:** Send fan channel problems as data ([#483](https://github.com/juliopolycarpo/syspilot/pull/483))
+
+### Fixes
+
+- **scripts:** Feed a program's input without a byte order mark ([#442](https://github.com/juliopolycarpo/syspilot/pull/442))
+- **text:** Translate the side effects of catalog entries ([#450](https://github.com/juliopolycarpo/syspilot/pull/450))
+- **companion:** Quote the button the update failure points to ([#454](https://github.com/juliopolycarpo/syspilot/pull/454))
+- **ui:** Name languages, keyboards and time zones as Windows does ([#455](https://github.com/juliopolycarpo/syspilot/pull/455))
+- **text:** Translate catalog section headings from the overlays ([#453](https://github.com/juliopolycarpo/syspilot/pull/453))
+- **ui:** Correct singular counts and Portuguese wording ([#451](https://github.com/juliopolycarpo/syspilot/pull/451))
+- **ui:** Write decimals with the regional format's separator ([#457](https://github.com/juliopolycarpo/syspilot/pull/457))
+- **ui:** Say a Windows refusal once ([#466](https://github.com/juliopolycarpo/syspilot/pull/466))
+- **ui:** Say a refused extra connection in the app's language ([#473](https://github.com/juliopolycarpo/syspilot/pull/473))
+- **ui:** Say the same thing about held-back settings in every language ([#475](https://github.com/juliopolycarpo/syspilot/pull/475))
+- **ui:** Lead a refusal in the service's own words in the app's language ([#481](https://github.com/juliopolycarpo/syspilot/pull/481))
+- **ui:** Send the demo's history lines as the service does ([#479](https://github.com/juliopolycarpo/syspilot/pull/479))
+- **ui:** Word the history's causes without a gendered pronoun ([#482](https://github.com/juliopolycarpo/syspilot/pull/482))
+- **text:** Correct the shared Portuguese, Spanish and French wording ([#484](https://github.com/juliopolycarpo/syspilot/pull/484))
+- **catalog:** Correct wording found in the language review ([#485](https://github.com/juliopolycarpo/syspilot/pull/485))
+- **proto:** Word the command line's messages by the glossary ([#486](https://github.com/juliopolycarpo/syspilot/pull/486))
+- **ui:** Correct the app's wording found in the language review ([#487](https://github.com/juliopolycarpo/syspilot/pull/487))
+- **ui:** Correct the pages' wording found in the language review ([#488](https://github.com/juliopolycarpo/syspilot/pull/488))
+- **ui:** Word a failure to start or open something in the app's language ([#490](https://github.com/juliopolycarpo/syspilot/pull/490))
+- **ui:** Settle the last wording findings of the language review ([#491](https://github.com/juliopolycarpo/syspilot/pull/491))
+- **catalog:** Correct the translations found in a per-entry review ([#492](https://github.com/juliopolycarpo/syspilot/pull/492))
+- **ui:** Correct the app's translations found in a per-string review ([#493](https://github.com/juliopolycarpo/syspilot/pull/493))
+- **text:** Keep French durations together and fix the Spanish footer ([#494](https://github.com/juliopolycarpo/syspilot/pull/494))
+- **svc:** Word the history command's kinds as the app does ([#495](https://github.com/juliopolycarpo/syspilot/pull/495))
+- **catalog:** Say "put back" in the power tweaks' details ([#496](https://github.com/juliopolycarpo/syspilot/pull/496))
+- **ui:** Agree "1 of 3 tweaks ... is in place" and say "put back" ([#499](https://github.com/juliopolycarpo/syspilot/pull/499))
+- **svc:** Use contractions in the command line's usage errors ([#500](https://github.com/juliopolycarpo/syspilot/pull/500))
+- **ui:** Word one tweak not in place, and drop "them" from history ([#501](https://github.com/juliopolycarpo/syspilot/pull/501))
+- **proto:** Drop "them" from the command line's history cause ([#502](https://github.com/juliopolycarpo/syspilot/pull/502))
+- **svc:** Agree the command line's counts with their nouns ([#503](https://github.com/juliopolycarpo/syspilot/pull/503))
+- **ui:** Name the attempt in a failed sync, and say "checked" ([#504](https://github.com/juliopolycarpo/syspilot/pull/504))
+- **proto:** Name the attempt in a failed sync on the command line ([#505](https://github.com/juliopolycarpo/syspilot/pull/505))
+- **svc:** Say settings were put back on uninstall only when they were ([#506](https://github.com/juliopolycarpo/syspilot/pull/506))
+- **ui:** Say "unchecking" the check box, and fix Spanish BIOS wording ([#508](https://github.com/juliopolycarpo/syspilot/pull/508))
+- **proto:** Say "unchecking" Keep these settings on the command line ([#509](https://github.com/juliopolycarpo/syspilot/pull/509))
+- **svc:** Say "can't check" in the list command, as the app does ([#510](https://github.com/juliopolycarpo/syspilot/pull/510))
+- **ui:** Count only tweaks on Home, and fix es and fr time setting names ([#512](https://github.com/juliopolycarpo/syspilot/pull/512))
+- **svc:** Say what uninstall puts back, and "can't check" for a check ([#513](https://github.com/juliopolycarpo/syspilot/pull/513))
+
+### Documentation
+
+- Describe the syspilot-text crate where the crates are listed ([#456](https://github.com/juliopolycarpo/syspilot/pull/456))
+- **readme:** Make the README a short first read ([#460](https://github.com/juliopolycarpo/syspilot/pull/460))
+- Correct README and user guide claims found in the review ([#489](https://github.com/juliopolycarpo/syspilot/pull/489))
+- Stop README promising that every change can be undone ([#497](https://github.com/juliopolycarpo/syspilot/pull/497))
+- Say where to run syspilot and syspilot-svc from ([#498](https://github.com/juliopolycarpo/syspilot/pull/498))
+- Say a check box is "checked", not "ticked" ([#507](https://github.com/juliopolycarpo/syspilot/pull/507))
+- Say what uninstalling puts back ([#511](https://github.com/juliopolycarpo/syspilot/pull/511))
+
+### Refactoring
+
+- **text:** Name each language's string at the call site ([#449](https://github.com/juliopolycarpo/syspilot/pull/449))
+- **ui:** Look power setting text up per language ([#452](https://github.com/juliopolycarpo/syspilot/pull/452))
+
 ## [0.5.0](https://github.com/juliopolycarpo/syspilot/compare/v0.4.0...v0.5.0) - 2026-12-03
 
 ### Features

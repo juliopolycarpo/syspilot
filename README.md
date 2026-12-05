@@ -11,7 +11,7 @@ close to nothing while nobody is looking.
 
 ![The Home page: what is on, what needs attention and the machine right now](docs/images/home.png)
 
-> **Status: [0.5.0](https://github.com/juliopolycarpo/syspilot/releases/tag/v0.5.0).**
+> **Status: [0.6.0](https://github.com/juliopolycarpo/syspilot/releases/tag/v0.6.0).**
 > The service, the catalog, the sensors, the app, the command line and the
 > installer work and are tested end to end, and an installed copy keeps itself
 > up to date. The package has no Authenticode certificate yet, so Windows may
