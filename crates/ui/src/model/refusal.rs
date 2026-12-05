@@ -384,6 +384,15 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
             };
             format!("{lead} {}", tuning_value_error_text(error, language))
         }
+        RefusalReason::MmAgentUnread => fixed(
+            language,
+            Text {
+                en: "The memory management settings haven't been read yet. Try again in a moment.",
+                pt_br: "As configurações de gerenciamento de memória ainda não foram lidas. Tente de novo em instantes.",
+                es: "Todavía no se leyó la configuración de administración de memoria. Vuelve a intentarlo en un momento.",
+                fr: "Les paramètres de gestion de la mémoire n'ont pas encore été lus. Réessayez dans un instant.",
+            },
+        ),
     }
 }
 
@@ -610,6 +619,7 @@ mod tests {
                     max: 75,
                 },
             },
+            RefusalReason::MmAgentUnread,
         ];
         reasons
             .extend(actions.map(|action| RefusalReason::WindowsDidNot { action, error: denied() }));

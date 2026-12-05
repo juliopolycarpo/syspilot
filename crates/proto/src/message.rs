@@ -477,6 +477,9 @@ pub enum RefusalReason {
         /// What is wrong with the value.
         error: crate::tuning::TuningValueError,
     },
+    /// A memory management setting was changed before the service could
+    /// read the current ones; it is reading them now.
+    MmAgentUnread,
 }
 
 impl std::fmt::Display for RefusalReason {
@@ -556,6 +559,9 @@ impl std::fmt::Display for RefusalReason {
                 "This copy of SysPilot doesn't update itself. Install a release to get updates.",
             ),
             Self::TuningValues { device, error } => write!(f, "{device}: {error}"),
+            Self::MmAgentUnread => f.write_str(
+                "The memory management settings haven't been read yet. Try again in a moment.",
+            ),
         }
     }
 }
@@ -1737,6 +1743,29 @@ mod tests {
             HistoryNote::TuningSetAgain { count: 2, cause: HistoryCause::SignIn },
             HistoryNote::TuningNotSet,
             HistoryNote::TuningHeldMoved,
+            HistoryNote::MmAgentProblems(vec![
+                crate::mmagent::MmAgentProblem::ReadFailed(
+                    crate::mmagent::MmAgentFailure::TimedOut { seconds: 30 },
+                ),
+                crate::mmagent::MmAgentProblem::ApplyFailed(
+                    crate::mmagent::MmAgentFailure::ExitCode(-1),
+                ),
+                crate::mmagent::MmAgentProblem::ReadFailed(
+                    crate::mmagent::MmAgentFailure::NotStarted(SystemError {
+                        context: "start powershell.exe".into(),
+                        kind: SystemErrorKind::NotFound,
+                        code: 2,
+                    }),
+                ),
+                crate::mmagent::MmAgentProblem::ReadFailed(
+                    crate::mmagent::MmAgentFailure::BadOutput,
+                ),
+            ]),
+            HistoryNote::MmAgentHeldBack,
+            HistoryNote::MmAgentPutBack {
+                parts: vec![crate::mmagent::MmAgentPart::MemoryCompression],
+                cause: Some(HistoryCause::Wake),
+            },
         ];
         let file = File {
             event: notes
@@ -1829,6 +1858,10 @@ mod tests {
             }),
             Request::ChangeRegion(RegionChange::Location(32)),
             Request::ApplyRegion,
+            Request::ChangeMmAgent(crate::mmagent::MmAgentChange::MaxOperationApiFiles(512)),
+            Request::ChangeMmAgent(crate::mmagent::MmAgentChange::Keep(true)),
+            Request::ApplyMmAgent,
+            Request::RefreshMmAgent,
         ];
         for request in requests {
             assert_eq!(round_trip(&request), request);
@@ -1846,6 +1879,7 @@ mod tests {
             Request::SystemInfo,
             Request::Subscribe { sensors: false },
             Request::RefreshTuning,
+            Request::RefreshMmAgent,
         ];
         for request in &open {
             assert!(
@@ -1876,6 +1910,8 @@ mod tests {
             Request::ChangeRegion(RegionChange::SyncNow),
             Request::ChangeRegion(RegionChange::Format("pt-BR".into())),
             Request::ApplyRegion,
+            Request::ChangeMmAgent(crate::mmagent::MmAgentChange::MemoryCompression(false)),
+            Request::ApplyMmAgent,
         ];
         for request in &privileged {
             assert!(

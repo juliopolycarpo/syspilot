@@ -123,11 +123,6 @@ pub struct MmAgentConfig {
 }
 
 impl MmAgentConfig {
-    /// Whether SysPilot keeps anything.
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-
     /// Checks every field.
     pub fn validate(&self) -> Result<(), InvalidField> {
         if let Some(count) = self.max_operation_api_files {
