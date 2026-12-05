@@ -2999,7 +2999,7 @@ pub fn fan_problem_text(channel: &FanChannelStatus, language: Language) -> Optio
             let lead = language.pick(Text {
                 en: "The fan stays at full speed until the BIOS settings can be put back.",
                 pt_br: "A ventoinha fica na velocidade máxima até que as configurações da BIOS possam ser restauradas.",
-                es: "El ventilador se mantiene a máxima velocidad hasta que se puedan restaurar los ajustes de la BIOS.",
+                es: "El ventilador se mantiene a máxima velocidad hasta que se pueda restaurar la configuración de la BIOS.",
                 fr: "Le ventilateur reste à pleine vitesse jusqu'à ce que les paramètres du BIOS puissent être rétablis.",
             });
             let cause = cause
@@ -3036,7 +3036,7 @@ pub fn fan_problem_text(channel: &FanChannelStatus, language: Language) -> Optio
                 "A ventoinha estava fixada manualmente em {duty_pct} sem configurações da BIOS salvas, então o SysPilot não mexe nela."
             ),
             Language::Spanish => format!(
-                "El ventilador estaba fijado a mano al {duty_pct} sin ajustes de la BIOS guardados, así que SysPilot no lo toca."
+                "El ventilador estaba fijado a mano al {duty_pct} sin una configuración de la BIOS guardada, así que SysPilot no lo toca."
             ),
             Language::French => format!(
                 "Le ventilateur était réglé à la main à {duty_pct} sans paramètres du BIOS enregistrés, SysPilot n'y touche donc pas."
@@ -3059,19 +3059,19 @@ fn fan_step_text(step: FanStep, language: Language) -> &'static str {
         FanStep::ReadingOriginal => Text {
             en: "The BIOS settings couldn't be read",
             pt_br: "Não foi possível ler as configurações da BIOS",
-            es: "No se pudieron leer los ajustes de la BIOS",
+            es: "No se pudo leer la configuración de la BIOS",
             fr: "Les paramètres du BIOS n'ont pas pu être lus",
         },
         FanStep::SavingOriginal => Text {
             en: "The BIOS settings couldn't be saved",
             pt_br: "Não foi possível salvar as configurações da BIOS",
-            es: "No se pudieron guardar los ajustes de la BIOS",
+            es: "No se pudo guardar la configuración de la BIOS",
             fr: "Les paramètres du BIOS n'ont pas pu être enregistrés",
         },
         FanStep::ReadingStoredOriginal => Text {
             en: "The saved BIOS settings couldn't be read",
             pt_br: "Não foi possível ler as configurações da BIOS salvas",
-            es: "No se pudieron leer los ajustes de la BIOS guardados",
+            es: "No se pudo leer la configuración de la BIOS guardada",
             fr: "Les paramètres du BIOS enregistrés n'ont pas pu être lus",
         },
         FanStep::FollowingCurve => Text {
@@ -3107,13 +3107,13 @@ fn fan_step_text(step: FanStep, language: Language) -> &'static str {
         FanStep::RestoringBios => Text {
             en: "The BIOS settings couldn't be put back",
             pt_br: "Não foi possível restaurar as configurações da BIOS",
-            es: "No se pudieron restaurar los ajustes de la BIOS",
+            es: "No se pudo restaurar la configuración de la BIOS",
             fr: "Les paramètres du BIOS n'ont pas pu être rétablis",
         },
         FanStep::ClearingStoredOriginal => Text {
             en: "The saved BIOS settings couldn't be deleted",
             pt_br: "Não foi possível excluir as configurações da BIOS salvas",
-            es: "No se pudieron eliminar los ajustes de la BIOS guardados",
+            es: "No se pudo eliminar la configuración de la BIOS guardada",
             fr: "Les paramètres du BIOS enregistrés n'ont pas pu être supprimés",
         },
     })

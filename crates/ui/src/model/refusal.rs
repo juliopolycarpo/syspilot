@@ -303,7 +303,7 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
             );
             match language {
                 Language::English => format!(
-                    "SysPilot keeps the language settings of up to {max} accounts, and that many are kept already. Turning {keep} off and on again starts over, but it forgets what's kept for every account."
+                    "SysPilot keeps the language settings of up to {max} accounts, and that many are kept already. Unchecking {keep} and checking it again starts over, but it forgets what's kept for every account."
                 ),
                 Language::PortugueseBrazil => format!(
                     "O SysPilot mantém as configurações de idioma de até {max} contas, e esse número já foi atingido. Desmarcar e marcar {keep} novamente recomeça do zero, mas esquece o que está mantido para todas as contas."

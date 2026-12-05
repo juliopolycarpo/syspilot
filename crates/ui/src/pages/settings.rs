@@ -164,7 +164,7 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
                                 language
                                     .pick(Text {
                                         en: "Seconds between rows slider",
-                                        pt_br: "Controle deslizante de segundos entre registros",
+                                        pt_br: "Controle deslizante de segundos entre linhas",
                                         es: "Control deslizante de segundos entre filas",
                                         fr: "Curseur des secondes entre les lignes",
                                     })
