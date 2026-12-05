@@ -529,7 +529,7 @@ fn state_label(status: &EntryStatus, audit: bool) -> String {
             format!("contested (tries again in {})", human_duration(u64::from(*retry_in_secs)))
         }
         (ActionState::NotEnforceable { .. }, true, _) => "blocked by Windows".into(),
-        (ActionState::Unknown, true, _) => "on (not verifiable)".into(),
+        (ActionState::Unknown, true, _) => "on (can't check)".into(),
         (ActionState::Failed { .. }, true, _) => "failed".into(),
     }
 }
@@ -1591,7 +1591,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
             label(true, ActionState::Failed { error: Failure::Stated("x".into()) }),
             "failed"
         );
-        assert_eq!(label(true, ActionState::Unknown), "on (not verifiable)");
+        assert_eq!(label(true, ActionState::Unknown), "on (can't check)");
         assert_eq!(
             label(false, ActionState::NotApplicable { reason: Inapplicable::NoPlanHasSetting }),
             "n/a"
