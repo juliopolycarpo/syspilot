@@ -481,8 +481,13 @@ impl MmAgentKeeper {
                     MmAgentJob::Read => MmAgentProblem::ReadFailed(failure),
                     MmAgentJob::Apply(_) => MmAgentProblem::ApplyFailed(failure),
                 };
+                // The failure is new; a refusal already known stays in the
+                // status but isn't written to the history again.
+                events.push(MmAgentEvent::Problems(vec![problem.clone()]));
                 self.problems = vec![problem];
-                events.push(MmAgentEvent::Problems(self.problems.clone()));
+                if !self.unsupported.is_empty() {
+                    self.problems.push(MmAgentProblem::Unsupported(self.unsupported.clone()));
+                }
             }
         }
 
@@ -950,6 +955,86 @@ mod tests {
             vec![refused],
             "(status after the read): expected the refusal still shown | received: {problems:?}"
         );
+    }
+
+    /// A start of the service tries a refused setting again: a Windows
+    /// update may have made it changeable.
+    #[test]
+    fn a_failure_keeps_the_refusal_and_a_restart_forgets_it() {
+        let now = Instant::now();
+        let (_runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+        keeper.change(&mut config, MmAgentChange::OperationApi(false)).unwrap();
+        let mut target = sample_settings();
+        target.operation_api = false;
+        let report = MmAgentReport {
+            settings: sample_settings(),
+            changed: Some(Vec::new()),
+            unsupported: vec![MmAgentPart::OperationApi],
+        };
+        keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Apply(target), result: Ok(report) },
+            now,
+        );
+        keeper.refresh(now + REFRESH_AFTER);
+        let events = keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Read, result: Err(MmAgentFailure::BadOutput) },
+            now + REFRESH_AFTER,
+        );
+        let failed = MmAgentProblem::ReadFailed(MmAgentFailure::BadOutput);
+        let refused = MmAgentProblem::Unsupported(vec![MmAgentPart::OperationApi]);
+        assert_eq!(
+            events,
+            vec![MmAgentEvent::Problems(vec![failed.clone()])],
+            "(read failed after a refusal): expected only the failure written | received: {events:?}"
+        );
+        let problems = keeper.status().problems;
+        assert_eq!(
+            problems,
+            vec![failed, refused],
+            "(read failed after a refusal): expected both in the status | received: {problems:?}"
+        );
+
+        keeper.trigger(&config, MmAgentTrigger::Boot);
+        keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings().into()) },
+            now + REFRESH_AFTER,
+        );
+        let problems = keeper.status().problems;
+        assert!(
+            problems.is_empty(),
+            "(read after a restart): expected the refusal forgotten | received: {problems:?}"
+        );
+    }
+
+    #[test]
+    fn with_observed_takes_each_setting_from_what_windows_reported() {
+        let observed = sample_settings();
+        let mut other = sample_settings();
+        other.application_launch_prefetching = false;
+        other.application_pre_launch = false;
+        other.memory_compression = false;
+        other.operation_api = false;
+        other.page_combining = !observed.page_combining;
+        other.max_operation_api_files = 1024;
+        for part in [
+            MmAgentPart::ApplicationLaunchPrefetching,
+            MmAgentPart::ApplicationPreLaunch,
+            MmAgentPart::MemoryCompression,
+            MmAgentPart::OperationApi,
+            MmAgentPart::PageCombining,
+            MmAgentPart::MaxOperationApiFiles,
+        ] {
+            let mixed = with_observed(other.clone(), &observed, part);
+            let differing = other.differing_parts(&mixed);
+            assert_eq!(
+                differing,
+                vec![part],
+                "({part:?}): expected only that setting taken from Windows | received: {differing:?}"
+            );
+        }
     }
 
     #[test]

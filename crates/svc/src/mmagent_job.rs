@@ -74,7 +74,9 @@ pub fn apply_script(target: &MmAgentSettings) -> String {
 /// `command` for the setting `name`, printing `Changed=<name>` when it
 /// worked and `Unsupported=<name>` when Windows refused it as not supported
 /// (error 50, as build 26300 does for `-OperationAPI` and
-/// `-ApplicationLaunchPrefetching`); any other error stops the script.
+/// `-ApplicationLaunchPrefetching`); any other error stops the script. The
+/// error ID isn't translated: a Portuguese Windows gives the same
+/// `Windows System Error 50,Disable-MMAgent`.
 fn reported_change(name: &str, command: &str) -> String {
     format!(
         "try {{ {command}; Write-Output 'Changed={name}' }} catch {{ \
