@@ -304,23 +304,28 @@ impl<S: StateStore + Clone + 'static> Core<S> {
 
     /// Lets the `MMAgent` settings react to `trigger`.
     pub fn mmagent_trigger(&mut self, trigger: MmAgentTrigger) -> Effects {
+        let before = self.mmagent.status();
         let events = self.mmagent.trigger(&self.profile.mmagent, trigger);
         let states = self.note_mmagent_events(events);
-        Effects { mmagent: self.profile.mmagent.enforce, states, ..Effects::default() }
+        // A trigger that started nothing (keeping off, held back, the
+        // keeper's own write) leaves the status as it was.
+        Effects { mmagent: self.mmagent.status() != before, states, ..Effects::default() }
     }
 
     /// Takes in how an `MMAgent` job ended.
     pub fn mmagent_finished(&mut self, outcome: MmAgentOutcome, now: Instant) -> Effects {
         let mut mmagent = self.profile.mmagent.clone();
         let events = self.mmagent.finished(&mut mmagent, outcome, now);
+        let mut effects = Effects { mmagent: true, ..Effects::default() };
         if mmagent != self.profile.mmagent {
+            // The values read are captured for keeping. When the save fails,
+            // the profile keeps none, and the next read captures them again.
             let mut profile = self.profile.clone();
             profile.mmagent = mmagent;
-            let mut effects = Effects::default();
             let _ = self.commit(profile, &mut effects);
         }
-        let states = self.note_mmagent_events(events);
-        Effects { mmagent: true, states, ..Effects::default() }
+        effects.states |= self.note_mmagent_events(events);
+        effects
     }
 
     /// Ensures an initial `Get-MMAgent` read has started if values are still
@@ -749,11 +754,25 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             Request::ChangeMmAgent(change) => {
                 let mut mmagent = self.profile.mmagent.clone();
                 match self.mmagent.change(&mut mmagent, change) {
+                    // Not kept: the change is made once and the profile
+                    // stays as it was.
+                    Ok(()) if mmagent == self.profile.mmagent => {
+                        effects.mmagent = true;
+                        Response::Ok
+                    }
                     Ok(()) => {
                         effects.mmagent = true;
                         let mut profile = self.profile.clone();
                         profile.mmagent = mmagent;
-                        self.commit(profile, &mut effects)
+                        let response = self.commit(profile, &mut effects);
+                        if response != Response::Ok && self.profile.mmagent.enforce {
+                            // Windows gets the change but the profile
+                            // doesn't: put the kept settings back now, as
+                            // the user's, as the power settings do.
+                            let events = self.mmagent.apply_again(&self.profile.mmagent);
+                            effects.states |= self.note_mmagent_events(events);
+                        }
+                        response
                     }
                     Err(refusal) => Response::Refused(refusal),
                 }
@@ -765,7 +784,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                 Response::Ok
             }
             Request::RefreshMmAgent => {
-                self.mmagent.refresh();
+                self.mmagent.refresh(Instant::now());
                 effects.mmagent = true;
                 Response::Ok
             }
@@ -1134,6 +1153,7 @@ fn migrate_profile(profile: &mut Profile) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mmagent::MmAgentJob;
     use crate::region::{FakeRegionRunner, RegionJob};
     use syspilot_engine::enforcer::{APPLIED_STATE_NAME, HISTORY_STATE_NAME};
     use syspilot_engine::fake::FakeOs;
@@ -1144,6 +1164,7 @@ mod tests {
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_proto::action::{Action, RegData, RegistryAction, Scope, Trigger};
     use syspilot_proto::message::{ActionState, EntryStatus, HistoryEvent, HistoryKind, Refusal};
+    use syspilot_proto::mmagent::{MmAgentChange, MmAgentFailure};
     use syspilot_proto::power::{BALANCED_PLAN, PowerChange, PowerConfig};
     use syspilot_proto::profile::{LoggingConfig, UpdateMode};
     use syspilot_proto::region::RegionChange;
@@ -3254,37 +3275,125 @@ enabled = [\"performance.power-throttling\", \"power.power-throttling\"]
         );
     }
 
-    #[test]
-    fn mmagent_requests_update_profile_and_history() {
-        let mut fixture = Fixture::new();
-        assert!(fixture.core.mmagent_ensure_read());
-        let settings = syspilot_proto::mmagent::MmAgentSettings {
+    fn mmagent_settings() -> syspilot_proto::mmagent::MmAgentSettings {
+        syspilot_proto::mmagent::MmAgentSettings {
             application_launch_prefetching: true,
             application_pre_launch: true,
             memory_compression: true,
             operation_api: true,
             page_combining: false,
             max_operation_api_files: 512,
-        };
+        }
+    }
+
+    /// A fixture whose `MMAgent` jobs go to the returned runner, with
+    /// [`mmagent_settings`] read.
+    fn mmagent_fixture() -> (Fixture, crate::mmagent::FakeMmAgentRunner) {
+        let mut fixture = Fixture::new();
+        let runner = crate::mmagent::FakeMmAgentRunner::default();
+        fixture.core = booted_core(&fixture.fake, &fixture.store, true)
+            .with_mmagent(MmAgentKeeper::new(Box::new(runner.clone())));
+        assert!(fixture.core.mmagent_ensure_read(), "(first status): expected a read to start");
         fixture.core.mmagent_finished(
-            MmAgentOutcome { job: crate::mmagent::MmAgentJob::Read, result: Ok(settings.clone()) },
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(mmagent_settings()) },
             Instant::now(),
         );
-        let effects =
-            fixture.ok(Request::ChangeMmAgent(syspilot_proto::mmagent::MmAgentChange::Keep(true)));
-        assert!(effects.mmagent && effects.profile);
-        assert!(fixture.core.profile().mmagent.enforce);
-        assert_eq!(fixture.core.profile().mmagent.max_operation_api_files, Some(512));
+        (fixture, runner)
+    }
 
-        let effects = fixture.ok(Request::ChangeMmAgent(
-            syspilot_proto::mmagent::MmAgentChange::MaxOperationApiFiles(1024),
-        ));
-        assert!(effects.mmagent && effects.profile);
-        assert_eq!(fixture.core.profile().mmagent.max_operation_api_files, Some(1024));
+    #[test]
+    fn mmagent_requests_update_profile_and_history() {
+        let (mut fixture, _runner) = mmagent_fixture();
+        let effects = fixture.ok(Request::ChangeMmAgent(MmAgentChange::Keep(true)));
+        assert!(
+            effects.mmagent && effects.profile,
+            "(keep): expected the status and profile changed | received: {effects:?}"
+        );
+        let kept = &fixture.core.profile().mmagent;
+        assert!(
+            kept.enforce && kept.max_operation_api_files == Some(512),
+            "(keep): expected the values read kept | received: {kept:?}"
+        );
 
-        let effects = fixture.ok(Request::ApplyMmAgent);
-        assert!(effects.mmagent);
-        let effects = fixture.ok(Request::RefreshMmAgent);
-        assert!(effects.mmagent);
+        let effects = fixture.ok(Request::ChangeMmAgent(MmAgentChange::MaxOperationApiFiles(1024)));
+        let kept = fixture.core.profile().mmagent.max_operation_api_files;
+        assert!(
+            effects.profile && kept == Some(1024),
+            "(kept change): expected 1024 saved | received: {kept:?}, {effects:?}"
+        );
+    }
+
+    #[test]
+    fn an_mmagent_change_not_kept_leaves_the_profile_alone() {
+        let (mut fixture, runner) = mmagent_fixture();
+        let before = fixture.core.profile().clone();
+        let effects = fixture.ok(Request::ChangeMmAgent(MmAgentChange::MemoryCompression(false)));
+        assert!(
+            !effects.profile && *fixture.core.profile() == before,
+            "(change, not kept): expected the profile unchanged | received: {effects:?}"
+        );
+        let mut applied = mmagent_settings();
+        applied.memory_compression = false;
+        let started = runner.started();
+        assert_eq!(
+            started.last(),
+            Some(&MmAgentJob::Apply(applied)),
+            "(change, not kept): expected it applied | received: {started:?}"
+        );
+    }
+
+    #[test]
+    fn a_kept_mmagent_change_that_isnt_saved_is_put_back() {
+        let (mut fixture, runner) = mmagent_fixture();
+        fixture.ok(Request::ChangeMmAgent(MmAgentChange::Keep(true)));
+        fixture.store.fail_saves(true);
+        let (response, _) = fixture
+            .core
+            .handle(Request::ChangeMmAgent(MmAgentChange::MemoryCompression(false)), true);
+        assert!(
+            matches!(
+                &response,
+                Response::Refused(Refusal { reason: RefusalReason::ProfileNotSaved { .. }, .. })
+            ),
+            "(change while saves fail): expected ProfileNotSaved | received: {response:?}"
+        );
+        let mut changed = mmagent_settings();
+        changed.memory_compression = false;
+        fixture.core.mmagent_finished(
+            MmAgentOutcome { job: MmAgentJob::Apply(changed.clone()), result: Ok(changed.clone()) },
+            Instant::now(),
+        );
+        fixture.core.mmagent_finished(
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(changed) },
+            Instant::now(),
+        );
+        let started = runner.started();
+        assert_eq!(
+            started.last(),
+            Some(&MmAgentJob::Apply(mmagent_settings())),
+            "(change not saved): expected the kept settings put back | received: {started:?}"
+        );
+    }
+
+    #[test]
+    fn a_failing_mmagent_read_isnt_started_again_by_status() {
+        let mut fixture = Fixture::new();
+        let runner = crate::mmagent::FakeMmAgentRunner::default();
+        fixture.core = booted_core(&fixture.fake, &fixture.store, true)
+            .with_mmagent(MmAgentKeeper::new(Box::new(runner.clone())));
+        fixture.core.mmagent_ensure_read();
+        let effects = fixture.core.mmagent_finished(
+            MmAgentOutcome { job: MmAgentJob::Read, result: Err(MmAgentFailure::BadOutput) },
+            Instant::now(),
+        );
+        assert!(effects.mmagent, "(failed read): expected the status to change");
+        // The client reloads on that change and asks for the status again.
+        fixture.core.mmagent_ensure_read();
+        let started = runner.started();
+        assert_eq!(
+            started,
+            vec![MmAgentJob::Read],
+            "(status after a failed read): expected no second read | received: {started:?}"
+        );
     }
 }

@@ -436,21 +436,25 @@ impl MmAgentKeeper {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub use fake::FakeMmAgentRunner;
+
+#[cfg(test)]
+mod fake {
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::time::Duration;
 
-    use crate::keeper::CONTEST_THRESHOLD;
+    use super::{MmAgentJob, MmAgentRunner};
 
+    /// A runner that records the jobs it is given and never ends them: the
+    /// test does, through `finished`.
     #[derive(Clone, Default)]
-    struct FakeMmAgentRunner {
+    pub struct FakeMmAgentRunner {
         started: Rc<RefCell<Vec<MmAgentJob>>>,
     }
 
     impl FakeMmAgentRunner {
-        fn started(&self) -> Vec<MmAgentJob> {
+        /// Every job started so far, in order.
+        pub fn started(&self) -> Vec<MmAgentJob> {
             self.started.borrow().clone()
         }
     }
@@ -460,6 +464,14 @@ mod tests {
             self.started.borrow_mut().push(job);
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    use crate::keeper::CONTEST_THRESHOLD;
 
     fn sample_settings() -> MmAgentSettings {
         MmAgentSettings {

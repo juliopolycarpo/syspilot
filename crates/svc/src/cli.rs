@@ -9,7 +9,7 @@ use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, Event, FanAvailability, FanPhase, FanStatus,
     HistoryEvent, HistoryKind, Request, ServiceStatus, SystemInfo, UpdateState, UpdateStatus,
 };
-use syspilot_proto::mmagent::MmAgentStatus;
+use syspilot_proto::mmagent::{MmAgentPart, MmAgentStatus};
 use syspilot_proto::power::{PowerStatus, fast_startup_in_effect};
 use syspilot_proto::profile::{Profile, UpdateMode};
 use syspilot_proto::region::RegionStatus;
@@ -484,21 +484,32 @@ fn mmagent_section(mmagent: &MmAgentStatus) -> String {
     let mut out = "Memory management\n".to_owned();
     match &mmagent.values {
         Some(values) => {
-            let _ = writeln!(
-                out,
-                "  Launch prefetching  {}",
-                on_off(Some(values.application_launch_prefetching))
-            );
-            let _ = writeln!(
-                out,
-                "  App prelaunch       {}",
-                on_off(Some(values.application_pre_launch))
-            );
-            let _ =
-                writeln!(out, "  Memory compression  {}", on_off(Some(values.memory_compression)));
-            let _ = writeln!(out, "  Operation API       {}", on_off(Some(values.operation_api)));
-            let _ = writeln!(out, "  Page combining      {}", on_off(Some(values.page_combining)));
-            let _ = writeln!(out, "  Max API files       {}", values.max_operation_api_files);
+            // Named as the history names them, with a capital.
+            let rows = [
+                (
+                    MmAgentPart::ApplicationLaunchPrefetching,
+                    on_off(Some(values.application_launch_prefetching)).to_owned(),
+                ),
+                (
+                    MmAgentPart::ApplicationPreLaunch,
+                    on_off(Some(values.application_pre_launch)).to_owned(),
+                ),
+                (
+                    MmAgentPart::MemoryCompression,
+                    on_off(Some(values.memory_compression)).to_owned(),
+                ),
+                (MmAgentPart::OperationApi, on_off(Some(values.operation_api)).to_owned()),
+                (MmAgentPart::PageCombining, on_off(Some(values.page_combining)).to_owned()),
+                (MmAgentPart::MaxOperationApiFiles, values.max_operation_api_files.to_string()),
+            ];
+            for (part, value) in rows {
+                let mut letters = part.english().chars();
+                let name: String = letters
+                    .next()
+                    .map(|first| first.to_uppercase().chain(letters).collect())
+                    .unwrap_or_default();
+                let _ = writeln!(out, "  {name:<34}{value}");
+            }
         }
         None if mmagent.busy => {
             let _ = writeln!(out, "  Reading...");
@@ -1104,7 +1115,10 @@ mod tests {
     #[test]
     fn mmagent_section_formats_values_and_problems() {
         let reading = mmagent_section(&MmAgentStatus { busy: true, ..MmAgentStatus::default() });
-        assert!(reading.contains("Reading..."), "{reading}");
+        assert!(
+            reading.contains("Reading..."),
+            "(busy, nothing read): expected Reading... | received: {reading}"
+        );
 
         let populated = mmagent_section(&MmAgentStatus {
             values: Some(syspilot_proto::mmagent::MmAgentSettings {
@@ -1121,9 +1135,26 @@ mod tests {
                 syspilot_proto::mmagent::MmAgentFailure::BadOutput,
             )],
         });
-        assert!(populated.contains("Max API files       256"), "{populated}");
-        assert!(populated.contains(syspilot_proto::mmagent::HELD_BACK_TEXT), "{populated}");
-        assert!(populated.contains("Couldn't read memory management settings"), "{populated}");
+        let files = &MmAgentPart::MaxOperationApiFiles.english()[1..];
+        assert!(
+            populated.lines().any(|line| line.contains(files) && line.ends_with("256")),
+            "(values read): expected a line naming {files:?} with 256 | received: {populated}"
+        );
+        assert!(
+            populated
+                .lines()
+                .any(|line| line.trim_start().starts_with("Memory compression")
+                    && line.ends_with("on")),
+            "(values read): expected memory compression on, with a capital | received: {populated}"
+        );
+        assert!(
+            populated.contains(syspilot_proto::mmagent::HELD_BACK_TEXT),
+            "(held back): expected the held-back text | received: {populated}"
+        );
+        assert!(
+            populated.contains("Couldn't read memory management settings"),
+            "(read failed): expected the problem | received: {populated}"
+        );
     }
 
     fn status() -> ServiceStatus {
