@@ -23,3 +23,15 @@ id = "power.processor-minimum-state-ac"
 title = "Garder le processeur à pleine vitesse sur secteur"
 summary = "Le processeur ne ralentit pas au repos quand le PC est sur secteur, au prix d'une consommation et d'une chaleur plus élevées au repos."
 side-effects = "Consommation et chaleur plus élevées au repos quand le PC est sur secteur."
+
+[[tweak]]
+id = "power.nvme-idle-timeout-ac"
+title = "Retarder la veille NVMe à 60 secondes sur secteur"
+summary = "Les disques NVMe attendent 60 secondes avant d'entrer en veille basse consommation quand le PC est sur secteur, réduisant la latence au réveil."
+side-effects = "Les disques NVMe consomment davantage au repos et peuvent chauffer plus quand le PC est sur secteur."
+
+[[tweak]]
+id = "power.ahci-lpm-ac"
+title = "Garder les liens SATA actifs sur secteur"
+summary = "Les disques SATA connectés en AHCI restent dans l'état de lien actif quand le PC est sur secteur au lieu d'entrer en économie d'énergie du lien."
+side-effects = "Les disques SATA consomment davantage au repos quand le PC est sur secteur."

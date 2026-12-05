@@ -23,3 +23,15 @@ id = "power.processor-minimum-state-ac"
 title = "Mantener el procesador a máxima velocidad con el PC conectado"
 summary = "El procesador no se ralentiza cuando está inactivo mientras el PC está conectado, a costa de un mayor consumo en reposo y más calor."
 side-effects = "Mayor consumo en reposo y más calor mientras está conectado."
+
+[[tweak]]
+id = "power.nvme-idle-timeout-ac"
+title = "Retrasar el reposo NVMe a 60 segundos con el PC conectado"
+summary = "Las unidades NVMe esperan 60 segundos antes de pasar a un estado inactivo de bajo consumo mientras el PC está conectado, reduciendo la latencia al reactivarse."
+side-effects = "Las unidades NVMe consumen más energía en reposo y pueden calentarse más mientras el PC está conectado."
+
+[[tweak]]
+id = "power.ahci-lpm-ac"
+title = "Mantener activos los enlaces SATA con el PC conectado"
+summary = "Las unidades SATA conectadas por AHCI permanecen en estado de enlace activo mientras el PC está conectado en lugar de entrar en ahorro de energía del enlace."
+side-effects = "Las unidades SATA consumen más energía en reposo mientras el PC está conectado."
