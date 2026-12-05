@@ -757,9 +757,12 @@ pub struct LaunchedCommand {
     pub timeout: Duration,
 }
 
+type ScriptedOutput = Result<(i32, Vec<u8>), OsError>;
+
 #[derive(Default)]
 struct LauncherState {
     results: HashMap<String, VecDeque<Result<i32, OsError>>>,
+    outputs: HashMap<String, VecDeque<ScriptedOutput>>,
     launched: Vec<LaunchedCommand>,
 }
 
@@ -779,6 +782,31 @@ impl LauncherState {
             timeout,
         });
         self.results.get_mut(&command.program).and_then(VecDeque::pop_front).unwrap_or(Ok(0))
+    }
+
+    /// Records one output run and takes its scripted result (exit 0 with
+    /// empty output when none).
+    fn record_output(
+        &mut self,
+        command: &CommandLine,
+        run_as: RunAs,
+        timeout: Duration,
+        max_bytes: usize,
+    ) -> Result<(i32, Vec<u8>), OsError> {
+        self.launched.push(LaunchedCommand {
+            command: command.clone(),
+            run_as,
+            user: None,
+            timeout,
+        });
+        match self.outputs.get_mut(&command.program).and_then(VecDeque::pop_front) {
+            Some(Ok((code, mut bytes))) => {
+                bytes.truncate(max_bytes);
+                Ok((code, bytes))
+            }
+            Some(Err(error)) => Err(error),
+            None => Ok((0, Vec::new())),
+        }
     }
 }
 
@@ -803,6 +831,11 @@ impl FakeLauncher {
     /// Queues the result of the next run of `program`.
     pub fn script(&self, program: &str, result: Result<i32, OsError>) {
         lock(&self.state).results.entry(program.to_owned()).or_default().push_back(result);
+    }
+
+    /// Queues the result of the next [`Launcher::run_output`] of `program`.
+    pub fn script_output(&self, program: &str, result: Result<(i32, Vec<u8>), OsError>) {
+        lock(&self.state).outputs.entry(program.to_owned()).or_default().push_back(result);
     }
 
     /// Every command run so far, in order.
@@ -844,6 +877,23 @@ impl Launcher for FakeLauncher {
             ));
         }
         lock(&self.state).record(command, RunAs::User, Some(sid), timeout)
+    }
+
+    fn run_output(
+        &self,
+        command: &CommandLine,
+        run_as: RunAs,
+        timeout: Duration,
+        max_bytes: usize,
+    ) -> Result<(i32, Vec<u8>), OsError> {
+        if run_as == RunAs::User && self.sessions.interactive_user_sids().is_empty() {
+            return Err(OsError::new(
+                OsErrorKind::NotFound,
+                "run as user: no user is logged on",
+                0,
+            ));
+        }
+        lock(&self.state).record_output(command, run_as, timeout, max_bytes)
     }
 }
 

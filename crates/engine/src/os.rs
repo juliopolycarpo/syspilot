@@ -398,6 +398,16 @@ pub trait Launcher {
         command: &CommandLine,
         timeout: Duration,
     ) -> Result<i32, OsError>;
+    /// Runs `command` to completion and returns its exit code and up to
+    /// `max_bytes` of standard output. Behaves like [`Launcher::run`]
+    /// otherwise.
+    fn run_output(
+        &self,
+        command: &CommandLine,
+        run_as: RunAs,
+        timeout: Duration,
+        max_bytes: usize,
+    ) -> Result<(i32, Vec<u8>), OsError>;
 }
 
 /// Where Windows keeps the time zone.

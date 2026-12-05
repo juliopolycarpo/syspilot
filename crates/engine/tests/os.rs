@@ -689,6 +689,28 @@ fn launcher_reports_a_missing_program() {
 }
 
 #[test]
+fn launcher_captures_stdout_up_to_the_byte_limit() {
+    let command = CommandLine {
+        program: r"%SystemRoot%\System32\cmd.exe".into(),
+        args: vec!["/C".into(), "echo".into(), "hello-syspilot".into()],
+    };
+    let (exit, output) =
+        WinLauncher.run_output(&command, RunAs::System, Duration::from_secs(10), 1024).unwrap();
+    let text = String::from_utf8_lossy(&output);
+    assert_eq!(exit, 0, "(echo exit): expected 0 | received: {exit}");
+    assert_eq!(
+        text.trim(),
+        "hello-syspilot",
+        "(captured stdout): expected echo text | received: {text:?}"
+    );
+
+    let (exit, capped) =
+        WinLauncher.run_output(&command, RunAs::System, Duration::from_secs(10), 5).unwrap();
+    assert_eq!(exit, 0, "(capped echo exit): expected 0 | received: {exit}");
+    assert_eq!(capped, b"hello", "(capped stdout): expected first 5 bytes | received: {capped:?}");
+}
+
+#[test]
 fn at_least_the_current_user_is_logged_on() {
     let sids = WinSessions.interactive_user_sids();
     assert!(!sids.is_empty(), "expected at least one user SID | received: none");
