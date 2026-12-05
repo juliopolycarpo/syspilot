@@ -68,3 +68,57 @@ source = "https://learn.microsoft.com/windows/win32/procthread/multimedia-class-
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile', name = "SystemResponsiveness", data = { dword = 10 } }
+
+[[tweak]]
+id = "performance.ntfs-short-names"
+title = "Turn off NTFS 8.3 short file names"
+summary = "Windows stops creating legacy 8.3 short names for new files, which speeds up file creation and directory lookups."
+detail = '''Sets HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\NtfsDisable8dot3NameCreation (REG_DWORD) to 1 (disables 8.3 name creation for all volumes on the system). Other documented values are 0 (enables 8.3 name creation for all volumes), 2 (sets 8.3 name creation on a per-volume basis) and 3 (disables 8.3 name creation on all volumes except the system volume). Existing short names are left in place.'''
+level = "advanced"
+category = "performance"
+side-effects = "Older 16-bit programs or scripts that rely on 8.3 short paths may not find newly created files."
+source = "https://learn.microsoft.com/windows-server/administration/windows-commands/fsutil-8dot3name"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\FileSystem', name = "NtfsDisable8dot3NameCreation", data = { dword = 1 } }
+
+[[tweak]]
+id = "performance.ntfs-memory-usage"
+title = "Increase NTFS memory usage"
+summary = "NTFS uses more memory for its internal caches, which can speed up workloads that open and close many files."
+detail = '''Sets HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\NtfsMemoryUsage (REG_DWORD) to 2 (the value fsutil behavior set memoryusage 2 writes; 1 is the default). Microsoft documents that setting it to 2 raises the limit of paged-pool memory and increases NTFS lookaside list sizes, which might improve performance when opening and closing many files in the same file set, but reduces available pool memory for other processes and might reduce overall performance on memory-constrained PCs. A restart is required.'''
+level = "advanced"
+category = "performance"
+side-effects = "Leaves less system pool memory for other programs, which can slow down PCs that are already low on memory."
+reboot = "restart"
+source = "https://learn.microsoft.com/windows-server/administration/windows-commands/fsutil-behavior"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\FileSystem', name = "NtfsMemoryUsage", data = { dword = 2 } }
+
+[[tweak]]
+id = "performance.smb-bandwidth-throttling"
+title = "Turn off SMB client bandwidth throttling"
+summary = "File transfers to network shares over high-latency connections can run faster, at the cost of higher memory use."
+detail = '''Sets HKLM\System\CurrentControlSet\Services\LanmanWorkstation\Parameters\DisableBandwidthThrottling (REG_DWORD) to 1 (0 is the default). Microsoft's file server performance tuning guide documents that setting this value to 1 disables the SMB redirector's bandwidth throttling and allows higher file transfer throughput over high-latency network connections.'''
+level = "advanced"
+category = "performance"
+side-effects = "Large transfers to network shares can use more memory."
+reboot = "restart"
+source = "https://learn.microsoft.com/windows-server/administration/performance-tuning/role/file-server/"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'System\CurrentControlSet\Services\LanmanWorkstation\Parameters', name = "DisableBandwidthThrottling", data = { dword = 1 } }
+
+[[tweak]]
+id = "performance.game-mode"
+title = "Turn on Game Mode"
+summary = "Windows prioritizes the running game and holds back background tasks such as Windows Update notifications while you play."
+detail = '''Sets HKCU\Software\Microsoft\GameBar\AutoGameModeEnabled (REG_DWORD) to 1. Microsoft lists the value, 0 or 1, as the switch behind Settings > Gaming > Game Mode > Game Mode.'''
+level = "simple"
+category = "performance"
+min-build = 22000
+source = "https://learn.microsoft.com/windows/apps/develop/settings/settings-windows-11"
+
+[[tweak.action]]
+registry = { scope = "user", key = 'Software\Microsoft\GameBar', name = "AutoGameModeEnabled", data = { dword = 1 } }

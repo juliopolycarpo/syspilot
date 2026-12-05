@@ -29,3 +29,26 @@ id = "performance.background-task-cpu-share"
 title = "Reservar menos tempo de CPU para tarefas em segundo plano"
 summary = "Enquanto áudio, vídeo ou jogos usam a CPU, tarefas em segundo plano têm garantia de apenas 10% dela, deixando o restante para esses aplicativos."
 side-effects = "Tarefas em segundo plano, como downloads ou indexação, podem ficar mais lentas enquanto áudio, vídeo ou jogos estão em uso."
+
+[[tweak]]
+id = "performance.ntfs-short-names"
+title = "Desativar nomes curtos NTFS 8.3"
+summary = "O Windows deixa de criar nomes curtos legados 8.3 para novos arquivos, acelerando a criação de arquivos e a busca em pastas."
+side-effects = "Programas antigos de 16 bits ou scripts que dependem de caminhos curtos 8.3 podem não encontrar arquivos recém-criados."
+
+[[tweak]]
+id = "performance.ntfs-memory-usage"
+title = "Aumentar o uso de memória do NTFS"
+summary = "O NTFS usa mais memória para seus caches internos, o que pode acelerar tarefas que abrem e fecham muitos arquivos."
+side-effects = "Deixa menos memória de pool do sistema para outros programas, o que pode deixar mais lentos PCs com pouca memória livre."
+
+[[tweak]]
+id = "performance.smb-bandwidth-throttling"
+title = "Desativar limitação de banda do cliente SMB"
+summary = "Transferências para pastas compartilhadas na rede em conexões de alta latência podem ficar mais rápidas, usando mais memória."
+side-effects = "Transferências grandes para pastas compartilhadas na rede podem usar mais memória."
+
+[[tweak]]
+id = "performance.game-mode"
+title = "Ativar o Modo de Jogo"
+summary = "O Windows prioriza o jogo em execução e segura tarefas em segundo plano, como notificações do Windows Update, enquanto você joga."
