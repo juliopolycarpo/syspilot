@@ -685,6 +685,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             tuning: self.tuning.status(),
             power: self.core.power_status(),
             region: self.core.region_status(sid),
+            mmagent: Default::default(),
             problems,
         }
     }

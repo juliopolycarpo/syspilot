@@ -6058,6 +6058,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             tuning: Default::default(),
             power: Default::default(),
             region: Default::default(),
+            mmagent: Default::default(),
             problems: Vec::new(),
         }
     }

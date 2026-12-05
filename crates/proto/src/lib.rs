@@ -5,6 +5,7 @@
 //! - [`product`]: the product name and the OS object names derived from it.
 //! - [`action`], [`catalog`], [`profile`]: the configuration model.
 //! - [`power`]: power plans and the settings of the Power page.
+//! - [`mmagent`]: memory management (`MMAgent`) settings.
 //! - [`region`]: the time zone, the clock, languages and keyboards.
 //! - [`invalid`]: the error the validation of all of these returns.
 //! - [`message`]: requests, responses and events.
@@ -26,6 +27,7 @@ pub mod client;
 pub mod frame;
 pub mod invalid;
 pub mod message;
+pub mod mmagent;
 pub mod power;
 pub mod product;
 pub mod profile;

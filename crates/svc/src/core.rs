@@ -672,7 +672,10 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             | Request::CheckForUpdate
             | Request::InstallUpdate
             | Request::ApplyTuning
-            | Request::RefreshTuning => {
+            | Request::RefreshTuning
+            | Request::ChangeMmAgent(_)
+            | Request::ApplyMmAgent
+            | Request::RefreshMmAgent => {
                 let message = "(request): not valid at this point of the connection";
                 error(ErrorCode::Invalid, RefusalReason::Invalid(message.into()))
             }

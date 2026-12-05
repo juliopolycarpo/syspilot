@@ -263,6 +263,11 @@ pub fn history_line_text(event: &HistoryEvent, language: Language) -> String {
         HistoryNote::TuningContested => tuning_contested_text(language).to_owned(),
         HistoryNote::TuningHeld => tuning_held_text(language).to_owned(),
         HistoryNote::TuningHeldMoved => tuning_held_moved_text(language).to_owned(),
+        HistoryNote::MmAgentProblems(problems) => {
+            problems.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
+        }
+        HistoryNote::MmAgentHeldBack => syspilot_proto::mmagent::HELD_BACK_TEXT.to_owned(),
+        HistoryNote::MmAgentPutBack { .. } => detail.to_owned(),
     }
 }
 

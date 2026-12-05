@@ -832,6 +832,7 @@ pub(crate) fn status(scenario: Scenario) -> ServiceStatus {
         tuning: tuning(scenario, &tuning_settings(scenario), scenario == Scenario::TuningHeld),
         power: power_status(scenario),
         region: region_status(scenario),
+        mmagent: Default::default(),
         problems: Vec::new(),
     }
 }
