@@ -346,9 +346,11 @@ covering `application-launch-prefetching`, `application-pre-launch`,
 `memory-compression`, `operation-api`, `page-combining` and
 `max-operation-api-files` in `1..=8192`), `busy`, `held_back` and `problems`.
 `ChangeMmAgent(change)` applies one change (`Keep`, one of the five boolean
-switches, or `MaxOperationApiFiles(u32)`), `ApplyMmAgent` clears `held_back`
-and re-applies kept settings, and `RefreshMmAgent` triggers a fresh
-`Get-MMAgent` read. History lines use the `id` `mmagent`.
+switches, or `MaxOperationApiFiles(u32)`); before the first read the service
+refuses it with `MmAgentUnread` and starts the read. `ApplyMmAgent` clears
+`held_back` and applies the kept settings again, and `RefreshMmAgent` reads
+them again with `Get-MMAgent`, unless a job is out or the last read is under
+10 s old. History lines use the `id` `mmagent`.
 
 ## Sensor section
 

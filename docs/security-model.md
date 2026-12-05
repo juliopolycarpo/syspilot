@@ -9,7 +9,7 @@ it.
 
 | Caller                                   | May                                                        |
 | ---------------------------------------- | ---------------------------------------------------------- |
-| Any local signed-in user                 | Read status, catalog, entry states, sensors, system info. Ask for the tuning devices to be looked at again (`RefreshTuning`), which changes nothing. |
+| Any local signed-in user                 | Read status, catalog, entry states, sensors, system info. Ask for the tuning devices to be looked at again (`RefreshTuning`) and the memory management settings to be read again (`RefreshMmAgent`, at most once in 10 s), which change nothing. |
 | An elevated administrator                | Everything: change settings, read and replace the profile, look for and install an update. |
 | Remote callers                           | Nothing. The pipe rejects remote clients.                  |
 
