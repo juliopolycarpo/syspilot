@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::Read as _;
 use std::os::windows::io::FromRawHandle as _;
 use std::ptr;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use syspilot_proto::action::{CommandLine, RunAs};
@@ -359,6 +360,37 @@ fn read_bounded(mut pipe: File, max_bytes: usize) -> Vec<u8> {
     out
 }
 
+/// How long [`run_with_token`] waits for captured output to reach its end
+/// once the command and its job are gone. The job's processes are dead by
+/// then; only a process outside the job that inherited the write end by
+/// accident (another thread's `std::process::Command` spawning in the
+/// moment the handle was inheritable) can keep it open.
+const OUTPUT_GRACE: Duration = Duration::from_secs(2);
+
+/// Waits up to `grace` for the reader thread to deliver the output it read.
+fn wait_for_output(
+    output: &Receiver<Vec<u8>>,
+    grace: Duration,
+    context: &str,
+) -> Result<Vec<u8>, OsError> {
+    match output.recv_timeout(grace) {
+        Ok(bytes) => Ok(bytes),
+        Err(RecvTimeoutError::Timeout) => Err(OsError::new(
+            OsErrorKind::Timeout,
+            format!(
+                "{context}: output still open {} s after the program ended",
+                grace.as_secs_f32()
+            ),
+            WAIT_TIMEOUT,
+        )),
+        Err(RecvTimeoutError::Disconnected) => Err(OsError::new(
+            OsErrorKind::Other,
+            format!("{context}: the output reader stopped without a result"),
+            0,
+        )),
+    }
+}
+
 /// Creates an anonymous stdout pipe whose write end is inherited by the child
 /// process and whose read end stays private to the parent.
 fn create_stdout_pipe(context: &str) -> Result<(File, OwnedHandle), OsError> {
@@ -510,7 +542,14 @@ fn run_with_token(
         // Close the parent's write end before reading so the pipe reaches EOF
         // as soon as the child (and any descendant) exits.
         drop(write_pipe);
-        std::thread::spawn(move || read_bounded(read_pipe, max_bytes))
+        let (sender, receiver) = mpsc::channel();
+        // Detached: `wait_for_output` bounds the wait for its result, and the
+        // thread ends at EOF whoever holds the write end last.
+        std::thread::spawn(move || {
+            // The receiver is gone only when the wait gave up; nothing to do.
+            let _ = sender.send(read_bounded(read_pipe, max_bytes));
+        });
+        receiver
     });
     // SAFETY: `created` is non-zero, so the process creation call stored a
     // new process handle in `process` that nothing else owns.
@@ -552,7 +591,19 @@ fn run_with_token(
             if unsafe { GetExitCodeProcess(process_handle.raw(), &mut exit_code) } == 0 {
                 return Err(last_error(context()));
             }
-            let output = reader.and_then(|handle| handle.join().ok()).unwrap_or_default();
+            let output = match reader {
+                Some(receiver) => {
+                    // A process the command started (`cmd /c start ...`)
+                    // inherits the write end and would hold the output open
+                    // until it ends. It dies with the job when this function
+                    // returns anyway, so end it now and let the pipe close.
+                    // SAFETY: `job` is the handle `CreateJobObjectW`
+                    // returned, with full access, open until it drops.
+                    unsafe { TerminateJobObject(job.raw(), 1) };
+                    wait_for_output(&receiver, OUTPUT_GRACE, &context())?
+                }
+                None => Vec::new(),
+            };
             Ok((exit_code as i32, output))
         }
         WAIT_TIMEOUT => {
@@ -623,6 +674,47 @@ mod tests {
         let mut out = String::new();
         quote_argument(argument, &mut out);
         out
+    }
+
+    #[test]
+    fn output_wait_returns_what_the_reader_sent() {
+        let (sender, receiver) = mpsc::channel();
+        sender.send(b"read".to_vec()).unwrap();
+        let output = wait_for_output(&receiver, Duration::from_millis(10), "run x");
+        assert_eq!(
+            output,
+            Ok(b"read".to_vec()),
+            "(reader sent \"read\"): expected Ok(the bytes) | received: {output:?}"
+        );
+    }
+
+    #[test]
+    fn output_wait_gives_up_on_a_pipe_that_stays_open() {
+        // The sender stays alive and silent: a write end held open elsewhere.
+        let (_sender, receiver) = mpsc::channel::<Vec<u8>>();
+        let error = wait_for_output(&receiver, Duration::from_millis(10), "run x").unwrap_err();
+        assert_eq!(
+            error.kind,
+            OsErrorKind::Timeout,
+            "(silent reader): expected a Timeout error | received: {error:?}"
+        );
+        assert!(
+            error.context.starts_with("run x: output still open"),
+            "(silent reader): expected the command named in the context | received: {}",
+            error.context
+        );
+    }
+
+    #[test]
+    fn output_wait_reports_a_reader_that_stopped_without_a_result() {
+        let (sender, receiver) = mpsc::channel::<Vec<u8>>();
+        drop(sender);
+        let error = wait_for_output(&receiver, Duration::from_millis(10), "run x").unwrap_err();
+        assert_eq!(
+            error.kind,
+            OsErrorKind::Other,
+            "(reader dropped its sender): expected an Other error | received: {error:?}"
+        );
     }
 
     #[test]
