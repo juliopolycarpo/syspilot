@@ -291,10 +291,10 @@ pub fn cause_text(cause: HistoryCause, language: Language) -> &'static str {
         // Without a pronoun: the line may be about settings or values, and
         // Portuguese and Spanish give them different genders.
         HistoryCause::ChangedElsewhere => Text {
-            en: "after something else changed them",
+            en: "after something else made a change",
             pt_br: "depois de uma alteração externa",
             es: "tras un cambio externo",
-            fr: "après leur modification par autre chose",
+            fr: "après une modification extérieure",
         },
     })
 }
@@ -451,14 +451,16 @@ mod tests {
         }
     }
 
-    /// "Something else changed them" ends lines about power settings and
-    /// time settings, feminine in Portuguese and Spanish, and lines about
-    /// tuning values, masculine: it takes no pronoun.
+    /// "After something else changed it" ends lines about power settings,
+    /// time settings and tuning values, one or several, of either gender,
+    /// and a clock sync, which names nothing changed: it takes no pronoun.
+    /// Regression test: English said "them" and French "leur" after "the
+    /// time zone" or "1 value".
     #[test]
     fn the_cause_changed_elsewhere_takes_no_gendered_pronoun() {
-        for language in [Language::PortugueseBrazil, Language::Spanish] {
+        for language in Language::ALL {
             let text = cause_text(HistoryCause::ChangedElsewhere, language);
-            for pronoun in [" as ", " os ", " los ", " las "] {
+            for pronoun in [" as ", " os ", " los ", " las ", " them ", " it ", " leur "] {
                 assert!(
                     !format!(" {text} ").contains(pronoun),
                     "({language:?}): expected no gendered pronoun {pronoun:?} | received: {text:?}"
