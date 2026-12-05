@@ -4229,7 +4229,7 @@ mod tests {
         fixture.pass(60);
         fixture.overwrite("power-limit", 5);
         fixture.pass(60);
-        let changed = "Set 1 value again after something else changed them";
+        let changed = "Set 1 value again after something else made a change";
         assert_eq!(
             fixture.told(),
             [
@@ -4260,7 +4260,7 @@ mod tests {
         fixture.pass(45);
         assert_eq!(
             fixture.told(),
-            [line(HistoryKind::Restored, "Set 1 value again after something else changed them")],
+            [line(HistoryKind::Restored, "Set 1 value again after something else made a change")],
             "(values lost after a look found them in place): expected it not blamed on the start"
         );
     }
@@ -4536,7 +4536,7 @@ mod tests {
             [told_line(
                 OTHER,
                 HistoryKind::Restored,
-                "Set 1 value again after something else changed them"
+                "Set 1 value again after something else made a change"
             )],
             "(user saved CARD only, OTHER reset by something else): expected a line for OTHER alone"
         );
@@ -4695,7 +4695,7 @@ mod tests {
     }
 
     fn changed() -> Told {
-        line(HistoryKind::Restored, "Set 1 value again after something else changed them")
+        line(HistoryKind::Restored, "Set 1 value again after something else made a change")
     }
 
     fn signed_in() -> Told {

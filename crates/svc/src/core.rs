@@ -2336,7 +2336,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             [(
                 POWER_HISTORY_ID,
                 HistoryKind::Restored,
-                "Put back hibernation on and fast startup on after something else changed them"
+                "Put back hibernation on and fast startup on after something else made a change"
             )],
             "(settings put back): expected one line under the power ID"
         );
@@ -2387,7 +2387,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             [(
                 POWER_HISTORY_ID,
                 HistoryKind::Restored,
-                "Put back hibernation on and fast startup on after something else changed them"
+                "Put back hibernation on and fast startup on after something else made a change"
             )],
             "(settings put back): expected one line under the power ID"
         );
@@ -2723,7 +2723,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let put_back = (
             REGION_HISTORY_ID,
             HistoryKind::Restored,
-            "Put back the regional format after something else changed them",
+            "Put back the regional format after something else made a change",
         );
         assert_eq!(lines, [put_back, put_back], "(history): expected one line for each job");
     }
@@ -2856,7 +2856,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             [(
                 REGION_HISTORY_ID,
                 HistoryKind::Restored,
-                "Put back the time zone after something else changed them"
+                "Put back the time zone after something else made a change"
             )],
             "(time zone put back): expected one line under the time and language ID"
         );

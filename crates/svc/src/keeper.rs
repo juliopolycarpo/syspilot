@@ -17,7 +17,7 @@ pub fn refused(code: ErrorCode, reason: RefusalReason) -> Refusal {
     Refusal::new(code, reason)
 }
 
-/// When the settings were put back after something else changed them,
+/// When the settings were put back after something else made a change,
 /// within the window.
 #[derive(Debug, Default)]
 pub struct Restores(VecDeque<Instant>);

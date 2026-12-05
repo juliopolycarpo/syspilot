@@ -1417,7 +1417,7 @@ mod tests {
         );
         let put_back = line(
             HistoryKind::Restored,
-            r#"Put back "Balanced" as the plan in use after something else changed them"#,
+            r#"Put back "Balanced" as the plan in use after something else made a change"#,
         );
         assert_eq!(
             told(&mut keeper),
@@ -1982,7 +1982,7 @@ mod tests {
             told(&mut keeper),
             [line(
                 HistoryKind::Restored,
-                r#"Put back "Balanced" as the plan in use after something else changed them"#
+                r#"Put back "Balanced" as the plan in use after something else made a change"#
             )],
             "(plan changed in Windows, kept): expected it told as put back"
         );
@@ -2047,7 +2047,7 @@ mod tests {
             told(&mut keeper),
             [line(
                 HistoryKind::Restored,
-                r#"Put back 2 settings of "Balanced" and 1 setting of "Power saver" after something else changed them"#
+                r#"Put back 2 settings of "Balanced" and 1 setting of "Power saver" after something else made a change"#
             )],
             "(three values changed in two plans): expected one line counting each plan's"
         );
@@ -2127,7 +2127,7 @@ mod tests {
             told(&mut keeper),
             [line(
                 HistoryKind::Restored,
-                "Put back hibernation off and fast startup off after something else changed them"
+                "Put back hibernation off and fast startup off after something else made a change"
             )],
             "(kept off, turned on elsewhere): expected the state put back named"
         );
@@ -2140,7 +2140,7 @@ mod tests {
         let start = Instant::now();
         let put_back = line(
             HistoryKind::Restored,
-            r#"Put back 1 setting of "Balanced" after something else changed them"#,
+            r#"Put back 1 setting of "Balanced" after something else made a change"#,
         );
         for second in 0..CONTEST_THRESHOLD as u64 {
             options.define(BALANCED_PLAN, VIDEO, DISPLAY_OFF, PowerValues { ac: 60, dc: 60 });
