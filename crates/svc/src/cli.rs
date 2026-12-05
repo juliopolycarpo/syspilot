@@ -96,7 +96,8 @@ Change (administrator):
 Service (administrator):
   install [--no-start]       Register this executable as a Windows service
   uninstall [--keep-tweaks] [--wait-for-processes]
-                             Put back all settings, then remove the service.
+                             Put back the tweaks and custom actions, then
+                             remove the service.
                              --wait-for-processes also waits up to 10 s for
                              SysPilot's programs in this folder to exit and
                              ends any still running before the data is
@@ -520,7 +521,7 @@ fn state_label(status: &EntryStatus, audit: bool) -> String {
         (ActionState::NotApplicable { .. }, _, _) => "n/a".into(),
         (ActionState::Compliant, _, true) => "ok".into(),
         (ActionState::Different, _, true) => "attention".into(),
-        (_, _, true) => "unknown".into(),
+        (_, _, true) => "can't check".into(),
         (ActionState::Compliant, true, _) => "on".into(),
         (ActionState::Compliant, false, _) => "off (already set)".into(),
         (_, false, _) => "off".into(),
@@ -1592,6 +1593,11 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
             "failed"
         );
         assert_eq!(label(true, ActionState::Unknown), "on (can't check)");
+        // Regression test: a check that couldn't read its setting said "unknown".
+        assert_eq!(
+            state_label(&entry("security.check", false, ActionState::Unknown), true),
+            "can't check"
+        );
         assert_eq!(
             label(false, ActionState::NotApplicable { reason: Inapplicable::NoPlanHasSetting }),
             "n/a"
