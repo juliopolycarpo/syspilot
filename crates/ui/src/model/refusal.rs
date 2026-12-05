@@ -341,8 +341,8 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
                 let off = language.pick(Text {
                     en: "Setting the time zone automatically couldn't be turned back on either, so it's still off.",
                     pt_br: "Também não foi possível reativar a definição automática do fuso horário, que continua desativada.",
-                    es: "Tampoco se pudo volver a activar el ajuste automático de la zona horaria, que sigue desactivado.",
-                    fr: "Le réglage automatique du fuseau horaire n'a pas non plus pu être réactivé et reste désactivé.",
+                    es: "Tampoco se pudo volver a activar la configuración automática de la zona horaria, que sigue desactivada.",
+                    fr: "La définition automatique du fuseau horaire n'a pas non plus pu être réactivée et reste désactivée.",
                 });
                 text = format!("{text} {off}");
             }
@@ -487,14 +487,14 @@ fn action_text(action: WindowsAction, language: Language) -> &'static str {
             Text {
                 en: "turn on setting the time zone automatically",
                 pt_br: "ativar a definição automática do fuso horário",
-                es: "activar el ajuste automático de la zona horaria",
-                fr: "activer le réglage automatique du fuseau horaire",
+                es: "activar la configuración automática de la zona horaria",
+                fr: "activer la définition automatique du fuseau horaire",
             },
             Text {
                 en: "turn off setting the time zone automatically",
                 pt_br: "desativar a definição automática do fuso horário",
-                es: "desactivar el ajuste automático de la zona horaria",
-                fr: "désactiver le réglage automatique du fuseau horaire",
+                es: "desactivar la configuración automática de la zona horaria",
+                fr: "désactiver la définition automatique du fuseau horaire",
             },
         ),
         WindowsAction::SetAutoTime(on) => on_off(
@@ -502,14 +502,14 @@ fn action_text(action: WindowsAction, language: Language) -> &'static str {
             Text {
                 en: "turn on setting the time automatically",
                 pt_br: "ativar a definição automática do horário",
-                es: "activar el ajuste automático de la hora",
-                fr: "activer le réglage automatique de l'heure",
+                es: "activar la configuración automática de la hora",
+                fr: "activer la définition automatique de l'heure",
             },
             Text {
                 en: "turn off setting the time automatically",
                 pt_br: "desativar a definição automática do horário",
-                es: "desactivar el ajuste automático de la hora",
-                fr: "désactiver le réglage automatique de l'heure",
+                es: "desactivar la configuración automática de la hora",
+                fr: "désactiver la définition automatique de l'heure",
             },
         ),
         WindowsAction::FindLanguageSettings => language.pick(Text {

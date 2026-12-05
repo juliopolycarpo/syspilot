@@ -224,14 +224,14 @@ pub(crate) fn time_part_name(part: TimePart, language: UiLanguage) -> &'static s
         TimePart::AutoTimeZone => language.pick(Text {
             en: "the automatic time zone setting",
             pt_br: "a definição automática do fuso horário",
-            es: "el ajuste automático de la zona horaria",
-            fr: "le réglage automatique du fuseau horaire",
+            es: "la configuración automática de la zona horaria",
+            fr: "la définition automatique du fuseau horaire",
         }),
         TimePart::AutoTime => language.pick(Text {
             en: "the automatic time setting",
             pt_br: "a definição automática do horário",
-            es: "el ajuste automático de la hora",
-            fr: "le réglage automatique de l'heure",
+            es: "la configuración automática de la hora",
+            fr: "la définition automatique de l'heure",
         }),
     }
 }
