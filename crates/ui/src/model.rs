@@ -1276,7 +1276,8 @@ pub fn categories(snapshot: &Snapshot, level: ViewLevel) -> Vec<Category> {
 /// The headline numbers of the home page.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Overview {
-    /// Tweaks and custom actions turned on.
+    /// Catalog tweaks turned on. Custom actions aren't tweaks, and Home
+    /// counts tweaks: they have their own page.
     pub enabled: usize,
     /// Of those, how many are in place.
     pub applied: usize,
@@ -1308,7 +1309,7 @@ pub fn overview(snapshot: &Snapshot, tweaks: &TweakIndex) -> Overview {
             continue;
         }
         overview.restored += status.drift_count;
-        if !status.enabled {
+        if !status.enabled || !tweaks.contains_key(status.id.as_str()) {
             continue;
         }
         overview.enabled += 1;
@@ -4958,6 +4959,22 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(found("protection"), 1);
         assert_eq!(found("security."), 2);
         assert_eq!(found("no such thing"), 0);
+    }
+
+    /// Regression test: a turned-on custom action was counted on Home as
+    /// one of the "tweaks you turned on".
+    #[test]
+    fn overview_counts_no_custom_action_as_a_tweak() {
+        let snapshot = snapshot(vec![
+            status("privacy.ads", true, ActionState::Compliant),
+            status("custom.mine", true, ActionState::Different),
+        ]);
+        let counted = overview(&snapshot, &tweak_index(&snapshot));
+        assert_eq!(
+            (counted.enabled, counted.applied),
+            (1, 1),
+            "(a tweak and a custom action on): expected only the tweak counted | received: {counted:?}"
+        );
     }
 
     #[test]
