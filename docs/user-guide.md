@@ -15,10 +15,11 @@ to the Start menu and to Installed apps. Without any window:
 
 A newer package installs over an older one and keeps your settings.
 
-Uninstalling, from Installed apps or with `msiexec /x`, first restores every
-setting SysPilot changed, then removes the service, the files, the data in
-`ProgramData\SysPilot` and each user's app preferences. To leave the settings
-as SysPilot set them:
+Uninstalling, from Installed apps or with `msiexec /x`, first puts back every
+tweak and custom action SysPilot applied, then removes the service, the files,
+the data in `ProgramData\SysPilot` and each user's app preferences. What you set
+on the Power and Time and language pages stays as you set it. To leave the
+tweaks as SysPilot set them:
 
 ```console
 > msiexec /x SysPilot-<version>-x64.msi KEEPTWEAKS=1

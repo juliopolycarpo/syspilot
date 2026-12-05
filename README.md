@@ -50,8 +50,9 @@ also have it install updates by itself, or turn the check off, under
 Settings. An update is installed only if it is signed with the project's
 release key.
 
-Uninstalling, from Installed apps, first puts back every setting SysPilot
-changed, then removes everything it installed, including its data. Quiet
+Uninstalling, from Installed apps, first puts back every tweak and custom
+action SysPilot applied, then removes everything it installed, including its
+data. Power and time settings you made in the app stay as you set them. Quiet
 installs and other options are in the [user guide](docs/user-guide.md#install-and-remove).
 
 Sensors that need hardware access (processor, chipset and memory
