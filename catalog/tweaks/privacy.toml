@@ -359,3 +359,67 @@ source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-d
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization', name = "DODownloadMode", data = { dword = 0 } }
+
+[[tweak]]
+id = "privacy.click-to-do"
+title = "Turn off Click to Do"
+summary = "Click to Do and its entry points are turned off, so it can't take screenshots to analyze on-screen content."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows AI > Disable Click to Do (DisableClickToDo), enabled. Sets HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI\DisableClickToDo (REG_DWORD) to 1 (Click to Do is disabled; 0 is the default). Microsoft documents that with the policy enabled, the Click to Do component and entry points aren't available to users. Applies to Windows 11 24H2 and later.'''
+level = "advanced"
+category = "privacy"
+min-build = 26100
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai#disableclicktodo"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\WindowsAI', name = "DisableClickToDo", data = { dword = 1 } }
+
+[[tweak]]
+id = "privacy.cloud-search"
+title = "Turn off cloud search"
+summary = "Search stops looking through cloud sources such as OneDrive and SharePoint."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Search > Allow Cloud Search (AllowCloudSearch), disabled. Sets HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Search\AllowCloudSearch (REG_DWORD) to 0 (not allowed; 1 is the default). Microsoft lists the policy for the Pro, Enterprise and Education editions on Windows 10 1709 and later and Windows 11.'''
+level = "advanced"
+category = "privacy"
+side-effects = "Search no longer shows results from OneDrive, SharePoint or other Microsoft cloud sources."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-search#allowcloudsearch"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\Windows Search', name = "AllowCloudSearch", data = { dword = 0 } }
+
+[[tweak]]
+id = "privacy.search-box-suggestions"
+title = "Turn off search box suggestions"
+summary = "File Explorer and the search box stop showing recent search entries and web suggestions in the dropdown."
+detail = '''Policy: User Configuration > Administrative Templates > Windows Components > File Explorer > Turn off display of recent search entries in the File Explorer search box (DisableSearchBoxSuggestions), enabled. Sets HKCU\Software\Policies\Microsoft\Windows\Explorer\DisableSearchBoxSuggestions (REG_DWORD) to 1 (enabled; 0 is disabled).'''
+level = "advanced"
+category = "privacy"
+reboot = "sign-out"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-windowsexplorer#disablesearchboxsuggestions"
+
+[[tweak.action]]
+registry = { scope = "user", key = 'Software\Policies\Microsoft\Windows\Explorer', name = "DisableSearchBoxSuggestions", data = { dword = 1 } }
+
+[[tweak]]
+id = "privacy.device-metadata-network"
+title = "Stop downloading device metadata from the internet"
+summary = "Windows stops sending hardware identifiers to Microsoft to fetch device icons and descriptions."
+detail = '''Policy: Computer Configuration > Administrative Templates > System > Device Installation > Prevent device metadata retrieval from the Internet. Sets HKLM\SOFTWARE\Policies\Microsoft\Windows\Device Metadata\PreventDeviceMetadataFromNetwork (REG_DWORD) to 1.'''
+level = "advanced"
+category = "privacy"
+side-effects = "Connected devices show generic icons and names instead of manufacturer-supplied metadata."
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\Device Metadata', name = "PreventDeviceMetadataFromNetwork", data = { dword = 1 } }
+
+[[tweak]]
+id = "privacy.app-diagnostic-info"
+title = "Block apps from reading app diagnostic info"
+summary = "Microsoft Store apps can't read diagnostic information about other apps running on this PC."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > App Privacy > Let Windows apps get diagnostic information about other apps, set to Force Deny. Sets HKLM\Software\Policies\Microsoft\Windows\AppPrivacy\LetAppsGetDiagnosticInfo (REG_DWORD) to 2 (Force Deny).'''
+level = "advanced"
+category = "privacy"
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsGetDiagnosticInfo", data = { dword = 2 } }

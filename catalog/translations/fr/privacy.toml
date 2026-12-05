@@ -148,3 +148,30 @@ id = "privacy.delivery-optimization-peering"
 title = "Désactiver les téléchargements de pair à pair"
 summary = "Windows télécharge les mises à jour et les applications uniquement depuis les serveurs Microsoft ou un serveur de cache, et ne les partage pas avec d'autres PC."
 side-effects = "Les téléchargements ne peuvent pas utiliser d'autres PC de votre réseau comme source, donc une connexion Internet lente se fait davantage sentir."
+
+[[tweak]]
+id = "privacy.click-to-do"
+title = "Désactiver Click to Do"
+summary = "Click to Do et ses points d'accès sont désactivés, il ne peut donc plus prendre de captures d'écran pour analyser le contenu affiché."
+
+[[tweak]]
+id = "privacy.cloud-search"
+title = "Désactiver la recherche dans le cloud"
+summary = "La recherche cesse d'interroger des sources cloud comme OneDrive et SharePoint."
+side-effects = "La recherche n'affiche plus les résultats provenant de OneDrive, SharePoint ou d'autres sources cloud Microsoft."
+
+[[tweak]]
+id = "privacy.search-box-suggestions"
+title = "Désactiver les suggestions de la zone de recherche"
+summary = "L'Explorateur de fichiers et la zone de recherche n'affichent plus les recherches récentes ni les suggestions web dans la liste déroulante."
+
+[[tweak]]
+id = "privacy.device-metadata-network"
+title = "Arrêter le téléchargement des métadonnées d'appareils sur Internet"
+summary = "Windows cesse d'envoyer des identifiants matériels à Microsoft pour récupérer les icônes et descriptions des appareils."
+side-effects = "Les appareils connectés affichent des icônes et des noms génériques au lieu des métadonnées fournies par le fabricant."
+
+[[tweak]]
+id = "privacy.app-diagnostic-info"
+title = "Empêcher les applications de lire les diagnostics d'applications"
+summary = "Les applications du Microsoft Store ne peuvent pas lire les informations de diagnostic sur les autres applications exécutées sur ce PC."

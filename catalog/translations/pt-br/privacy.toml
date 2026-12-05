@@ -148,3 +148,30 @@ id = "privacy.delivery-optimization-peering"
 title = "Desativar downloads ponto a ponto"
 summary = "O Windows baixa atualizações e aplicativos apenas dos servidores da Microsoft ou de um servidor de cache, sem compartilhá-los com outros PCs."
 side-effects = "Os downloads não podem usar outros PCs da sua rede como fonte, então uma conexão lenta com a internet pesa mais."
+
+[[tweak]]
+id = "privacy.click-to-do"
+title = "Desativar o Click to Do"
+summary = "O Click to Do e seus pontos de acesso são desativados, impedindo capturas de tela para analisar o conteúdo exibido."
+
+[[tweak]]
+id = "privacy.cloud-search"
+title = "Desativar a pesquisa na nuvem"
+summary = "A Pesquisa deixa de buscar em fontes na nuvem como OneDrive e SharePoint."
+side-effects = "A Pesquisa deixa de mostrar resultados do OneDrive, do SharePoint ou de outras fontes na nuvem da Microsoft."
+
+[[tweak]]
+id = "privacy.search-box-suggestions"
+title = "Desativar sugestões na caixa de pesquisa"
+summary = "O Explorador de Arquivos e a caixa de pesquisa deixam de mostrar buscas recentes e sugestões da web na lista suspensa."
+
+[[tweak]]
+id = "privacy.device-metadata-network"
+title = "Parar de baixar metadados de dispositivos da internet"
+summary = "O Windows deixa de enviar identificadores de hardware para a Microsoft para baixar ícones e descrições de dispositivos."
+side-effects = "Dispositivos conectados mostram ícones e nomes genéricos em vez de metadados fornecidos pelo fabricante."
+
+[[tweak]]
+id = "privacy.app-diagnostic-info"
+title = "Bloquear leitura de dados de diagnóstico de aplicativos"
+summary = "Aplicativos da Microsoft Store não conseguem ler informações de diagnóstico sobre outros aplicativos em execução neste PC."
