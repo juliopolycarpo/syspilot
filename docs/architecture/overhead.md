@@ -124,6 +124,7 @@ Executable size is checked in CI.
 | 2026-12-03 | the same, with the built-in catalog deflated (decision 79), on a developer machine | 1.6 to 1.7 MB, 6 threads | 6 | 1.42 MiB (1,490,432 bytes) |
 | 2026-12-03 | the same, as CI builds it | not measured again | | 1.42 MiB (1,486,848 bytes) |
 | 2026-12-05 | with the built-in catalog as deflated `postcard` (decision 91), on a developer machine | not measured again | | 1.46 MiB (1,525,760 bytes) |
+| 2026-12-05 | the same, with `MMAgent` wired (decision 92) | not measured again | | 1.48 MiB (1,552,384 bytes) |
 
 The size depends on how it is built. The budget's measure is CI's:
 `cargo build --release --workspace --locked`, checked in the step "Check the

@@ -42,6 +42,7 @@ does; the exact values are detail for the Advanced level.
 | Fast startup | Windows keeping part of itself on the disk at shutdown, to start faster. Needs hibernation. | Fast boot, hybrid boot |
 | Couldn't be read | What the Power page says of hibernation or fast startup when Windows gave the service no answer. The page shows **Unknown** in place of the switch, with a line saying it couldn't be read, and `syspilot-svc status` prints `unknown`. Never shown as off: off is an answer. | Unavailable, error |
 | Energy saver | The Windows feature that dims the screen and limits background activity; a plan says from which charge it turns on. Windows' own current name. | Battery saver, power saving mode |
+| Memory management | Windows' `MMAgent` settings (application launch prefetching, application prelaunch, memory compression, operation recorder and page combining) shown on the Performance page. | Superfetch, SysMain |
 | Read-only board | A board whose fan speeds are shown while SysPilot doesn't control them: its catalog entry isn't validated, it isn't in the catalog, or PawnIO is missing. The page says which. | Locked, unsupported |
 
 ## States

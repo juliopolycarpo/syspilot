@@ -3599,7 +3599,6 @@ note out of the file would show a saved line in English after a restart.
 **Cost.** The note in `history.toml` can't be read by eye; its `detail`
 still can. A note from a later release is lost on a downgrade.
 
-
 ## 91. The built-in catalog is checked at build time and embedded as deflated postcard
 
 **Decision.** `crates/svc/build.rs` parses the eight files of
@@ -3629,3 +3628,33 @@ service holds the whole decoded blob instead of one 27 KB file; that is still a
 small part of the 5 MB private-memory budget. A new catalog file still has to
 be added to `CATALOG_FILES` in `build.rs`; `every_catalog_file_is_embedded`
 fails if one is missing.
+
+## 92. Memory management (`MMAgent`) settings are the user's values, kept on request
+
+**Decision.** The Performance page exposes all six options of PowerShell's
+`Get-MMAgent` (`ApplicationLaunchPrefetching`, `ApplicationPreLaunch`,
+`MemoryCompression`, `OperationAPI`, `PageCombining`, and
+`MaxOperationAPIFiles` in `1..=8192`) above the performance tweaks. As with
+the power options (decision 23) and time and language (decision 25), each
+change is made once, and *Keep these settings* stores the values in
+`Profile.mmagent`. Kept, the service restores them at start, on wake and
+when `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters`
+changes, holding back after three restores in a minute until the next start,
+wake or "apply again". History lines use ID `mmagent`.
+
+**Why.** Windows has no documented Win32 C API for `MMAgent`; Microsoft's
+documented interface is the `MMAgent` PowerShell module (`Get-MMAgent`,
+`Enable-MMAgent`, `Disable-MMAgent`, `Set-MMAgent`). Running Windows
+PowerShell 5.1 as `LocalSystem` on a background thread via
+`Launcher::run_output` (no WMI/COM in the resident service, decision 3)
+keeps the event loop non-blocking and spawns zero processes while idle.
+Because `syspilot-svc.exe` was within 5 KB of its 1.5 MiB budget before
+adding `MMAgent`, the built-in catalog was first moved to deflated `postcard`
+(decision 91): 1,525,760 bytes before `MMAgent`, 1,552,384 after, leaving
+20,480 bytes under the 1,572,864-byte limit.
+
+**Cost.** Reading or changing `MMAgent` spawns a short-lived PowerShell
+process (~1 s) only when requested or when a kept setting drifts. Protocol
+version 23 adds `MmAgentConfig`, `MmAgentStatus`, `MmAgentChange`,
+`ChangeMmAgent`, `ApplyMmAgent`, `RefreshMmAgent` and the `MmAgent*` history
+notes.
