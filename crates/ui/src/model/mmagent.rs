@@ -4,7 +4,7 @@
 
 use syspilot_proto::mmagent::{
     MAX_OPERATION_API_FILES, MIN_OPERATION_API_FILES, MmAgentConfig, MmAgentFailure, MmAgentPart,
-    MmAgentProblem, MmAgentSettings,
+    MmAgentProblem, MmAgentSettings, MmAgentStatus,
 };
 use syspilot_text::{Language, Text};
 
@@ -307,9 +307,70 @@ pub fn switch_value(key: &str, settings: &MmAgentSettings) -> bool {
     }
 }
 
+/// Whether Windows refused to change switch `key` (or, for
+/// [`MAX_FILES_REQUEST`], the maximum files) on this PC: the service
+/// reports it among its problems and won't try it again until it restarts.
+pub fn refused(key: &str, status: &MmAgentStatus) -> bool {
+    let part = match key {
+        ALP_SWITCH => MmAgentPart::ApplicationLaunchPrefetching,
+        APL_SWITCH => MmAgentPart::ApplicationPreLaunch,
+        MC_SWITCH => MmAgentPart::MemoryCompression,
+        OA_SWITCH => MmAgentPart::OperationApi,
+        PC_SWITCH => MmAgentPart::PageCombining,
+        MAX_FILES_REQUEST => MmAgentPart::MaxOperationApiFiles,
+        _ => return false,
+    };
+    status.problems.iter().any(
+        |problem| matches!(problem, MmAgentProblem::Unsupported(parts) if parts.contains(&part)),
+    )
+}
+
+/// The line under a switch Windows refused to change.
+pub fn refused_line(language: Language) -> &'static str {
+    language.pick(Text {
+        en: "Windows doesn't let SysPilot change this on this PC.",
+        pt_br: "O Windows não permite que o SysPilot altere isto neste PC.",
+        es: "Windows no permite que SysPilot cambie esto en este PC.",
+        fr: "Windows ne permet pas à SysPilot de modifier ceci sur ce PC.",
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression for #534: a switch Windows refuses could be flipped again
+    /// and again, each time failing.
+    #[test]
+    fn only_the_switches_windows_refused_are_refused() {
+        let status = MmAgentStatus {
+            problems: vec![MmAgentProblem::Unsupported(vec![MmAgentPart::OperationApi])],
+            ..MmAgentStatus::default()
+        };
+        for key in [ALP_SWITCH, APL_SWITCH, MC_SWITCH, OA_SWITCH, PC_SWITCH] {
+            let received = refused(key, &status);
+            assert_eq!(
+                received,
+                key == OA_SWITCH,
+                "({key}): expected refused only for the operation recorder | received: {received}"
+            );
+        }
+        let files = MmAgentStatus {
+            problems: vec![MmAgentProblem::Unsupported(vec![MmAgentPart::MaxOperationApiFiles])],
+            ..MmAgentStatus::default()
+        };
+        let received = refused(MAX_FILES_REQUEST, &files);
+        assert!(received, "(max files refused): expected the box refused | received: {received}");
+        let none = refused(OA_SWITCH, &MmAgentStatus::default());
+        assert!(!none, "(no problems): expected nothing refused | received: {none}");
+        for language in Language::ALL {
+            let line = refused_line(language);
+            assert!(
+                line.ends_with('.') && line.contains("Windows"),
+                "({language:?} refused line): expected a sentence naming Windows | received: {line:?}"
+            );
+        }
+    }
 
     use syspilot_proto::message::{SystemError, SystemErrorKind};
 

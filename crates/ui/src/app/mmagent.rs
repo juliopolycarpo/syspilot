@@ -58,7 +58,10 @@ impl App {
 
     /// Whether `MaxOperationAPIFiles` can be saved now.
     pub fn can_save_mmagent_max_files(&self) -> bool {
-        self.can_change() && !self.settling.is_out(MAX_FILES_REQUEST)
+        let refused = self
+            .mmagent_status()
+            .is_some_and(|status| mmagent_model::refused(MAX_FILES_REQUEST, status));
+        self.can_change() && !self.settling.is_out(MAX_FILES_REQUEST) && !refused
     }
 
     /// Syncs the `MaxOperationAPIFiles` draft from the latest reported status
