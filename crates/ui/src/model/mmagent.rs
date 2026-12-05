@@ -24,6 +24,17 @@ pub const OA_SWITCH: &str = "mmagent:oa";
 pub const PC_SWITCH: &str = "mmagent:pc";
 /// Pending-request key for saving `MaxOperationAPIFiles`.
 pub const MAX_FILES_REQUEST: &str = "mmagent:max-files";
+/// The section's heading on the Performance page, and the title of the
+/// lines the service writes about these settings in the history.
+pub fn title(language: Language) -> &'static str {
+    language.pick(Text {
+        en: "Memory management",
+        pt_br: "Gerenciamento de memória",
+        es: "Administración de memoria",
+        fr: "Gestion de la mémoire",
+    })
+}
+
 /// What the section says while the service reads the settings for the first
 /// time.
 pub const READING: &str = "Reading the memory management settings…";

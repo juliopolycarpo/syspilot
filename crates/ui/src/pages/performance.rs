@@ -139,15 +139,8 @@ fn max_files_card(app: &App, known: bool, context: &ViewContext<App>) -> View {
 /// The Memory management section at the top of the Performance page.
 fn memory_management(app: &App, context: &ViewContext<App>) -> Vec<KeyedView> {
     let language = app.language;
-    let mut items = vec![KeyedView::new(
-        "mmagent-heading",
-        widgets::heading(language.pick(Text {
-            en: "Memory management",
-            pt_br: "Gerenciamento de memória",
-            es: "Administración de memoria",
-            fr: "Gestion de la mémoire",
-        })),
-    )];
+    let mut items =
+        vec![KeyedView::new("mmagent-heading", widgets::heading(model::mmagent::title(language)))];
 
     let Some(mmagent) = app.mmagent_status() else {
         items.push(KeyedView::new(
