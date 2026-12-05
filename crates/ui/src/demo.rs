@@ -832,9 +832,97 @@ pub(crate) fn status(scenario: Scenario) -> ServiceStatus {
         tuning: tuning(scenario, &tuning_settings(scenario), scenario == Scenario::TuningHeld),
         power: power_status(scenario),
         region: region_status(scenario),
-        mmagent: Default::default(),
+        mmagent: mmagent_status(scenario),
         problems: Vec::new(),
     }
+}
+
+fn mmagent_status(scenario: Scenario) -> syspilot_proto::mmagent::MmAgentStatus {
+    syspilot_proto::mmagent::MmAgentStatus {
+        values: Some(syspilot_proto::mmagent::MmAgentSettings {
+            application_launch_prefetching: true,
+            application_pre_launch: true,
+            memory_compression: true,
+            operation_api: true,
+            page_combining: false,
+            max_operation_api_files: 512,
+        }),
+        busy: false,
+        held_back: scenario == Scenario::PowerHeld,
+        problems: Vec::new(),
+    }
+}
+
+fn apply_mmagent(
+    status: &mut syspilot_proto::mmagent::MmAgentStatus,
+    config: &mut syspilot_proto::mmagent::MmAgentConfig,
+    change: syspilot_proto::mmagent::MmAgentChange,
+) -> Result<(), Failure> {
+    use syspilot_proto::mmagent::MmAgentChange;
+    if let Err(error) = change.validate() {
+        return Err(Failure::Other(error.to_string()));
+    }
+    match change {
+        MmAgentChange::Keep(on) => {
+            config.enforce = on;
+            if on {
+                if let Some(values) = &status.values {
+                    config.capture(values);
+                }
+            } else {
+                config.clear_values();
+            }
+            status.held_back = false;
+        }
+        other => {
+            let Some(values) = &mut status.values else {
+                return Err(Failure::Other(
+                    "Memory management settings haven't been read yet.".into(),
+                ));
+            };
+            match other {
+                MmAgentChange::ApplicationLaunchPrefetching(on) => {
+                    values.application_launch_prefetching = on;
+                    if config.enforce {
+                        config.application_launch_prefetching = Some(on);
+                    }
+                }
+                MmAgentChange::ApplicationPreLaunch(on) => {
+                    values.application_pre_launch = on;
+                    if config.enforce {
+                        config.application_pre_launch = Some(on);
+                    }
+                }
+                MmAgentChange::MemoryCompression(on) => {
+                    values.memory_compression = on;
+                    if config.enforce {
+                        config.memory_compression = Some(on);
+                    }
+                }
+                MmAgentChange::OperationApi(on) => {
+                    values.operation_api = on;
+                    if config.enforce {
+                        config.operation_api = Some(on);
+                    }
+                }
+                MmAgentChange::PageCombining(on) => {
+                    values.page_combining = on;
+                    if config.enforce {
+                        config.page_combining = Some(on);
+                    }
+                }
+                MmAgentChange::MaxOperationApiFiles(count) => {
+                    values.max_operation_api_files = count;
+                    if config.enforce {
+                        config.max_operation_api_files = Some(count);
+                    }
+                }
+                MmAgentChange::Keep(_) => {}
+            }
+            status.held_back = false;
+        }
+    }
+    Ok(())
 }
 
 /// The demo user's SID, under which the profile keeps their settings.
@@ -1529,6 +1617,16 @@ fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Resu
                 status.region.held_back = false;
             }
         }
+        Request::ChangeMmAgent(change) => {
+            let (status, profile) = status_and_profile(snapshot)?;
+            apply_mmagent(&mut status.mmagent, &mut profile.mmagent, change.clone())?;
+        }
+        Request::ApplyMmAgent => {
+            if let Some(status) = &mut snapshot.status {
+                status.mmagent.held_back = false;
+            }
+        }
+        Request::RefreshMmAgent => {}
         _ => return Err(Failure::Other("The demo doesn't support this.".into())),
     }
     Ok(())

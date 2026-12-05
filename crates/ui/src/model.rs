@@ -26,6 +26,7 @@ use syspilot_text::{Language, Text};
 use crate::widgets::{CARD_BORDER, CARD_PADDING, GAP_MEDIUM, PAGE_MAX_WIDTH, PAGE_PADDING};
 
 pub mod history;
+pub mod mmagent;
 pub mod power;
 pub mod refusal;
 pub mod region;

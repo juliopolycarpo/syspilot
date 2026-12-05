@@ -30,12 +30,14 @@ use crate::{launch, pages, unseen};
 
 mod actions;
 mod logging;
+mod mmagent;
 mod power;
 mod press;
 mod region;
 mod settling;
 
 pub use actions::Action;
+pub use mmagent::{MmAgentDraft, MmAgentInput};
 pub use power::PowerInput;
 use press::Presses;
 pub use press::{Flip, Press};
@@ -75,8 +77,11 @@ pub struct Launch {
 pub enum Page {
     /// Overview.
     Home,
-    /// The tweaks of one category. The power category has a page of its
-    /// own, [`Page::Power`], which [`Page::for_category`] sends it to.
+    /// Memory management (`MMAgent`) settings and the performance tweaks.
+    Performance,
+    /// The tweaks of one category. The performance, power and region
+    /// categories have pages of their own, which [`Page::for_category`]
+    /// sends them to.
     Tweaks(Category),
     /// Power plans, their settings, hibernation, fast startup and the power
     /// tweaks.
@@ -106,7 +111,7 @@ impl Page {
     /// Every page, in pane order.
     pub const ALL: [Self; 16] = [
         Self::Home,
-        Self::Tweaks(Category::Performance),
+        Self::Performance,
         Self::Power,
         Self::Region,
         Self::Tweaks(Category::Privacy),
@@ -127,7 +132,7 @@ impl Page {
     pub fn tag(self) -> &'static str {
         match self {
             Self::Home => "home",
-            Self::Tweaks(Category::Performance) => "performance",
+            Self::Performance | Self::Tweaks(Category::Performance) => "performance",
             Self::Power | Self::Tweaks(Category::Power) => "power",
             Self::Region | Self::Tweaks(Category::Region) => "time-and-language",
             Self::Tweaks(Category::Privacy) => "privacy",
@@ -153,6 +158,7 @@ impl Page {
     /// The page that shows the tweaks of `category`.
     pub fn for_category(category: Category) -> Self {
         match category {
+            Category::Performance => Self::Performance,
             Category::Power => Self::Power,
             Category::Region => Self::Region,
             other => Self::Tweaks(other),
@@ -165,6 +171,7 @@ impl Page {
             Self::Home => {
                 language.pick(Text { en: "Home", pt_br: "Início", es: "Inicio", fr: "Accueil" })
             }
+            Self::Performance => model::category_name(Category::Performance, language),
             Self::Power => model::category_name(Category::Power, language),
             Self::Region => model::category_name(Category::Region, language),
             Self::Tweaks(category) => model::category_name(category, language),
@@ -214,7 +221,7 @@ impl Page {
     fn glyph(self) -> &'static str {
         match self {
             Self::Home => glyph::HOME,
-            Self::Tweaks(Category::Performance) => glyph::PERFORMANCE,
+            Self::Performance | Self::Tweaks(Category::Performance) => glyph::PERFORMANCE,
             Self::Power | Self::Tweaks(Category::Power) => glyph::POWER,
             Self::Region | Self::Tweaks(Category::Region) => glyph::TIME_AND_LANGUAGE,
             Self::Tweaks(Category::Privacy) => glyph::PRIVACY,
@@ -495,6 +502,8 @@ pub enum Message {
     Power(PowerInput),
     /// Something on the Time and language page.
     Region(RegionInput),
+    /// Something in the Memory management section of the Performance page.
+    MmAgent(MmAgentInput),
     /// The lists of the Time and language page arrived, or didn't.
     RegionChoicesLoaded(Result<Box<RegionChoices>, Failure>),
 }
@@ -586,6 +595,8 @@ pub struct App {
     pub region_choices: Option<model::region::LoadedChoices>,
     /// Whether the lists of the Time and language page are being asked for.
     region_choices_loading: bool,
+    /// Draft for `MaxOperationAPIFiles` on the Performance page.
+    pub mmagent_draft: MmAgentDraft,
     /// Whether the window is narrow enough for [`model::is_narrow`]. The
     /// window opens wide, and a resize is reported only once it happens.
     narrow: bool,
@@ -1241,6 +1252,7 @@ impl App {
             rename_box: ElementRef::new(),
             region_choices: None,
             region_choices_loading: false,
+            mmagent_draft: MmAgentDraft::default(),
             narrow: false,
             window_width: model::OPENING_WIDTH,
         }
@@ -1548,6 +1560,7 @@ impl App {
                 {
                     self.logging_interval_draft = None;
                 }
+                self.sync_mmagent_draft();
             }
             Err(failure) => {
                 self.reload_wanted = false;
@@ -1872,6 +1885,7 @@ impl Component for App {
             }
             Message::Power(input) => self.power_input(input, context),
             Message::Region(input) => self.region_input(input, context),
+            Message::MmAgent(input) => self.mmagent_input(input, context),
             Message::RegionChoicesLoaded(result) => self.region_choices_loaded(result),
         }
     }
@@ -2040,6 +2054,7 @@ impl App {
                 pages::offline::loading_hardware(self.language)
             }
             Page::Home => pages::home::view(self, context),
+            Page::Performance => pages::performance::view(self, context),
             Page::Tweaks(category) => pages::tweaks::view(self, category, context),
             Page::Power => pages::power::view(self, context),
             Page::Region => pages::region::view(self, context),
@@ -2378,6 +2393,7 @@ mod tests {
 
     #[test]
     fn the_power_category_is_shown_on_the_power_page() {
+        assert_eq!(Page::for_category(Category::Performance), Page::Performance);
         assert_eq!(Page::for_category(Category::Power), Page::Power);
         assert_eq!(Page::for_category(Category::Privacy), Page::Tweaks(Category::Privacy));
         assert_eq!(Page::from_tag("power"), Some(Page::Power));

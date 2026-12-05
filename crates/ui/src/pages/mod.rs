@@ -6,6 +6,7 @@ pub mod fans;
 pub mod history;
 pub mod home;
 pub mod offline;
+pub mod performance;
 pub mod power;
 pub mod region;
 pub mod sensors;
