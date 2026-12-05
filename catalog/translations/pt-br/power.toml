@@ -23,3 +23,15 @@ id = "power.processor-minimum-state-ac"
 title = "Manter o processador em velocidade máxima na tomada"
 summary = "O processador não reduz a frequência quando ocioso enquanto o PC está na tomada, ao custo de maior consumo de energia e calor em repouso."
 side-effects = "Maior consumo de energia em repouso e mais calor enquanto o PC está na tomada."
+
+[[tweak]]
+id = "power.nvme-idle-timeout-ac"
+title = "Adiar a suspensão ociosa de NVMe para 60 segundos na tomada"
+summary = "Unidades NVMe continuam ativas por 60 segundos após a última leitura ou gravação antes de entrar em modo ocioso de baixa energia enquanto o PC está na tomada."
+side-effects = "Unidades NVMe consomem mais energia em repouso e podem esquentar mais enquanto o PC está na tomada."
+
+[[tweak]]
+id = "power.ahci-lpm-ac"
+title = "Manter links SATA ativos na tomada"
+summary = "Unidades SATA conectadas por AHCI permanecem no estado de link ativo enquanto o PC está na tomada em vez de entrar em economia de energia do link."
+side-effects = "Unidades SATA consomem mais energia em repouso enquanto o PC está na tomada."

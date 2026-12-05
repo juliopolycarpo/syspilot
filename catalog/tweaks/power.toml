@@ -53,3 +53,29 @@ source = "https://learn.microsoft.com/previous-versions/windows/hardware/design/
 
 [[tweak.action]]
 power = { subgroup = "54533251-82be-4824-96c1-47b60b740d00", setting = "893dee8e-2bef-41e0-89c6-b55d0929964c", ac = 100 }
+
+[[tweak]]
+id = "power.nvme-idle-timeout-ac"
+title = "Delay NVMe idle sleep to 60 seconds while plugged in"
+summary = "NVMe drives stay active for 60 seconds after their last read or write before entering a low-power idle state while the PC is plugged in."
+detail = '''Sets "Primary NVMe Idle Timeout" of every power plan to 60000 ms (60 seconds, the documented maximum 0xEA60) on AC power. Subgroup GUID_DISK_SUBGROUP 0012ee47-9041-4b5d-9b77-535fba8b1442, setting d639518a-e56d-4345-8af2-b9f32fb26109 (powercfg alias NVMEPRIMARYIDLETIMEOUT, a hidden setting). Microsoft defines the timeout as the time from the drive's last I/O operation, with a range of 0 to 60000 ms and defaults of 200 ms in the Balanced plan and 100 ms in Power saver. The battery (DC) value is left alone. Each plan keeps its own original value, which is put back when the tweak is turned off.'''
+level = "advanced"
+category = "power"
+side-effects = "NVMe drives draw more idle power and may run warmer while the PC is plugged in."
+source = "https://learn.microsoft.com/windows-hardware/design/component-guidelines/power-management-for-storage-hardware-devices-nvme"
+
+[[tweak.action]]
+power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "d639518a-e56d-4345-8af2-b9f32fb26109", ac = 60000 }
+
+[[tweak]]
+id = "power.ahci-lpm-ac"
+title = "Keep SATA links active while plugged in"
+summary = "SATA drives attached through AHCI stay in the Active link state while the PC is plugged in instead of entering link power saving."
+detail = '''Sets "AHCI Link Power Management - HIPM/DIPM" of every power plan to 0 (Active: link power management is not used) on AC power. Subgroup GUID_DISK_SUBGROUP 0012ee47-9041-4b5d-9b77-535fba8b1442, setting 0b2d69d7-a2a1-449c-9680-f91c70521c60 (a hidden setting). Other documented values are 1 (HIPM) and 2 (HIPM and DIPM). The battery (DC) value is left alone. Each plan keeps its own original value, which is put back when the tweak is turned off.'''
+level = "advanced"
+category = "power"
+side-effects = "SATA drives draw more idle power while the PC is plugged in."
+source = "https://learn.microsoft.com/windows-hardware/customize/power-settings/disk-settings-link-power-management-mode---hipm-dipm"
+
+[[tweak.action]]
+power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "0b2d69d7-a2a1-449c-9680-f91c70521c60", ac = 0 }
