@@ -69,12 +69,6 @@ title = "Manter a previsão de falha de disco atualizada"
 summary = "O Windows continua baixando atualizações para o modelo usado para prever quando um disco de armazenamento está prestes a falhar."
 
 [[tweak]]
-id = "reliability.update-no-optional-content"
-title = "Desativar atualizações opcionais do Windows"
-summary = "O Windows deixa de instalar atualizações opcionais que não são de segurança e liberações graduais de recursos, mantendo as atualizações de segurança regulares."
-side-effects = "Atualizações opcionais de visualização e liberações antecipadas de recursos não são oferecidas automaticamente. Sem efeito nas edições Home."
-
-[[tweak]]
 id = "reliability.update-defer-feature"
 title = "Adiar atualizações de recursos do Windows por 30 dias"
 summary = "As grandes atualizações de recursos do Windows aguardam 30 dias antes de serem oferecidas, enquanto as atualizações mensais de segurança e qualidade continuam chegando no prazo."

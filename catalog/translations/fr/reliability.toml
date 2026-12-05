@@ -69,12 +69,6 @@ title = "Maintenir à jour la prédiction des pannes de disque"
 summary = "Windows continue de télécharger les mises à jour du modèle qu'il utilise pour prédire qu'un disque de stockage va tomber en panne."
 
 [[tweak]]
-id = "reliability.update-no-optional-content"
-title = "Désactiver les mises à jour facultatives de Windows"
-summary = "Windows cesse d'installer les mises à jour facultatives hors sécurité et les déploiements progressifs de fonctionnalités, tout en conservant les mises à jour de sécurité habituelles."
-side-effects = "Les mises à jour d'aperçu facultatives et les nouveautés anticipées ne sont plus proposées automatiquement. Sans effet sur les éditions Famille."
-
-[[tweak]]
 id = "reliability.update-defer-feature"
 title = "Différer les mises à jour de fonctionnalités Windows de 30 jours"
 summary = "Les mises à jour majeures de fonctionnalités Windows attendent 30 jours avant d'être proposées, tandis que les mises à jour mensuelles de sécurité et de qualité continuent d'arriver à temps."
