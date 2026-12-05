@@ -299,3 +299,26 @@ anonymous enumeration of SAM accounts* and that it is on by default on client
 PCs, but that page doesn't name the registry value. The value 1 is the
 widely used mapping for "enabled". The recipe holds the default in place if
 something turns it off.
+
+## Always use energy saver
+
+Energy saver stays on whatever the battery charge, also while plugged in and
+on PCs without a battery, as with *Always use energy saver* in Settings >
+System > Power & battery (Windows 11 24H2 and later).
+
+```toml
+[[custom]]
+id = "custom.energy-saver-always"
+title = "Always use energy saver"
+action = { registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\Power', name = "EnergySaverState", data = { dword = 1 } } }
+```
+
+No Microsoft page documents `EnergySaverState`. It is the value the Settings
+switch writes: 1 when it's on and 2 when it's off, seen on build 26300.
+Microsoft doesn't say when Windows reads it, so restart after applying. While
+the recipe is on, turning the switch off in Settings is undone.
+
+Microsoft does document a policy for this, *Enable Energy Saver to Always Be
+On* ([`EnableEnergySaver`](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-power#enableenergysaver)),
+but lists it only for Windows Insider builds. Where it applies, it takes
+effect without a restart and locks the switch in Settings.
