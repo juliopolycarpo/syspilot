@@ -61,6 +61,7 @@ const PROPER_NOUNS: &[&str] = &[
     "Xbox",
     "Game",
     "Bar",
+    "Mode",
     "OneDrive",
     "AutoRun",
     "AutoPlay",
