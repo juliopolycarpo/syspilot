@@ -202,6 +202,17 @@ fn memory_management(app: &App, context: &ViewContext<App>) -> Vec<KeyedView> {
         if app.level() == ViewLevel::Advanced {
             text.push(KeyedView::new("detail", widgets::caption(spec.detail)));
         }
+        let refused = mmagent_model::refused(spec.key, mmagent);
+        if refused {
+            text.push(KeyedView::new(
+                "refused",
+                widgets::toned(
+                    widgets::body(mmagent_model::refused_line(language)),
+                    Tone::Caution,
+                    app.palette,
+                ),
+            ));
+        }
         let control: View = match &mmagent.values {
             Some(values) => {
                 let on = app.standing(spec.key, mmagent_model::switch_value(spec.key, values));
@@ -209,7 +220,7 @@ fn memory_management(app: &App, context: &ViewContext<App>) -> Vec<KeyedView> {
                 switch(
                     title,
                     on,
-                    app.can_change(),
+                    app.can_change() && !refused,
                     language,
                     context.callback(move |value| switch_message(key, value)),
                 )
