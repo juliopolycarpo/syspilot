@@ -43,7 +43,8 @@ each `Feature` a `FeatureProblem` and `FanAvailability::ReadOnly` a
 notes; version 20 the time and language settings' notes;
 version 21 the tuning notes. Version 22 made a fan channel's
 problem a `FanProblem`. Version 23 added memory management (`MMAgent`)
-settings, status, requests and history notes.
+settings, status, requests and history notes; version 24 the
+`MmAgentProblem::Unsupported` problem.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first
@@ -350,7 +351,10 @@ switches, or `MaxOperationApiFiles(u32)`); before the first read the service
 refuses it with `MmAgentUnread` and starts the read. `ApplyMmAgent` clears
 `held_back` and applies the kept settings again, and `RefreshMmAgent` reads
 them again with `Get-MMAgent`, unless a job is out or the last read is under
-10 s old. History lines use the `id` `mmagent`.
+10 s old. A setting Windows refuses to change (error 50) comes back as
+`MmAgentProblem::Unsupported` in `problems`, stays there, and isn't put back
+again until the service restarts. History lines use the `id` `mmagent`; a
+put-back line names only what the `Apply` changed.
 
 ## Sensor section
 
