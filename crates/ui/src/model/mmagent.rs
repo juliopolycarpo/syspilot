@@ -179,7 +179,7 @@ fn unsupported_text(parts: &[MmAgentPart], language: Language) -> String {
         parts.iter().map(|part| syspilot_text::mmagent::part_name(*part, language)).collect();
     let list = syspilot_text::format::list(language, &names);
     match language {
-        Language::English => format!("Windows doesn't let SysPilot change {list} on this PC."),
+        Language::English => format!("Windows doesn't let SysPilot change the {list} on this PC."),
         Language::PortugueseBrazil => {
             format!("O Windows não permite que o SysPilot altere {list} neste PC.")
         }
@@ -396,7 +396,7 @@ mod tests {
         let english = problem_text(&problem, Language::English);
         assert_eq!(
             english,
-            "Windows doesn't let SysPilot change operation recorder and application launch prefetching on this PC.",
+            "Windows doesn't let SysPilot change the operation recorder and application launch prefetching on this PC.",
             "(English unsupported): expected both names | received: {english:?}"
         );
         let portuguese = problem_text(&problem, Language::PortugueseBrazil);

@@ -280,7 +280,7 @@ impl fmt::Display for MmAgentProblem {
                     [only] => (*only).to_owned(),
                     [first @ .., last] => format!("{} and {last}", first.join(", ")),
                 };
-                write!(f, "Windows doesn't let SysPilot change {list} on this PC.")
+                write!(f, "Windows doesn't let SysPilot change the {list} on this PC.")
             }
         }
     }
