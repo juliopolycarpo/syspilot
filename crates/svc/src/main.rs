@@ -13,6 +13,16 @@ mod host;
 mod install;
 mod keeper;
 mod logger;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into core, host and cli in the follow-up PR")
+)]
+mod mmagent;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into core, host and cli in the follow-up PR")
+)]
+mod mmagent_job;
 mod pipe;
 mod power;
 mod privilege;
