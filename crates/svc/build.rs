@@ -21,23 +21,31 @@ fn main() {
 
 /// Parses every catalog file, encodes the resulting [`Catalog`] as
 /// `postcard`, deflates it into `OUT_DIR/catalog.postcard.deflate`, and
-/// stops with the path on any error so an executable never carries a missing
-/// or broken catalog.
+/// stops on any error, naming the file when one is at fault, so an executable
+/// never carries a missing or broken catalog (decision 91).
 fn pack_catalog() {
     let out = env::var("OUT_DIR").expect("(build): expected cargo to set OUT_DIR");
     let manifest = env::var("CARGO_MANIFEST_DIR").expect("(build): expected CARGO_MANIFEST_DIR");
     let directory = Path::new(&manifest).join("../../catalog/tweaks");
-    let mut texts = Vec::with_capacity(CATALOG_FILES.len());
+    let mut catalog = Catalog::default();
     for name in CATALOG_FILES {
         let source = directory.join(format!("{name}.toml"));
         println!("cargo:rerun-if-changed={}", source.display());
         let text = fs::read_to_string(&source).unwrap_or_else(|error| {
             panic!("(catalog): expected {} to be readable | received: {error}", source.display())
         });
-        texts.push(text);
+        // Parsed one file at a time so that an error names its file.
+        let file = Catalog::parse(&text).unwrap_or_else(|error| {
+            panic!(
+                "(catalog): expected {} to be a valid catalog | received: {error}",
+                source.display()
+            )
+        });
+        catalog.tweaks.extend(file.tweaks);
     }
-    let catalog = Catalog::parse_all(texts).unwrap_or_else(|error| {
-        panic!("(catalog): expected valid built-in catalog | received: {error}");
+    // What merging adds is an ID that two files share.
+    catalog.validate().unwrap_or_else(|error| {
+        panic!("(catalog): expected IDs unique across catalog/tweaks | received: {error}");
     });
     let bytes = postcard::to_stdvec(&catalog).unwrap_or_else(|error| {
         panic!("(catalog): expected postcard encoding to succeed | received: {error}");

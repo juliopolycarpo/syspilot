@@ -68,8 +68,9 @@ the state the service is in almost all the time.
   `proto` and `engine`, the two libraries that make up most of it, and the
   TOML parser (`toml`, `toml_parser`, `winnow`)
   ([decision 26](../decisions.md#26-the-service-is-built-with-opt-level--z)).
-  The built-in catalog is embedded deflated and inflated a file at a time at
-  start ([decision 79](../decisions.md#79-the-built-in-catalog-is-deflated-inside-the-service)).
+  The built-in catalog is checked at build time and embedded as deflated
+  `postcard`, decoded once at start
+  ([decision 91](../decisions.md#91-the-built-in-catalog-is-checked-at-build-time-and-embedded-as-deflated-postcard)).
 
 Adding a dependency to `crates/svc` requires an entry in
 [decisions](../decisions.md) with its size impact.
@@ -122,6 +123,7 @@ Executable size is checked in CI.
 | 2026-12-03 | the same, `cargo build --release --workspace --locked` on a developer machine | 1.6 to 1.9 MB, 6 threads | 6 | 1.50 MiB (1,572,864 bytes) |
 | 2026-12-03 | the same, with the built-in catalog deflated (decision 79), on a developer machine | 1.6 to 1.7 MB, 6 threads | 6 | 1.42 MiB (1,490,432 bytes) |
 | 2026-12-03 | the same, as CI builds it | not measured again | | 1.42 MiB (1,486,848 bytes) |
+| 2026-12-05 | with the built-in catalog as deflated `postcard` (decision 91), on a developer machine | not measured again | | 1.46 MiB (1,525,760 bytes) |
 
 The size depends on how it is built. The budget's measure is CI's:
 `cargo build --release --workspace --locked`, checked in the step "Check the

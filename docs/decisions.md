@@ -3218,6 +3218,8 @@ pipes and its job, so it was left. `-C llvm-args=-enable-machine-outliner` does
 not build on this target (the SEH directives of the outlined functions are
 rejected), and `trim-paths` is not stable in Cargo 1.100.
 
+*Superseded by 91.*
+
 ## 80. The service adopts a sensor section that a reader kept alive
 
 **Decision.** `MappedSection::create` (`crates/proto/src/win.rs`) no longer
@@ -3597,3 +3599,33 @@ note out of the file would show a saved line in English after a restart.
 **Cost.** The note in `history.toml` can't be read by eye; its `detail`
 still can. A note from a later release is lost on a downgrade.
 
+
+## 91. The built-in catalog is checked at build time and embedded as deflated postcard
+
+**Decision.** `crates/svc/build.rs` parses the eight files of
+`catalog/tweaks/` with `Catalog::parse_all`, the same code the service ran at
+start, encodes the result with `postcard`, deflates it with `miniz_oxide` and
+writes one blob to `OUT_DIR`. `crates/svc/src/catalog.rs` embeds that blob, and
+`builtin` inflates and decodes it. `postcard` becomes a direct dependency of
+`crates/svc` (it was already linked through `proto`), and `postcard` and
+`syspilot-proto` become build dependencies. The app and the demo still embed
+the TOML files. This supersedes decision 79.
+
+**Why.** The catalog can't change after the build, so parsing it at every
+start found nothing a build could not catch first, and the service carried the
+TOML deserialization of every catalog and action type to do it. The profile
+still needs `toml`, so the crate stays; decoding the same types from postcard
+takes less code, as measured below.
+
+**Result.** `cargo build --release --workspace --locked`, the same machine:
+`syspilot-svc.exe` goes from 1,567,232 to 1,525,760 bytes, 47,104 under the
+budget (decision 26). No other executable links the change.
+
+**Cost.** A catalog that doesn't parse now fails the build of the service
+instead of its start, which is stricter, and the build script names the file
+it couldn't read or parse. Building the service also builds `proto`, `toml`
+and `windows-sys` for the host, once per clean build. While loading, the
+service holds the whole decoded blob instead of one 27 KB file; that is still a
+small part of the 5 MB private-memory budget. A new catalog file still has to
+be added to `CATALOG_FILES` in `build.rs`; `every_catalog_file_is_embedded`
+fails if one is missing.

@@ -56,7 +56,8 @@ syspilot-resource.workspace = true
 # nothing of the crate or of `embed-resource` is linked (decision 37).
 [build-dependencies]
 syspilot-resource = { workspace = true, features = ["write"] }
-# Compresses the built-in catalog into the executable as deflated postcard.
+# Checks the built-in catalog and compresses it into the executable as
+# deflated postcard (decision 91).
 miniz_oxide.workspace = true
 postcard.workspace = true
 syspilot-proto.workspace = true
