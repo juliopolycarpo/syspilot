@@ -83,8 +83,50 @@ pub enum MmAgentJob {
 pub struct MmAgentOutcome {
     /// The job that ran.
     pub job: MmAgentJob,
-    /// Resulting settings or why the job failed.
-    pub result: Result<MmAgentSettings, MmAgentFailure>,
+    /// What the job found and did, or why it failed.
+    pub result: Result<MmAgentReport, MmAgentFailure>,
+}
+
+/// What a job that ran to its end reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MmAgentReport {
+    /// The settings as Windows reports them after the job.
+    pub settings: MmAgentSettings,
+    /// The settings an `Apply` changed, or `None` when not known, as for a
+    /// `Read`.
+    pub changed: Option<Vec<MmAgentPart>>,
+    /// The settings Windows refused to change (error 50).
+    pub unsupported: Vec<MmAgentPart>,
+}
+
+impl From<MmAgentSettings> for MmAgentReport {
+    /// A report of `settings` that says nothing of changes.
+    fn from(settings: MmAgentSettings) -> Self {
+        Self { settings, changed: None, unsupported: Vec::new() }
+    }
+}
+
+/// `target` with `part` set as in `observed`.
+fn with_observed(
+    mut target: MmAgentSettings,
+    observed: &MmAgentSettings,
+    part: MmAgentPart,
+) -> MmAgentSettings {
+    match part {
+        MmAgentPart::ApplicationLaunchPrefetching => {
+            target.application_launch_prefetching = observed.application_launch_prefetching;
+        }
+        MmAgentPart::ApplicationPreLaunch => {
+            target.application_pre_launch = observed.application_pre_launch;
+        }
+        MmAgentPart::MemoryCompression => target.memory_compression = observed.memory_compression,
+        MmAgentPart::OperationApi => target.operation_api = observed.operation_api,
+        MmAgentPart::PageCombining => target.page_combining = observed.page_combining,
+        MmAgentPart::MaxOperationApiFiles => {
+            target.max_operation_api_files = observed.max_operation_api_files;
+        }
+    }
+    target
 }
 
 /// Starts `MMAgent` jobs without blocking the event loop.
@@ -147,6 +189,9 @@ pub struct MmAgentKeeper {
     held_back: bool,
     problems: Vec<MmAgentProblem>,
     restores: Restores,
+    /// Settings Windows refused to change since the service started: kept
+    /// values of these aren't put back, which could only fail again.
+    unsupported: Vec<MmAgentPart>,
 }
 
 impl MmAgentKeeper {
@@ -162,6 +207,7 @@ impl MmAgentKeeper {
             held_back: false,
             problems: Vec::new(),
             restores: Restores::default(),
+            unsupported: Vec::new(),
         }
     }
 
@@ -327,6 +373,9 @@ impl MmAgentKeeper {
             self.held_back = false;
             self.restores.clear();
         }
+        if trigger == MmAgentTrigger::Boot {
+            self.unsupported.clear();
+        }
         if !config.enforce || self.held_back {
             return Vec::new();
         }
@@ -353,9 +402,24 @@ impl MmAgentKeeper {
         let mut events = Vec::new();
 
         match outcome.result {
-            Ok(observed) => {
-                self.problems.clear();
+            Ok(report) => {
+                let observed = report.settings;
                 self.observed = Some((observed.clone(), now));
+                let refused: Vec<MmAgentPart> = report
+                    .unsupported
+                    .into_iter()
+                    .filter(|part| !self.unsupported.contains(part))
+                    .collect();
+                self.unsupported.extend(refused.iter().copied());
+                // What Windows refused stays a problem; the rest is cleared.
+                self.problems = if self.unsupported.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![MmAgentProblem::Unsupported(self.unsupported.clone())]
+                };
+                if !refused.is_empty() {
+                    events.push(MmAgentEvent::Problems(vec![MmAgentProblem::Unsupported(refused)]));
+                }
 
                 match outcome.job {
                     MmAgentJob::Read => {
@@ -368,7 +432,12 @@ impl MmAgentKeeper {
                             if !config.has_any_value() {
                                 config.capture(&observed);
                             } else {
-                                let target = observed.with_config(config);
+                                let target = self
+                                    .unsupported
+                                    .iter()
+                                    .fold(observed.with_config(config), |target, part| {
+                                        with_observed(target, &observed, *part)
+                                    });
                                 let parts = observed.differing_parts(&target);
                                 if !parts.is_empty() && !self.held_back {
                                     let contested = trigger == MmAgentTrigger::Changed
@@ -387,10 +456,20 @@ impl MmAgentKeeper {
                     }
                     MmAgentJob::Apply(_) => {
                         if let Some(restore) = self.pending_restore.take() {
-                            events.push(MmAgentEvent::PutBack {
-                                parts: restore.parts,
-                                cause: restore.cause,
-                            });
+                            // What the `Apply` changed, when it says: a read
+                            // during a SysMain restart sees every switch off,
+                            // and only the ones still off get changed.
+                            let parts = match report.changed {
+                                Some(changed) => restore
+                                    .parts
+                                    .into_iter()
+                                    .filter(|part| changed.contains(part))
+                                    .collect(),
+                                None => restore.parts,
+                            };
+                            if !parts.is_empty() {
+                                events.push(MmAgentEvent::PutBack { parts, cause: restore.cause });
+                            }
                         }
                     }
                 }
@@ -402,8 +481,13 @@ impl MmAgentKeeper {
                     MmAgentJob::Read => MmAgentProblem::ReadFailed(failure),
                     MmAgentJob::Apply(_) => MmAgentProblem::ApplyFailed(failure),
                 };
+                // The failure is new; a refusal already known stays in the
+                // status but isn't written to the history again.
+                events.push(MmAgentEvent::Problems(vec![problem.clone()]));
                 self.problems = vec![problem];
-                events.push(MmAgentEvent::Problems(self.problems.clone()));
+                if !self.unsupported.is_empty() {
+                    self.problems.push(MmAgentProblem::Unsupported(self.unsupported.clone()));
+                }
             }
         }
 
@@ -508,7 +592,7 @@ mod tests {
         let now = Instant::now();
         keeper.finished(
             &mut config,
-            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings()) },
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings().into()) },
             now,
         );
 
@@ -538,7 +622,7 @@ mod tests {
         config.capture(&initial);
         keeper.finished(
             &mut config,
-            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(initial.clone()) },
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(initial.clone().into()) },
             Instant::now(),
         );
 
@@ -575,7 +659,7 @@ mod tests {
             keeper.trigger(&config, MmAgentTrigger::Changed);
             let events = keeper.finished(
                 &mut config,
-                MmAgentOutcome { job: MmAgentJob::Read, result: Ok(drifted.clone()) },
+                MmAgentOutcome { job: MmAgentJob::Read, result: Ok(drifted.clone().into()) },
                 at,
             );
             if step + 1 < CONTEST_THRESHOLD {
@@ -584,7 +668,7 @@ mod tests {
                     &mut config,
                     MmAgentOutcome {
                         job: MmAgentJob::Apply(kept.clone()),
-                        result: Ok(kept.clone()),
+                        result: Ok(kept.clone().into()),
                     },
                     at,
                 );
@@ -625,7 +709,7 @@ mod tests {
         keeper.ensure_read();
         keeper.finished(
             &mut config,
-            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(settings.clone()) },
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(settings.clone().into()) },
             now,
         );
         (runner, keeper, config)
@@ -662,7 +746,7 @@ mod tests {
         applied.page_combining = true;
         keeper.finished(
             &mut config,
-            MmAgentOutcome { job: MmAgentJob::Apply(applied.clone()), result: Ok(applied) },
+            MmAgentOutcome { job: MmAgentJob::Apply(applied.clone()), result: Ok(applied.into()) },
             now,
         );
         let started = runner.started();
@@ -683,7 +767,7 @@ mod tests {
 
         keeper.finished(
             &mut config,
-            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings()) },
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings().into()) },
             now + REFRESH_AFTER,
         );
         let mut expected = sample_settings();
@@ -737,7 +821,7 @@ mod tests {
         applied.page_combining = true;
         keeper.finished(
             &mut config,
-            MmAgentOutcome { job: MmAgentJob::Apply(applied.clone()), result: Ok(applied) },
+            MmAgentOutcome { job: MmAgentJob::Apply(applied.clone()), result: Ok(applied.into()) },
             now,
         );
         let started = runner.started();
@@ -789,6 +873,170 @@ mod tests {
         );
     }
 
+    /// Regression for #534: a read during a SysMain restart saw every switch
+    /// off, and the history said all of them were put back.
+    #[test]
+    fn only_what_the_apply_changed_is_said_to_be_put_back() {
+        let now = Instant::now();
+        let (_runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+        let mut all_off = sample_settings();
+        all_off.application_launch_prefetching = false;
+        all_off.application_pre_launch = false;
+        all_off.memory_compression = false;
+        all_off.operation_api = false;
+        keeper.refresh(now + REFRESH_AFTER);
+        keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(all_off.into()) },
+            now + REFRESH_AFTER,
+        );
+        let report = MmAgentReport {
+            settings: sample_settings(),
+            changed: Some(vec![MmAgentPart::MemoryCompression]),
+            unsupported: Vec::new(),
+        };
+        let events = keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Apply(sample_settings()), result: Ok(report) },
+            now + REFRESH_AFTER,
+        );
+        let expected = vec![MmAgentEvent::PutBack {
+            parts: vec![MmAgentPart::MemoryCompression],
+            cause: Some(HistoryCause::ChangedElsewhere),
+        }];
+        assert_eq!(
+            events, expected,
+            "(apply changed one of four): expected only that one put back | received: {events:?}"
+        );
+    }
+
+    /// Regression for #534: a setting Windows won't change was tried again
+    /// on every trigger.
+    #[test]
+    fn a_setting_windows_refused_is_reported_once_and_not_put_back_again() {
+        let now = Instant::now();
+        let (runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+        keeper.change(&mut config, MmAgentChange::OperationApi(false)).unwrap();
+        let report = MmAgentReport {
+            settings: sample_settings(),
+            changed: Some(Vec::new()),
+            unsupported: vec![MmAgentPart::OperationApi],
+        };
+        let mut target = sample_settings();
+        target.operation_api = false;
+        let events = keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Apply(target), result: Ok(report) },
+            now,
+        );
+        let refused = MmAgentProblem::Unsupported(vec![MmAgentPart::OperationApi]);
+        assert_eq!(
+            events,
+            vec![MmAgentEvent::Problems(vec![refused.clone()])],
+            "(apply refused): expected the refusal reported | received: {events:?}"
+        );
+
+        // The kept value (off) differs from Windows (on), but trying again
+        // could only fail: a key change starts a read and nothing more.
+        keeper.trigger(&config, MmAgentTrigger::Changed);
+        let events = keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings().into()) },
+            now,
+        );
+        let started = runner.started();
+        assert!(
+            events.is_empty() && started.last() == Some(&MmAgentJob::Read),
+            "(read after a refusal): expected no Apply and no new line | received: {events:?}, {started:?}"
+        );
+        let problems = keeper.status().problems;
+        assert_eq!(
+            problems,
+            vec![refused],
+            "(status after the read): expected the refusal still shown | received: {problems:?}"
+        );
+    }
+
+    /// A start of the service tries a refused setting again: a Windows
+    /// update may have made it changeable.
+    #[test]
+    fn a_failure_keeps_the_refusal_and_a_restart_forgets_it() {
+        let now = Instant::now();
+        let (_runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+        keeper.change(&mut config, MmAgentChange::OperationApi(false)).unwrap();
+        let mut target = sample_settings();
+        target.operation_api = false;
+        let report = MmAgentReport {
+            settings: sample_settings(),
+            changed: Some(Vec::new()),
+            unsupported: vec![MmAgentPart::OperationApi],
+        };
+        keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Apply(target), result: Ok(report) },
+            now,
+        );
+        keeper.refresh(now + REFRESH_AFTER);
+        let events = keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Read, result: Err(MmAgentFailure::BadOutput) },
+            now + REFRESH_AFTER,
+        );
+        let failed = MmAgentProblem::ReadFailed(MmAgentFailure::BadOutput);
+        let refused = MmAgentProblem::Unsupported(vec![MmAgentPart::OperationApi]);
+        assert_eq!(
+            events,
+            vec![MmAgentEvent::Problems(vec![failed.clone()])],
+            "(read failed after a refusal): expected only the failure written | received: {events:?}"
+        );
+        let problems = keeper.status().problems;
+        assert_eq!(
+            problems,
+            vec![failed, refused],
+            "(read failed after a refusal): expected both in the status | received: {problems:?}"
+        );
+
+        keeper.trigger(&config, MmAgentTrigger::Boot);
+        keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings().into()) },
+            now + REFRESH_AFTER,
+        );
+        let problems = keeper.status().problems;
+        assert!(
+            problems.is_empty(),
+            "(read after a restart): expected the refusal forgotten | received: {problems:?}"
+        );
+    }
+
+    #[test]
+    fn with_observed_takes_each_setting_from_what_windows_reported() {
+        let observed = sample_settings();
+        let mut other = sample_settings();
+        other.application_launch_prefetching = false;
+        other.application_pre_launch = false;
+        other.memory_compression = false;
+        other.operation_api = false;
+        other.page_combining = !observed.page_combining;
+        other.max_operation_api_files = 1024;
+        for part in [
+            MmAgentPart::ApplicationLaunchPrefetching,
+            MmAgentPart::ApplicationPreLaunch,
+            MmAgentPart::MemoryCompression,
+            MmAgentPart::OperationApi,
+            MmAgentPart::PageCombining,
+            MmAgentPart::MaxOperationApiFiles,
+        ] {
+            let mixed = with_observed(other.clone(), &observed, part);
+            let differing = other.differing_parts(&mixed);
+            assert_eq!(
+                differing,
+                vec![part],
+                "({part:?}): expected only that setting taken from Windows | received: {differing:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_drift_found_by_a_plain_read_counts_as_changed_elsewhere() {
         let now = Instant::now();
@@ -798,14 +1046,14 @@ mod tests {
         keeper.refresh(now + REFRESH_AFTER);
         keeper.finished(
             &mut config,
-            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(drifted) },
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(drifted.into()) },
             now + REFRESH_AFTER,
         );
         let events = keeper.finished(
             &mut config,
             MmAgentOutcome {
                 job: MmAgentJob::Apply(sample_settings()),
-                result: Ok(sample_settings()),
+                result: Ok(sample_settings().into()),
             },
             now + REFRESH_AFTER,
         );
@@ -868,7 +1116,7 @@ mod tests {
         );
         keeper.finished(
             &mut config,
-            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings()) },
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings().into()) },
             Instant::now(),
         );
 
@@ -877,7 +1125,7 @@ mod tests {
         assert_eq!(started.len(), 2, "(Resume): expected a second read | received: {started:?}");
         keeper.finished(
             &mut config,
-            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings()) },
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings().into()) },
             Instant::now(),
         );
 

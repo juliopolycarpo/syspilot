@@ -13,10 +13,12 @@ use std::time::Duration;
 use syspilot_engine::os::{Launcher, OsError, OsErrorKind};
 use syspilot_engine::win::WinLauncher;
 use syspilot_proto::action::RunAs;
-use syspilot_proto::mmagent::{MmAgentFailure, MmAgentSettings, validate_max_operation_api_files};
+use syspilot_proto::mmagent::{
+    MmAgentFailure, MmAgentPart, MmAgentSettings, validate_max_operation_api_files,
+};
 
 use crate::events::{Event, EventQueue};
-use crate::mmagent::{MmAgentJob, MmAgentOutcome, MmAgentRunner};
+use crate::mmagent::{MmAgentJob, MmAgentOutcome, MmAgentReport, MmAgentRunner};
 use crate::region_job::powershell_command;
 
 /// How long an `MMAgent` PowerShell job may take.
@@ -56,19 +58,55 @@ pub fn apply_script(target: &MmAgentSettings) -> String {
     for (name, desired) in flags {
         let cmdlet = if desired { "Enable-MMAgent" } else { "Disable-MMAgent" };
         let wanted = if desired { "$true" } else { "$false" };
-        script.push_str(&format!("if ($s.{name} -ne {wanted}) {{ {cmdlet} -{name} }}\n"));
+        let change = reported_change(name, &format!("{cmdlet} -{name}"));
+        script.push_str(&format!("if ($s.{name} -ne {wanted}) {{ {change} }}\n"));
     }
-    script.push_str(&format!(
-        "if ($s.MaxOperationAPIFiles -ne {count}) {{ Set-MMAgent -MaxOperationAPIFiles {count} }}\n",
-        count = target.max_operation_api_files
-    ));
+    let count = target.max_operation_api_files;
+    let change = reported_change(
+        "MaxOperationAPIFiles",
+        &format!("Set-MMAgent -MaxOperationAPIFiles {count}"),
+    );
+    script.push_str(&format!("if ($s.MaxOperationAPIFiles -ne {count}) {{ {change} }}\n"));
     script.push_str(PRINT_LINES);
     script
+}
+
+/// `command` for the setting `name`, printing `Changed=<name>` when it
+/// worked and `Unsupported=<name>` when Windows refused it as not supported
+/// (error 50, as build 26300 does for `-OperationAPI` and
+/// `-ApplicationLaunchPrefetching`); any other error stops the script. The
+/// error ID isn't translated: a Portuguese Windows gives the same
+/// `Windows System Error 50,Disable-MMAgent`.
+fn reported_change(name: &str, command: &str) -> String {
+    format!(
+        "try {{ {command}; Write-Output 'Changed={name}' }} catch {{ \
+         if ($_.FullyQualifiedErrorId -like 'Windows System Error 50,*') {{ \
+         Write-Output 'Unsupported={name}' }} else {{ throw }} }}"
+    )
+}
+
+/// The setting `name` stands for in the script's output.
+fn part_named(name: &str) -> Result<MmAgentPart, MmAgentFailure> {
+    Ok(match name {
+        "ApplicationLaunchPrefetching" => MmAgentPart::ApplicationLaunchPrefetching,
+        "ApplicationPreLaunch" => MmAgentPart::ApplicationPreLaunch,
+        "MemoryCompression" => MmAgentPart::MemoryCompression,
+        "OperationAPI" => MmAgentPart::OperationApi,
+        "PageCombining" => MmAgentPart::PageCombining,
+        "MaxOperationAPIFiles" => MmAgentPart::MaxOperationApiFiles,
+        _ => return Err(MmAgentFailure::BadOutput),
+    })
 }
 
 /// Parses the six `Key=Value` lines produced by [`read_script`] or
 /// [`apply_script`].
 pub fn parse_output(bytes: &[u8]) -> Result<MmAgentSettings, MmAgentFailure> {
+    parse_report(bytes).map(|report| report.settings)
+}
+
+/// Parses what [`apply_script`] prints: the six settings, and a
+/// `Changed=` or `Unsupported=` line for each setting it tried to change.
+pub fn parse_report(bytes: &[u8]) -> Result<MmAgentReport, MmAgentFailure> {
     let text = std::str::from_utf8(bytes).map_err(|_| MmAgentFailure::BadOutput)?;
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
 
@@ -78,6 +116,8 @@ pub fn parse_output(bytes: &[u8]) -> Result<MmAgentSettings, MmAgentFailure> {
     let mut oa = None;
     let mut pc = None;
     let mut max_files = None;
+    let mut changed = Vec::new();
+    let mut unsupported = Vec::new();
 
     let parse_bool = |raw: &str| -> Result<bool, MmAgentFailure> {
         if raw.eq_ignore_ascii_case("true") {
@@ -118,18 +158,21 @@ pub fn parse_output(bytes: &[u8]) -> Result<MmAgentSettings, MmAgentFailure> {
                 validate_max_operation_api_files(parsed).map_err(|_| MmAgentFailure::BadOutput)?;
                 max_files = Some(parsed);
             }
+            "Changed" => changed.push(part_named(value)?),
+            "Unsupported" => unsupported.push(part_named(value)?),
             _ => return Err(MmAgentFailure::BadOutput),
         }
     }
 
-    Ok(MmAgentSettings {
+    let settings = MmAgentSettings {
         application_launch_prefetching: alp.ok_or(MmAgentFailure::BadOutput)?,
         application_pre_launch: apl.ok_or(MmAgentFailure::BadOutput)?,
         memory_compression: mc.ok_or(MmAgentFailure::BadOutput)?,
         operation_api: oa.ok_or(MmAgentFailure::BadOutput)?,
         page_combining: pc.ok_or(MmAgentFailure::BadOutput)?,
         max_operation_api_files: max_files.ok_or(MmAgentFailure::BadOutput)?,
-    })
+    };
+    Ok(MmAgentReport { settings, changed: Some(changed), unsupported })
 }
 
 fn launch_error(error: &OsError) -> MmAgentFailure {
@@ -140,10 +183,7 @@ fn launch_error(error: &OsError) -> MmAgentFailure {
 }
 
 /// Runs `job` synchronously via `launcher`.
-pub fn run_job(
-    job: &MmAgentJob,
-    launcher: &dyn Launcher,
-) -> Result<MmAgentSettings, MmAgentFailure> {
+pub fn run_job(job: &MmAgentJob, launcher: &dyn Launcher) -> Result<MmAgentReport, MmAgentFailure> {
     let script = match job {
         MmAgentJob::Read => read_script(),
         MmAgentJob::Apply(settings) => apply_script(settings),
@@ -155,7 +195,11 @@ pub fn run_job(
     if code != 0 {
         return Err(MmAgentFailure::ExitCode(i64::from(code)));
     }
-    parse_output(&output)
+    match job {
+        // A read changes nothing, so it says nothing of changes.
+        MmAgentJob::Read => parse_output(&output).map(MmAgentReport::from),
+        MmAgentJob::Apply(_) => parse_report(&output),
+    }
 }
 
 /// Runs `MMAgent` jobs on background threads, posting
@@ -235,7 +279,8 @@ mod tests {
                     _ => None,
                 }
             });
-        let expected = MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings()) };
+        let expected =
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings().into()) };
         assert_eq!(
             outcome,
             Some(expected),
@@ -308,6 +353,44 @@ mod tests {
     }
 
     #[test]
+    fn an_apply_reports_what_it_changed_and_what_windows_refused() {
+        // The script prints these before the six settings; no BOM between.
+        let mut stdout = b"Changed=PageCombining\r\nUnsupported=OperationAPI\r\n".to_vec();
+        stdout.extend_from_slice(sample_stdout().strip_prefix(b"\xEF\xBB\xBF").unwrap_or_default());
+        let report = parse_report(&stdout);
+        let expected = MmAgentReport {
+            settings: sample_settings(),
+            changed: Some(vec![MmAgentPart::PageCombining]),
+            unsupported: vec![MmAgentPart::OperationApi],
+        };
+        assert_eq!(
+            report,
+            Ok(expected),
+            "(apply output): expected the change and the refusal | received: {report:?}"
+        );
+        let unknown = parse_report(b"Changed=Turbo\n");
+        assert_eq!(
+            unknown,
+            Err(MmAgentFailure::BadOutput),
+            "(unknown setting name): expected BadOutput | received: {unknown:?}"
+        );
+    }
+
+    #[test]
+    fn the_apply_script_reports_each_change_and_catches_only_error_50() {
+        let mut target = sample_settings();
+        target.operation_api = true;
+        let script = apply_script(&target);
+        assert!(
+            script.contains(
+                "try { Enable-MMAgent -OperationAPI; Write-Output 'Changed=OperationAPI' }"
+            ) && script.contains("'Windows System Error 50,*'")
+                && script.contains("Write-Output 'Unsupported=OperationAPI' } else { throw }"),
+            "(apply script): expected the change reported and only error 50 caught | received: {script}"
+        );
+    }
+
+    #[test]
     fn run_job_uses_launcher_run_output_and_maps_errors() {
         let launcher = FakeLauncher::default();
         let program = r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe";
@@ -315,7 +398,7 @@ mod tests {
         let read = run_job(&MmAgentJob::Read, &launcher);
         assert_eq!(
             read,
-            Ok(sample_settings()),
+            Ok(sample_settings().into()),
             "(exit 0): expected the settings | received: {read:?}"
         );
 
