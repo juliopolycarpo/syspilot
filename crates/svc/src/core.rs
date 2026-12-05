@@ -784,8 +784,12 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                 Response::Ok
             }
             Request::RefreshMmAgent => {
+                // Told only when a read starts: the app sends this with every
+                // load of the Performance page and loads again on a change,
+                // so a refresh skipped as too recent must not announce one.
+                let before = self.mmagent.status();
                 self.mmagent.refresh(Instant::now());
-                effects.mmagent = true;
+                effects.mmagent = self.mmagent.status() != before;
                 Response::Ok
             }
             Request::ClearHistory => match self.enforcer.clear_history() {
@@ -3372,6 +3376,40 @@ enabled = [\"performance.power-throttling\", \"power.power-throttling\"]
             started.last(),
             Some(&MmAgentJob::Apply(mmagent_settings())),
             "(change not saved): expected the kept settings put back | received: {started:?}"
+        );
+    }
+
+    #[test]
+    fn a_refresh_announces_a_change_only_when_it_starts_a_read() {
+        let mut fixture = Fixture::new();
+        let runner = crate::mmagent::FakeMmAgentRunner::default();
+        fixture.core = booted_core(&fixture.fake, &fixture.store, true)
+            .with_mmagent(MmAgentKeeper::new(Box::new(runner.clone())));
+        let effects = fixture.ok(Request::RefreshMmAgent);
+        assert!(
+            effects.mmagent,
+            "(nothing read yet): expected the read announced | received: {effects:?}"
+        );
+        // The app loads again on that change and sends another refresh.
+        let effects = fixture.ok(Request::RefreshMmAgent);
+        assert!(
+            !effects.mmagent,
+            "(read under way): expected no change announced | received: {effects:?}"
+        );
+        fixture.core.mmagent_finished(
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(mmagent_settings()) },
+            Instant::now(),
+        );
+        let effects = fixture.ok(Request::RefreshMmAgent);
+        assert!(
+            !effects.mmagent,
+            "(read moments ago): expected no change announced | received: {effects:?}"
+        );
+        let started = runner.started();
+        assert_eq!(
+            started,
+            vec![MmAgentJob::Read],
+            "(three refreshes): expected one read | received: {started:?}"
         );
     }
 
