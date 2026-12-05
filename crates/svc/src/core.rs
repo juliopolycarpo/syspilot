@@ -16,8 +16,8 @@ use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{Hive, Os, PowerOptions};
 use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_proto::message::{
-    ErrorCode, Failure, HistoryKind, HistoryNote, Inapplicable, POWER_HISTORY_ID,
-    REGION_HISTORY_ID, RefusalReason, Request, Response, StatusProblem,
+    ErrorCode, Failure, HistoryKind, HistoryNote, Inapplicable, MMAGENT_HISTORY_ID,
+    POWER_HISTORY_ID, REGION_HISTORY_ID, RefusalReason, Request, Response, StatusProblem,
 };
 use syspilot_proto::mmagent::MmAgentStatus;
 use syspilot_proto::power::PowerStatus;
@@ -28,9 +28,6 @@ use crate::catalog::{RENAMED, RETIRED_FAST_STARTUP_OFF};
 use crate::mmagent::{MmAgentEvent, MmAgentKeeper, MmAgentOutcome, MmAgentTrigger};
 use crate::power::{self, CreatedPlan, PowerKeeper, PowerTrigger};
 use crate::region::{RegionKeeper, RegionOutcome, RegionTrigger};
-
-/// History entry ID used for `MMAgent` keeper events.
-const MMAGENT_HISTORY_ID: &str = "mmagent";
 
 /// Name under which the profile is stored.
 pub const PROFILE_NAME: &str = "profile.toml";

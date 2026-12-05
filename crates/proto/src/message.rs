@@ -856,6 +856,11 @@ pub const POWER_HISTORY_ID: &str = "power";
 /// [`POWER_HISTORY_ID`], it has no dot, so no entry can have it.
 pub const REGION_HISTORY_ID: &str = "region";
 
+/// The [`HistoryEvent::id`] of what the memory management (`MMAgent`)
+/// settings do on their own: putting settings back, holding back, failing.
+/// Like [`POWER_HISTORY_ID`], it has no dot, so no entry can have it.
+pub const MMAGENT_HISTORY_ID: &str = "mmagent";
+
 /// What the [`HistoryEvent::id`] of a line about the tuning of one device
 /// starts with; the device's key follows (see [`tuning_history_id`]). A
 /// colon cannot be in a catalog ID, which has only lowercase letters,
@@ -883,6 +888,7 @@ pub struct HistoryEvent {
     pub unix_secs: u64,
     /// Tweak or custom action ID, [`POWER_HISTORY_ID`] for a line the power
     /// settings wrote, [`REGION_HISTORY_ID`] for one the time and language
+    /// settings wrote, [`MMAGENT_HISTORY_ID`] for one the memory management
     /// settings wrote, or [`tuning_history_id`] of a device for a line its
     /// tuning wrote. A line may also name an entry that is gone since, or
     /// none (empty) when it is about the service's own state.
@@ -2050,6 +2056,7 @@ mod tests {
         for id in [
             POWER_HISTORY_ID,
             REGION_HISTORY_ID,
+            MMAGENT_HISTORY_ID,
             "privacy.advertising-id",
             "custom.mine",
             "tuning.gpu",
