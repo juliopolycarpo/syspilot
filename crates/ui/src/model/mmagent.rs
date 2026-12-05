@@ -307,7 +307,8 @@ pub fn switch_value(key: &str, settings: &MmAgentSettings) -> bool {
     }
 }
 
-/// Whether Windows refused to change switch `key` on this PC: the service
+/// Whether Windows refused to change switch `key` (or, for
+/// [`MAX_FILES_REQUEST`], the maximum files) on this PC: the service
 /// reports it among its problems and won't try it again until it restarts.
 pub fn refused(key: &str, status: &MmAgentStatus) -> bool {
     let part = match key {
@@ -316,6 +317,7 @@ pub fn refused(key: &str, status: &MmAgentStatus) -> bool {
         MC_SWITCH => MmAgentPart::MemoryCompression,
         OA_SWITCH => MmAgentPart::OperationApi,
         PC_SWITCH => MmAgentPart::PageCombining,
+        MAX_FILES_REQUEST => MmAgentPart::MaxOperationApiFiles,
         _ => return false,
     };
     status.problems.iter().any(
@@ -353,6 +355,12 @@ mod tests {
                 "({key}): expected refused only for the operation recorder | received: {received}"
             );
         }
+        let files = MmAgentStatus {
+            problems: vec![MmAgentProblem::Unsupported(vec![MmAgentPart::MaxOperationApiFiles])],
+            ..MmAgentStatus::default()
+        };
+        let received = refused(MAX_FILES_REQUEST, &files);
+        assert!(received, "(max files refused): expected the box refused | received: {received}");
         let none = refused(OA_SWITCH, &MmAgentStatus::default());
         assert!(!none, "(no problems): expected nothing refused | received: {none}");
         for language in Language::ALL {

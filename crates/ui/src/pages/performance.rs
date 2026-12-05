@@ -9,8 +9,8 @@ use windows_reactor::*;
 use crate::app::{Action, App, Message, MmAgentInput, Page};
 use crate::keys;
 use crate::model::mmagent::{
-    self as mmagent_model, ALP_SWITCH, APL_SWITCH, KEEP_SWITCH, MC_SWITCH, OA_SWITCH, PC_SWITCH,
-    SWITCHES,
+    self as mmagent_model, ALP_SWITCH, APL_SWITCH, KEEP_SWITCH, MAX_FILES_REQUEST, MC_SWITCH,
+    OA_SWITCH, PC_SWITCH, SWITCHES,
 };
 use crate::model::{self, Tone, ViewLevel};
 use crate::pages::tweaks::{self, switch};
@@ -82,6 +82,17 @@ fn max_files_card(app: &App, known: bool, context: &ViewContext<App>) -> View {
         text.push(KeyedView::new(
             "detail",
             widgets::caption("Get-MMAgent: MaxOperationAPIFiles (-MaxOperationAPIFiles)"),
+        ));
+    }
+    if app.mmagent_status().is_some_and(|status| mmagent_model::refused(MAX_FILES_REQUEST, status))
+    {
+        text.push(KeyedView::new(
+            "refused",
+            widgets::toned(
+                widgets::body(mmagent_model::refused_line(language)),
+                Tone::Caution,
+                app.palette,
+            ),
         ));
     }
     if let Some(error) = &app.mmagent_draft.error {
