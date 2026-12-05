@@ -161,9 +161,9 @@ summary = "A Pesquisa deixa de buscar em fontes na nuvem como OneDrive e SharePo
 side-effects = "A Pesquisa deixa de mostrar resultados do OneDrive, do SharePoint ou de outras fontes na nuvem da Microsoft."
 
 [[tweak]]
-id = "privacy.search-box-suggestions"
-title = "Desativar sugestões na caixa de pesquisa"
-summary = "O Explorador de Arquivos e a caixa de pesquisa deixam de mostrar buscas recentes e sugestões da web na lista suspensa."
+id = "privacy.explorer-recent-searches"
+title = "Desativar pesquisas recentes no Explorador de Arquivos"
+summary = "A caixa de pesquisa do Explorador de Arquivos deixa de sugerir pesquisas anteriores enquanto você digita e deixa de salvar o que você pesquisa."
 
 [[tweak]]
 id = "privacy.device-metadata-network"

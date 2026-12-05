@@ -161,9 +161,9 @@ summary = "Búsqueda deja de buscar en orígenes en la nube como OneDrive y Shar
 side-effects = "Búsqueda ya no muestra resultados de OneDrive, SharePoint ni otros orígenes en la nube de Microsoft."
 
 [[tweak]]
-id = "privacy.search-box-suggestions"
-title = "Desactivar las sugerencias del cuadro de búsqueda"
-summary = "El Explorador de archivos y el cuadro de búsqueda dejan de mostrar búsquedas recientes y sugerencias web en la lista desplegable."
+id = "privacy.explorer-recent-searches"
+title = "Desactivar las búsquedas recientes en el Explorador de archivos"
+summary = "El cuadro de búsqueda del Explorador de archivos deja de sugerir búsquedas anteriores mientras escribes y deja de guardar lo que buscas."
 
 [[tweak]]
 id = "privacy.device-metadata-network"

@@ -161,9 +161,9 @@ summary = "La recherche cesse d'interroger des sources cloud comme OneDrive et S
 side-effects = "La recherche n'affiche plus les résultats provenant de OneDrive, SharePoint ou d'autres sources cloud Microsoft."
 
 [[tweak]]
-id = "privacy.search-box-suggestions"
-title = "Désactiver les suggestions de la zone de recherche"
-summary = "L'Explorateur de fichiers et la zone de recherche n'affichent plus les recherches récentes ni les suggestions web dans la liste déroulante."
+id = "privacy.explorer-recent-searches"
+title = "Désactiver les recherches récentes dans l'Explorateur de fichiers"
+summary = "La zone de recherche de l'Explorateur de fichiers ne propose plus les recherches précédentes pendant la saisie et n'enregistre plus ce que vous recherchez."
 
 [[tweak]]
 id = "privacy.device-metadata-network"

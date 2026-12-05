@@ -364,7 +364,7 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\Deliv
 id = "privacy.click-to-do"
 title = "Turn off Click to Do"
 summary = "Click to Do and its entry points are turned off, so it can't take screenshots to analyze on-screen content."
-detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows AI > Disable Click to Do (DisableClickToDo), enabled. Sets HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI\DisableClickToDo (REG_DWORD) to 1 (Click to Do is disabled; 0 is the default). Microsoft documents that with the policy enabled, the Click to Do component and entry points aren't available to users. Applies to Windows 11 24H2 and later.'''
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows AI > Disable Click to Do (DisableClickToDo), enabled. Sets HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI\DisableClickToDo (REG_DWORD) to 1 (Click to Do is disabled; 0 is the default). Microsoft documents that with the policy enabled, the Click to Do component and entry points aren't available to users. Microsoft lists the policy for Windows Insider Preview builds; Click to Do itself first shipped with Windows 11 24H2.'''
 level = "advanced"
 category = "privacy"
 min-build = 26100
@@ -387,9 +387,9 @@ source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-s
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\Windows Search', name = "AllowCloudSearch", data = { dword = 0 } }
 
 [[tweak]]
-id = "privacy.search-box-suggestions"
-title = "Turn off search box suggestions"
-summary = "File Explorer and the search box stop showing recent search entries and web suggestions in the dropdown."
+id = "privacy.explorer-recent-searches"
+title = "Turn off recent searches in File Explorer"
+summary = "File Explorer's search box stops suggesting earlier searches as you type and stops saving what you search for."
 detail = '''Policy: User Configuration > Administrative Templates > Windows Components > File Explorer > Turn off display of recent search entries in the File Explorer search box (DisableSearchBoxSuggestions), enabled. Sets HKCU\Software\Policies\Microsoft\Windows\Explorer\DisableSearchBoxSuggestions (REG_DWORD) to 1 (enabled; 0 is disabled).'''
 level = "advanced"
 category = "privacy"
