@@ -3296,7 +3296,7 @@ enabled = [\"performance.power-throttling\", \"power.power-throttling\"]
             .with_mmagent(MmAgentKeeper::new(Box::new(runner.clone())));
         assert!(fixture.core.mmagent_ensure_read(), "(first status): expected a read to start");
         fixture.core.mmagent_finished(
-            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(mmagent_settings()) },
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(mmagent_settings().into()) },
             Instant::now(),
         );
         (fixture, runner)
@@ -3325,7 +3325,7 @@ enabled = [\"performance.power-throttling\", \"power.power-throttling\"]
         let mut applied = mmagent_settings();
         applied.max_operation_api_files = 1024;
         fixture.core.mmagent_finished(
-            MmAgentOutcome { job: MmAgentJob::Apply(applied.clone()), result: Ok(applied) },
+            MmAgentOutcome { job: MmAgentJob::Apply(applied.clone()), result: Ok(applied.into()) },
             Instant::now(),
         );
 
@@ -3336,13 +3336,16 @@ enabled = [\"performance.power-throttling\", \"power.power-throttling\"]
         drifted.max_operation_api_files = 1024;
         drifted.memory_compression = false;
         fixture.core.mmagent_finished(
-            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(drifted) },
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(drifted.into()) },
             Instant::now(),
         );
         let mut restored = mmagent_settings();
         restored.max_operation_api_files = 1024;
         fixture.core.mmagent_finished(
-            MmAgentOutcome { job: MmAgentJob::Apply(restored.clone()), result: Ok(restored) },
+            MmAgentOutcome {
+                job: MmAgentJob::Apply(restored.clone()),
+                result: Ok(restored.into()),
+            },
             Instant::now(),
         );
         fixture.core.mmagent_trigger(MmAgentTrigger::Resume);
@@ -3415,11 +3418,14 @@ enabled = [\"performance.power-throttling\", \"power.power-throttling\"]
         let mut changed = mmagent_settings();
         changed.memory_compression = false;
         fixture.core.mmagent_finished(
-            MmAgentOutcome { job: MmAgentJob::Apply(changed.clone()), result: Ok(changed.clone()) },
+            MmAgentOutcome {
+                job: MmAgentJob::Apply(changed.clone()),
+                result: Ok(changed.clone().into()),
+            },
             Instant::now(),
         );
         fixture.core.mmagent_finished(
-            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(changed) },
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(changed.into()) },
             Instant::now(),
         );
         let started = runner.started();
@@ -3448,7 +3454,7 @@ enabled = [\"performance.power-throttling\", \"power.power-throttling\"]
             "(read under way): expected no change announced | received: {effects:?}"
         );
         fixture.core.mmagent_finished(
-            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(mmagent_settings()) },
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(mmagent_settings().into()) },
             Instant::now(),
         );
         let effects = fixture.ok(Request::RefreshMmAgent);
