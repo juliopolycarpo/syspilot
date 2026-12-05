@@ -311,12 +311,20 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
 /// The page of one category.
 pub fn view(app: &App, category: Category, context: &ViewContext<App>) -> View {
     let language = app.language;
-    let (on, all) = model::category_count(&app.snapshot, category, app.level());
     let mut content = Vec::new();
     if let Some(note) = model::category_note(category, language) {
         content.push(KeyedView::new("note", widgets::body(note)));
     }
     content.extend(listing(app, category, context));
+    let subtitle = subtitle(app, category);
+    widgets::page(model::category_name(category, language), &subtitle, content)
+}
+
+/// What a page of tweaks says under its title: what the category is about,
+/// then how many of the tweaks shown at the level are on, when it shows any.
+pub fn subtitle(app: &App, category: Category) -> String {
+    let language = app.language;
+    let (on, all) = model::category_count(&app.snapshot, category, app.level());
     let count = if all == 0 {
         String::new()
     } else {
@@ -327,13 +335,40 @@ pub fn view(app: &App, category: Category, context: &ViewContext<App>) -> View {
             Language::French => format!(" {on} sur {all} activés."),
         }
     };
-    let subtitle = format!("{}{count}", model::category_blurb(category, language));
-    widgets::page(model::category_name(category, language), &subtitle, content)
+    format!("{}{count}", model::category_blurb(category, language))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_subtitle_counts_the_tweaks_on_only_when_the_page_shows_some() {
+        use crate::backend::Backend;
+        use crate::demo::{DemoBackend, Scenario};
+        use crate::model::Snapshot;
+
+        let empty = App::showing(Snapshot::default());
+        let blurb = model::category_blurb(Category::Performance, Language::English);
+        let received = subtitle(&empty, Category::Performance);
+        assert_eq!(
+            received, blurb,
+            "(no tweaks loaded): expected the blurb alone | received: {received:?}"
+        );
+
+        let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap_or_else(|failure| {
+            panic!("(demo load): expected a snapshot | received: {failure:?}")
+        });
+        let app = App::showing(snapshot);
+        let (on, all) = model::category_count(&app.snapshot, Category::Performance, app.level());
+        let received = subtitle(&app, Category::Performance);
+        let expected = format!("{blurb} {on} of {all} on.");
+        assert!(all > 0, "(demo): expected performance tweaks | received: {all}");
+        assert_eq!(
+            received, expected,
+            "(demo tweaks loaded): expected the blurb and the count | received: {received:?}"
+        );
+    }
 
     #[test]
     fn a_switch_is_the_shown_switch_with_a_handler() {

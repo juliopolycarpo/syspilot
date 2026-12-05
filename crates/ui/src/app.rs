@@ -30,12 +30,14 @@ use crate::{launch, pages, unseen};
 
 mod actions;
 mod logging;
+mod mmagent;
 mod power;
 mod press;
 mod region;
 mod settling;
 
 pub use actions::Action;
+pub use mmagent::{MmAgentDraft, MmAgentInput};
 pub use power::PowerInput;
 use press::Presses;
 pub use press::{Flip, Press};
@@ -75,8 +77,11 @@ pub struct Launch {
 pub enum Page {
     /// Overview.
     Home,
-    /// The tweaks of one category. The power category has a page of its
-    /// own, [`Page::Power`], which [`Page::for_category`] sends it to.
+    /// Memory management (`MMAgent`) settings and the performance tweaks.
+    Performance,
+    /// The tweaks of one category. The performance, power and region
+    /// categories have pages of their own, which [`Page::for_category`]
+    /// sends them to.
     Tweaks(Category),
     /// Power plans, their settings, hibernation, fast startup and the power
     /// tweaks.
@@ -106,7 +111,7 @@ impl Page {
     /// Every page, in pane order.
     pub const ALL: [Self; 16] = [
         Self::Home,
-        Self::Tweaks(Category::Performance),
+        Self::Performance,
         Self::Power,
         Self::Region,
         Self::Tweaks(Category::Privacy),
@@ -127,7 +132,7 @@ impl Page {
     pub fn tag(self) -> &'static str {
         match self {
             Self::Home => "home",
-            Self::Tweaks(Category::Performance) => "performance",
+            Self::Performance | Self::Tweaks(Category::Performance) => "performance",
             Self::Power | Self::Tweaks(Category::Power) => "power",
             Self::Region | Self::Tweaks(Category::Region) => "time-and-language",
             Self::Tweaks(Category::Privacy) => "privacy",
@@ -153,6 +158,7 @@ impl Page {
     /// The page that shows the tweaks of `category`.
     pub fn for_category(category: Category) -> Self {
         match category {
+            Category::Performance => Self::Performance,
             Category::Power => Self::Power,
             Category::Region => Self::Region,
             other => Self::Tweaks(other),
@@ -165,6 +171,7 @@ impl Page {
             Self::Home => {
                 language.pick(Text { en: "Home", pt_br: "Início", es: "Inicio", fr: "Accueil" })
             }
+            Self::Performance => model::category_name(Category::Performance, language),
             Self::Power => model::category_name(Category::Power, language),
             Self::Region => model::category_name(Category::Region, language),
             Self::Tweaks(category) => model::category_name(category, language),
@@ -214,7 +221,7 @@ impl Page {
     fn glyph(self) -> &'static str {
         match self {
             Self::Home => glyph::HOME,
-            Self::Tweaks(Category::Performance) => glyph::PERFORMANCE,
+            Self::Performance | Self::Tweaks(Category::Performance) => glyph::PERFORMANCE,
             Self::Power | Self::Tweaks(Category::Power) => glyph::POWER,
             Self::Region | Self::Tweaks(Category::Region) => glyph::TIME_AND_LANGUAGE,
             Self::Tweaks(Category::Privacy) => glyph::PRIVACY,
@@ -243,19 +250,25 @@ impl Page {
         matches!(self, Self::Home | Self::Sensors | Self::Fans)
     }
 
-    /// Whether the page shows the tunable devices as they are now, so that
-    /// each load has the service look at them again. Only this page: the
-    /// tuner is a process of its own and is not started for pages that do
-    /// not show what it finds.
-    fn refreshes_tuning(self) -> bool {
-        self == Self::Tuning
+    /// What each load of the page asks the service to look at again first,
+    /// for a page that shows what only a job of the service reads: the
+    /// tunable devices on the Tuning page, the memory management settings on
+    /// the Performance page. Only those pages: the tuner and `Get-MMAgent`
+    /// run as processes of their own and are not started for pages that do
+    /// not show what they find. The service skips a look it made moments ago.
+    fn refresh_request(self) -> Option<Request> {
+        match self {
+            Self::Tuning => Some(Request::RefreshTuning),
+            Self::Performance => Some(Request::RefreshMmAgent),
+            _ => None,
+        }
     }
 
     /// Whether arriving at the page loads the data again: the page shows
     /// what can change outside SysPilot without the service telling, such as
     /// a power plan added in Windows.
     fn loads_on_arrival(self) -> bool {
-        matches!(self, Self::Tuning | Self::Power | Self::Region)
+        matches!(self, Self::Performance | Self::Tuning | Self::Power | Self::Region)
     }
 
     /// Whether the page has nothing to show without the service's status, its
@@ -495,6 +508,8 @@ pub enum Message {
     Power(PowerInput),
     /// Something on the Time and language page.
     Region(RegionInput),
+    /// Something in the Memory management section of the Performance page.
+    MmAgent(MmAgentInput),
     /// The lists of the Time and language page arrived, or didn't.
     RegionChoicesLoaded(Result<Box<RegionChoices>, Failure>),
 }
@@ -586,6 +601,8 @@ pub struct App {
     pub region_choices: Option<model::region::LoadedChoices>,
     /// Whether the lists of the Time and language page are being asked for.
     region_choices_loading: bool,
+    /// Draft for `MaxOperationAPIFiles` on the Performance page.
+    pub mmagent_draft: MmAgentDraft,
     /// Whether the window is narrow enough for [`model::is_narrow`]. The
     /// window opens wide, and a resize is reported only once it happens.
     narrow: bool,
@@ -647,10 +664,11 @@ impl Background for ComponentContext<'_, App> {
 }
 
 /// What a request for a load has the app start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct LoadStart {
-    /// Ask the service to look at the tuning devices again first.
-    refresh: bool,
+    /// What to ask the service to look at again first; see
+    /// [`Page::refresh_request`].
+    refresh: Option<Request>,
     /// Subscribe as well, because no listener is open or on its way.
     ///
     /// The service lists its sensors by opening the hardware providers, which
@@ -916,7 +934,7 @@ impl App {
         // (the service went away, or the toolkit refused it) is replaced
         // here, so a reconnect has the same order as the first start.
         let listen = !std::mem::replace(&mut self.listening, true);
-        Some(LoadStart { refresh: self.page.refreshes_tuning(), listen, hardware_apart })
+        Some(LoadStart { refresh: self.page.refresh_request(), listen, hardware_apart })
     }
 
     /// Whether the status, the system information and the sensors are still
@@ -952,11 +970,11 @@ impl App {
             });
         }
         background.run(Work::Load, move || {
-            if start.refresh {
-                // The service looks at the devices again unless it did
-                // moments ago; what it finds arrives as a status change. A
-                // refused refresh only leaves the last look on the page.
-                let _ = backend.send(&Request::RefreshTuning);
+            if let Some(refresh) = &start.refresh {
+                // The service looks again unless it did moments ago; what it
+                // finds arrives as a status change. A refused refresh only
+                // leaves the last look on the page.
+                let _ = backend.send(refresh);
             }
             let snapshot =
                 if start.hardware_apart { backend.load_without_hardware() } else { backend.load() };
@@ -1241,6 +1259,7 @@ impl App {
             rename_box: ElementRef::new(),
             region_choices: None,
             region_choices_loading: false,
+            mmagent_draft: MmAgentDraft::default(),
             narrow: false,
             window_width: model::OPENING_WIDTH,
         }
@@ -1548,6 +1567,7 @@ impl App {
                 {
                     self.logging_interval_draft = None;
                 }
+                self.sync_mmagent_draft();
             }
             Err(failure) => {
                 self.reload_wanted = false;
@@ -1872,6 +1892,7 @@ impl Component for App {
             }
             Message::Power(input) => self.power_input(input, context),
             Message::Region(input) => self.region_input(input, context),
+            Message::MmAgent(input) => self.mmagent_input(input, context),
             Message::RegionChoicesLoaded(result) => self.region_choices_loaded(result),
         }
     }
@@ -2040,6 +2061,7 @@ impl App {
                 pages::offline::loading_hardware(self.language)
             }
             Page::Home => pages::home::view(self, context),
+            Page::Performance => pages::performance::view(self, context),
             Page::Tweaks(category) => pages::tweaks::view(self, category, context),
             Page::Power => pages::power::view(self, context),
             Page::Region => pages::region::view(self, context),
@@ -2355,13 +2377,15 @@ mod tests {
     }
 
     #[test]
-    fn only_the_tuning_page_has_the_devices_looked_at_again() {
-        let refreshing: Vec<Page> =
-            Page::ALL.iter().copied().filter(|page| page.refreshes_tuning()).collect();
+    fn only_the_tuning_and_performance_pages_have_the_service_look_again() {
+        let refreshing: Vec<(Page, Request)> = Page::ALL
+            .iter()
+            .filter_map(|page| page.refresh_request().map(|request| (*page, request)))
+            .collect();
         assert_eq!(
             refreshing,
-            [Page::Tuning],
-            "(pages that refresh tuning): expected the Tuning page only | received: {refreshing:?}"
+            [(Page::Performance, Request::RefreshMmAgent), (Page::Tuning, Request::RefreshTuning)],
+            "(pages that refresh): expected Performance with memory management and Tuning with the devices | received: {refreshing:?}"
         );
     }
 
@@ -2371,13 +2395,39 @@ mod tests {
             Page::ALL.iter().copied().filter(|page| page.loads_on_arrival()).collect();
         assert_eq!(
             loading,
-            [Page::Power, Page::Region, Page::Tuning],
-            "(pages that load on arrival): expected Power, Time and language, and Tuning | received: {loading:?}"
+            [Page::Performance, Page::Power, Page::Region, Page::Tuning],
+            "(pages that load on arrival): expected Performance, Power, Time and language, and Tuning | received: {loading:?}"
         );
     }
 
     #[test]
+    fn a_load_of_the_performance_page_asks_for_the_memory_management_settings_first() {
+        // Tuning is left out: it's a page of the Advanced level, which an app
+        // opened at the default level doesn't go to.
+        for (page, expected) in
+            [(Page::Performance, vec![Request::RefreshMmAgent]), (Page::Power, Vec::new())]
+        {
+            let service = RecordingService::answering(Ok(()), demo_snapshot());
+            let mut app = app_on(&service, page);
+            assert_eq!(
+                app.page, page,
+                "(app opened): expected it on {page:?} | received: {:?}",
+                app.page
+            );
+            let background = RecordingBackground::default();
+            app.load(&background);
+            finish_loads(&mut app, &background);
+            let received = service.received();
+            assert_eq!(
+                received, expected,
+                "({page:?} loaded): expected {expected:?} sent | received: {received:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_power_category_is_shown_on_the_power_page() {
+        assert_eq!(Page::for_category(Category::Performance), Page::Performance);
         assert_eq!(Page::for_category(Category::Power), Page::Power);
         assert_eq!(Page::for_category(Category::Privacy), Page::Tweaks(Category::Privacy));
         assert_eq!(Page::from_tag("power"), Some(Page::Power));

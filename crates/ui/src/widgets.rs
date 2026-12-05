@@ -32,6 +32,9 @@ const BADGE_TOP: f64 = 2.0;
 const BADGE_BOTTOM: f64 = 3.0;
 /// Height of a sparkline on a Home tile.
 pub const SPARKLINE_HEIGHT: f64 = 36.0;
+/// Width of a box a number of up to four digits is typed in, such as the
+/// seconds between log rows or the maximum operation recorder files.
+pub const NUMBER_BOX_WIDTH: f64 = 96.0;
 /// Widest a page's content gets; beyond this, lines become hard to read.
 pub const PAGE_MAX_WIDTH: f64 = 1000.0;
 /// Space at the sides and the bottom of a page, and at the sides of the

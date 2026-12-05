@@ -264,7 +264,7 @@ pub fn history_line_text(event: &HistoryEvent, language: Language) -> String {
         HistoryNote::TuningHeld => tuning_held_text(language).to_owned(),
         HistoryNote::TuningHeldMoved => tuning_held_moved_text(language).to_owned(),
         HistoryNote::MmAgentProblems(problems) => {
-            syspilot_text::mmagent::problems_text(problems, language).unwrap_or_default()
+            super::mmagent::problems_text(problems, language).unwrap_or_default()
         }
         HistoryNote::MmAgentHeldBack => {
             syspilot_text::mmagent::held_back_text(language).to_owned()

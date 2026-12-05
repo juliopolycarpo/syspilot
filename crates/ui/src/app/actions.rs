@@ -23,6 +23,8 @@ pub enum Action {
     ApplyPower,
     /// "Apply again" on the Time and language page.
     ApplyRegion,
+    /// "Apply again" on the Performance page.
+    ApplyMmAgent,
 }
 
 impl Action {
@@ -35,6 +37,7 @@ impl Action {
             Self::ApplyTuning => "action:apply-tuning".to_owned(),
             Self::ApplyPower => "action:apply-power".to_owned(),
             Self::ApplyRegion => "action:apply-region".to_owned(),
+            Self::ApplyMmAgent => "action:apply-mmagent".to_owned(),
         }
     }
 }
