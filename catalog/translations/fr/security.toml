@@ -121,12 +121,6 @@ summary = "Ce PC refuse d'utiliser les partages SMB sur des serveurs qui ne chif
 side-effects = "Les serveurs de fichiers et les NAS qui ne prennent pas en charge le chiffrement SMB 3 ne sont plus accessibles."
 
 [[tweak]]
-id = "security.credential-guard"
-title = "Activer Credential Guard"
-summary = "Windows isole les secrets de connexion grâce à la sécurité basée sur la virtualisation afin que des programmes malveillants dotés de droits administrateur ne puissent pas les lire directement."
-side-effects = "Certaines configurations Wi-Fi, VPN ou de délégation Kerberos anciennes reposant sur NTLMv1 ou une délégation sans contrainte peuvent cesser de fonctionner."
-
-[[tweak]]
 id = "security.defender-pua"
 title = "Bloquer les applications potentiellement indésirables dans Microsoft Defender"
 summary = "Microsoft Defender Antivirus bloque les applications potentiellement indésirables comme les logiciels publicitaires lors de leur téléchargement ou installation."
@@ -137,11 +131,6 @@ id = "security.defender-network-protection"
 title = "Activer la protection réseau de Microsoft Defender"
 summary = "Microsoft Defender empêche les applications de ce PC de se connecter à des domaines connus d'hameçonnage, d'exploitation ou de logiciels malveillants."
 side-effects = "Les connexions vers les domaines signalés sont bloquées pour toutes les applications. La protection contre les falsifications de Windows ou un antivirus tiers peut ignorer ou refuser la modification."
-
-[[tweak]]
-id = "security.restrict-anonymous-sam"
-title = "Bloquer l'énumération anonyme des comptes locaux"
-summary = "Les connexions réseau anonymes ne peuvent pas lister les comptes d'utilisateurs et les groupes de ce PC."
 
 [[tweak]]
 id = "security.no-lm-hash"

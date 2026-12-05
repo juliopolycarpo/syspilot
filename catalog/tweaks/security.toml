@@ -299,7 +299,7 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows NT\Pr
 id = "security.smb-client-encryption"
 title = "Require SMB encryption for outgoing connections"
 summary = "This PC refuses to use SMB file shares on servers that don't encrypt traffic with SMB 3."
-detail = '''Policy: Computer Configuration > Administrative Templates > Network > Lanman Workstation > Require Encryption (RequireEncryption), enabled. Sets HKLM\Software\Policies\Microsoft\Windows\LanmanWorkstation\RequireEncryption (REG_DWORD) to 1 (enabled; 0 is the default). Microsoft documents that SMB encryption requires SMB 3.0 or later and lists the policy for Windows 11 24H2 and later.'''
+detail = '''Policy: Computer Configuration > Administrative Templates > Network > Lanman Workstation > Require Encryption (RequireEncryption), enabled. Sets HKLM\Software\Policies\Microsoft\Windows\LanmanWorkstation\RequireEncryption (REG_DWORD) to 1 (enabled; 0 is the default). Microsoft documents that SMB encryption requires SMB 3.0 or later and lists the policy for Windows 11 24H2 build 26100.3613 and later.'''
 level = "advanced"
 category = "security"
 direction = "hardens"
@@ -309,22 +309,6 @@ source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-l
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\LanmanWorkstation', name = "RequireEncryption", data = { dword = 1 } }
-
-[[tweak]]
-id = "security.credential-guard"
-title = "Turn on Credential Guard"
-summary = "Windows isolates sign-in secrets in virtualization-based security so malware with admin rights can't read them directly."
-detail = '''Sets HKLM\SYSTEM\CurrentControlSet\Control\Lsa\LsaCfgFlags (REG_DWORD) to 2 (enabled without UEFI lock). Value 1 enables Credential Guard with a UEFI lock that registry or policy changes cannot remove, so this entry uses 2. Requires virtualization-based security and a restart. Microsoft lists Windows 11 22H2 and later as supporting Credential Guard without UEFI lock.'''
-level = "advanced"
-category = "security"
-direction = "hardens"
-side-effects = "Some older Wi-Fi, VPN or Kerberos delegation setups that rely on NTLMv1 or unconstrained delegation may stop working."
-reboot = "restart"
-min-build = 22621
-source = "https://learn.microsoft.com/windows/security/identity-protection/credential-guard/configure"
-
-[[tweak.action]]
-registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\Lsa', name = "LsaCfgFlags", data = { dword = 2 } }
 
 [[tweak]]
 id = "security.defender-pua"
@@ -353,20 +337,6 @@ source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-d
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\Network Protection', name = "EnableNetworkProtection", data = { dword = 1 } }
-
-[[tweak]]
-id = "security.restrict-anonymous-sam"
-title = "Block anonymous enumeration of local accounts"
-summary = "Anonymous network connections can't list the user accounts and groups on this PC."
-detail = '''Policy: Computer Configuration > Windows Settings > Security Settings > Local Policies > Security Options > Network access: Do not allow anonymous enumeration of SAM accounts. Sets HKLM\SYSTEM\CurrentControlSet\Control\Lsa\RestrictAnonymousSAM (REG_DWORD) to 1. Enabled by default on Windows clients, so this entry makes the default explicit and restores it if changed.'''
-level = "advanced"
-category = "security"
-direction = "hardens"
-reboot = "restart"
-source = "https://learn.microsoft.com/troubleshoot/windows-server/windows-security/trust-between-windows-ad-domain-not-work-correctly"
-
-[[tweak.action]]
-registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\Lsa', name = "RestrictAnonymousSAM", data = { dword = 1 } }
 
 [[tweak]]
 id = "security.no-lm-hash"

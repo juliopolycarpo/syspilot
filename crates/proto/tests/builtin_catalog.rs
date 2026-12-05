@@ -86,8 +86,6 @@ const PROPER_NOUNS: &[&str] = &[
     "Spectre",
     "Meltdown",
     "Rewards",
-    "Credential",
-    "Guard",
     "Manager",
     "Installer",
 ];

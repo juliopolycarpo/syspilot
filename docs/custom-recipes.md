@@ -262,3 +262,20 @@ its values directly (Microsoft's current guidance configures SEHOP through
 Exploit Protection and `Set-ProcessMitigation`), so it stays out of the catalog.
 Very old 32-bit programs that use custom exception chains may fail to start.
 Restart for the change to take effect.
+
+## Block anonymous enumeration of local accounts
+
+Anonymous network connections can't list the user accounts on this PC.
+
+```toml
+[[custom]]
+id = "custom.restrict-anonymous-sam"
+title = "Block anonymous enumeration of local accounts"
+action = { registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\Lsa', name = "RestrictAnonymousSAM", data = { dword = 1 } } }
+```
+
+Microsoft documents the security option *Network access: Do not allow
+anonymous enumeration of SAM accounts* and that it is on by default on client
+PCs, but that page doesn't name the registry value. The value 1 is the
+widely used mapping for "enabled". The recipe holds the default in place if
+something turns it off.
