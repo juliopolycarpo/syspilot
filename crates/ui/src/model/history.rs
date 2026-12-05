@@ -523,6 +523,47 @@ mod tests {
     }
 
     #[test]
+    fn memory_management_lines_are_worded_in_each_language() {
+        use syspilot_proto::mmagent::{MmAgentFailure, MmAgentPart, MmAgentProblem};
+        let put_back = HistoryNote::MmAgentPutBack {
+            parts: vec![MmAgentPart::MemoryCompression, MmAgentPart::PageCombining],
+            cause: Some(HistoryCause::Wake),
+        };
+        let line = |note: &HistoryNote, language| {
+            history_line_text(&event("", Some(note.clone())), language)
+        };
+        let english = line(&put_back, Language::English);
+        assert!(
+            english.starts_with("Put back memory compression and page combining "),
+            "(English put back): expected both names in a list | received: {english:?}"
+        );
+        let portuguese = line(&put_back, Language::PortugueseBrazil);
+        assert!(
+            portuguese.starts_with(
+                "O SysPilot restaurou a compactação de memória e a combinação de páginas "
+            ),
+            "(Portuguese put back): expected the names with their articles | received: {portuguese:?}"
+        );
+        let failed = HistoryNote::MmAgentProblems(vec![MmAgentProblem::ApplyFailed(
+            MmAgentFailure::ExitCode(1),
+        )]);
+        for language in Language::ALL {
+            for note in [&put_back, &failed, &HistoryNote::MmAgentHeldBack] {
+                let text = line(note, language);
+                assert!(!text.is_empty(), "({language:?} {note:?}): expected a sentence");
+                if language != Language::English {
+                    for word in ["Put back", "Couldn't", "kept changing"] {
+                        assert!(
+                            !text.contains(word),
+                            "({language:?} {note:?}): expected no English {word:?} | received: {text:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn time_and_language_lines_are_worded_in_each_language() {
         use syspilot_proto::region::{JobFailure, TimePart, UserPart};
         let put_back = HistoryNote::RegionPutBack {

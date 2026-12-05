@@ -17,44 +17,47 @@ pub fn held_back_text(language: Language) -> &'static str {
     })
 }
 
-/// Plain-language name of one `MMAgent` setting, for history lines.
+/// Plain-language name of one `MMAgent` setting, for history lines, in the
+/// page's words. It goes mid-sentence ("Put back memory compression"), so
+/// it is lower case, and the other languages give it its article, as the
+/// time and language and power lines do.
 pub fn part_name(part: MmAgentPart, language: Language) -> &'static str {
     match part {
         MmAgentPart::ApplicationLaunchPrefetching => language.pick(Text {
             en: "application launch prefetching",
-            pt_br: "pré-carregamento de inicialização de aplicativos",
-            es: "precarga de inicio de aplicaciones",
-            fr: "préchargement au lancement des applications",
+            pt_br: "o pré-carregamento de inicialização de aplicativos",
+            es: "la precarga de inicio de aplicaciones",
+            fr: "le préchargement au lancement des applications",
         }),
         MmAgentPart::ApplicationPreLaunch => language.pick(Text {
             en: "application prelaunch",
-            pt_br: "pré-inicialização de aplicativos",
-            es: "preinicio de aplicaciones",
-            fr: "prélancement des applications",
+            pt_br: "a pré-inicialização de aplicativos",
+            es: "el preinicio de aplicaciones",
+            fr: "le prélancement des applications",
         }),
         MmAgentPart::MemoryCompression => language.pick(Text {
             en: "memory compression",
-            pt_br: "compactação de memória",
-            es: "compresión de memoria",
-            fr: "compression de la mémoire",
+            pt_br: "a compactação de memória",
+            es: "la compresión de memoria",
+            fr: "la compression de la mémoire",
         }),
         MmAgentPart::OperationApi => language.pick(Text {
-            en: "Operation Recorder API",
-            pt_br: "API do Gravador de Operações",
-            es: "API del Grabador de Operaciones",
-            fr: "API d'enregistrement d'opérations",
+            en: "operation recorder",
+            pt_br: "o gravador de operações",
+            es: "el grabador de operaciones",
+            fr: "l'enregistreur d'opérations",
         }),
         MmAgentPart::PageCombining => language.pick(Text {
             en: "page combining",
-            pt_br: "combinação de páginas",
-            es: "combinación de páginas",
-            fr: "combinaison de pages",
+            pt_br: "a combinação de páginas",
+            es: "la combinación de páginas",
+            fr: "la combinaison de pages",
         }),
         MmAgentPart::MaxOperationApiFiles => language.pick(Text {
-            en: "maximum Operation Recorder files",
-            pt_br: "máximo de arquivos do Gravador de Operações",
-            es: "máximo de archivos del Grabador de Operaciones",
-            fr: "nombre maximal de fichiers d'enregistrement",
+            en: "maximum operation recorder files",
+            pt_br: "o máximo de arquivos do gravador de operações",
+            es: "el máximo de archivos del grabador de operaciones",
+            fr: "le nombre maximal de fichiers d'enregistrement",
         }),
     }
 }
@@ -65,7 +68,7 @@ pub fn failure_text(failure: &MmAgentFailure, language: Language) -> String {
         MmAgentFailure::TimedOut { seconds } => match language {
             Language::English => format!("timed out after {seconds} s"),
             Language::PortugueseBrazil => format!("expirou após {seconds} s"),
-            Language::Spanish => format!("agotó el tiempo después de {seconds} s"),
+            Language::Spanish => format!("se agotó el tiempo después de {seconds} s"),
             Language::French => format!("a expiré après {seconds}\u{a0}s"),
         },
         MmAgentFailure::NotStarted(error) => match language {
@@ -162,29 +165,57 @@ pub fn problems_text(problems: &[MmAgentProblem], language: Language) -> Option<
 mod tests {
     use super::*;
 
+    const PARTS: [MmAgentPart; 6] = [
+        MmAgentPart::ApplicationLaunchPrefetching,
+        MmAgentPart::ApplicationPreLaunch,
+        MmAgentPart::MemoryCompression,
+        MmAgentPart::OperationApi,
+        MmAgentPart::PageCombining,
+        MmAgentPart::MaxOperationApiFiles,
+    ];
+
     #[test]
-    fn every_language_translates_held_back_parts_and_problems() {
-        let parts = [
-            MmAgentPart::ApplicationLaunchPrefetching,
-            MmAgentPart::ApplicationPreLaunch,
-            MmAgentPart::MemoryCompression,
-            MmAgentPart::OperationApi,
-            MmAgentPart::PageCombining,
-            MmAgentPart::MaxOperationApiFiles,
-        ];
+    fn every_language_words_held_back_parts_and_problems() {
         let problems = [
             MmAgentProblem::ReadFailed(MmAgentFailure::TimedOut { seconds: 60 }),
             MmAgentProblem::ApplyFailed(MmAgentFailure::ExitCode(1)),
             MmAgentProblem::ReadFailed(MmAgentFailure::BadOutput),
         ];
         for language in Language::ALL {
-            assert!(!held_back_text(language).is_empty());
-            for part in parts {
-                assert!(!part_name(part, language).is_empty());
+            let held = held_back_text(language);
+            assert!(
+                !held.is_empty(),
+                "({language:?} held back): expected text | received: {held:?}"
+            );
+            for part in PARTS {
+                let name = part_name(part, language);
+                assert!(
+                    !name.is_empty(),
+                    "({language:?} {part:?}): expected a name | received: {name:?}"
+                );
             }
-            let joined = problems_text(&problems, language).unwrap();
-            assert!(!joined.is_empty());
+            let joined = problems_text(&problems, language).unwrap_or_default();
+            assert_eq!(
+                joined.matches(". ").count() + 1,
+                problems.len(),
+                "({language:?} problems): expected one sentence each | received: {joined:?}"
+            );
         }
-        assert!(problems_text(&[], Language::English).is_none());
+        let none = problems_text(&[], Language::English);
+        assert_eq!(none, None, "(no problems): expected no text | received: {none:?}");
+    }
+
+    /// The English names are the ones the service writes in the history
+    /// and prints on the command line.
+    #[test]
+    fn english_part_names_are_the_services() {
+        for part in PARTS {
+            let name = part_name(part, Language::English);
+            assert_eq!(
+                name,
+                part.english(),
+                "({part:?}): expected the service's English name | received: {name:?}"
+            );
+        }
     }
 }
