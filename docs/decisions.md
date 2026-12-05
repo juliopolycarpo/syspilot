@@ -3653,8 +3653,9 @@ decision 25 made for the time and language jobs: a process runs only for a
 read or a change, never on a timer.
 Because `syspilot-svc.exe` was within 5 KB of its 1.5 MiB budget before
 adding `MMAgent`, the built-in catalog was first moved to deflated `postcard`
-(decision 91): 1,525,760 bytes before `MMAgent`, 1,552,384 after, leaving
-20,480 bytes under the 1,572,864-byte limit.
+(decision 91): 1,525,760 bytes before `MMAgent` and 1,552,384 after on a
+developer machine. As CI builds it, with the review's fixes, the service is
+1,560,064 bytes, 12,800 under the 1,572,864-byte limit.
 
 **Cost.** Each read or change starts a PowerShell process of about a second:
 the first status after the service starts, a change, a kept setting that
