@@ -511,7 +511,7 @@ fn console_run_enforces_a_profile_and_refuses_standard_users() {
     let profile_text = format!("{PROFILE_HEADER}{}", keep_value_action(&scratch, "machine"));
     let profile = ProfileFile::write("console", &profile_text);
     let applied = succeed(&instance, &["apply", profile.path()]);
-    assert!(applied.contains("1 custom action(s)"), "{applied}");
+    assert!(applied.contains("1 custom action"), "{applied}");
     assert_eq!(
         scratch.read("Kept"),
         Some(RegValue::from_dword(1)),

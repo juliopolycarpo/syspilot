@@ -499,12 +499,13 @@ pub fn uninstall(
                 }
                 if pending > 0 {
                     notes.push(format!(
-                        "{pending} setting(s) couldn't be restored now (they belong to users \
-                         who aren't signed in, or Windows refused the change)."
+                        "{pending} {} couldn't be put back now (they belong to users \
+                         who aren't signed in, or Windows refused the change).",
+                        crate::cli::plural(pending, "setting", "settings")
                     ));
                 }
             }
-            Err(problem) => notes.push(format!("Settings weren't restored. {problem}")),
+            Err(problem) => notes.push(format!("Settings weren't put back. {problem}")),
         }
     }
     if let Some(service) = &service {
