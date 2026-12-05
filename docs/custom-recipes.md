@@ -195,3 +195,70 @@ take effect. The catalog leaves it out and offers a documented way instead:
 tick *Sync the clock after applying* on the Time and language page, and the
 clock is set from the internet each time Windows starts. Without a network
 at start, the clock stays off until the sync is tried again.
+
+## Turn off Multicast DNS (mDNS)
+
+Stops Windows from using Multicast DNS for local name resolution.
+
+```toml
+[[custom]]
+id = "custom.mdns-off"
+title = "Turn off Multicast DNS (mDNS)"
+action = { registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Services\Dnscache\Parameters', name = "EnableMDNS", data = { dword = 0 } } }
+```
+
+No primary Microsoft documentation page specifies the `EnableMDNS` value under
+`Dnscache\Parameters` and what `0` does, so it stays out of the catalog. Devices
+on the local network that rely on `.local` mDNS names stop resolving when it is
+off. Restart for the change to take effect.
+
+## Turn off Windows Script Host
+
+Blocks `.vbs`, `.js` and `.wsf` scripts from running through `wscript.exe` and
+`cscript.exe`.
+
+```toml
+[[custom]]
+id = "custom.windows-script-host-off"
+title = "Turn off Windows Script Host"
+action = { registry = { scope = "machine", key = 'SOFTWARE\Microsoft\Windows Script Host\Settings', name = "Enabled", data = { dword = 0 } } }
+```
+
+No current Microsoft Learn page documents `Windows Script Host\Settings\Enabled`
+as a supported registry policy, so it is a custom recipe rather than a catalog
+entry. Legitimate installers or admin scripts that run `.vbs` or `.js` files
+through Windows Script Host fail while this is on.
+
+## Turn off the WebClient service
+
+Stops the WebDAV client service so Windows doesn't respond to WebDAV share
+requests over HTTP.
+
+```toml
+[[custom]]
+id = "custom.webclient-service-off"
+title = "Turn off the WebClient service"
+action = { service = { service = "WebClient", start = "disabled" } }
+```
+
+Microsoft's system-services hardening guide doesn't give guidance on disabling
+`WebClient` on Windows clients, so it stays out of the catalog. WebDAV network
+drives stop working while the service is disabled. Restart for the service to
+stop.
+
+## Turn on SEHOP system-wide
+
+Enforces Structured Exception Handling Overwrite Protection (SEHOP) globally.
+
+```toml
+[[custom]]
+id = "custom.sehop-on"
+title = "Turn on SEHOP system-wide"
+action = { registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\Session Manager\kernel', name = "DisableExceptionChainValidation", data = { dword = 0 } } }
+```
+
+No current Microsoft Learn page documents `DisableExceptionChainValidation` and
+its values directly (Microsoft's current guidance configures SEHOP through
+Exploit Protection and `Set-ProcessMitigation`), so it stays out of the catalog.
+Very old 32-bit programs that use custom exception chains may fail to start.
+Restart for the change to take effect.

@@ -109,6 +109,52 @@ summary = "Windows n'applique plus ses atténuations pour les vulnérabilités d
 risk = "Les programmes qui s'exécutent sur ce PC, y compris les programmes malveillants, peuvent lire de la mémoire à laquelle ils ne devraient pas avoir accès, comme les mots de passe et les clés d'autres programmes ou du noyau, par des attaques par canal auxiliaire sur le processeur."
 
 [[tweak]]
+id = "security.print-spooler-remote"
+title = "Bloquer les connexions distantes au spouleur d'impression"
+summary = "Le spouleur d'impression n'accepte plus les connexions distantes et n'autorise plus le partage de nouvelles imprimantes. L'impression locale continue de fonctionner."
+side-effects = "Les autres PC ne peuvent plus imprimer via les partages hébergés sur ce PC, et vous ne pouvez plus y partager de nouvelles imprimantes."
+
+[[tweak]]
+id = "security.smb-client-encryption"
+title = "Exiger le chiffrement SMB pour les connexions sortantes"
+summary = "Ce PC refuse d'utiliser les partages SMB sur des serveurs qui ne chiffrent pas le trafic avec SMB 3."
+side-effects = "Les serveurs de fichiers et les NAS qui ne prennent pas en charge le chiffrement SMB 3 ne sont plus accessibles."
+
+[[tweak]]
+id = "security.credential-guard"
+title = "Activer Credential Guard"
+summary = "Windows isole les secrets de connexion grâce à la sécurité basée sur la virtualisation afin que des programmes malveillants dotés de droits administrateur ne puissent pas les lire directement."
+side-effects = "Certaines configurations Wi-Fi, VPN ou de délégation Kerberos anciennes reposant sur NTLMv1 ou une délégation sans contrainte peuvent cesser de fonctionner."
+
+[[tweak]]
+id = "security.defender-pua"
+title = "Bloquer les applications potentiellement indésirables dans Microsoft Defender"
+summary = "Microsoft Defender Antivirus bloque les applications potentiellement indésirables comme les logiciels publicitaires lors de leur téléchargement ou installation."
+side-effects = "Microsoft Defender peut bloquer des programmes d'installation incluant des offres publicitaires ou facultatives. La protection contre les falsifications de Windows ou un antivirus tiers peut ignorer ou refuser la modification."
+
+[[tweak]]
+id = "security.defender-network-protection"
+title = "Activer la protection réseau de Microsoft Defender"
+summary = "Microsoft Defender empêche les applications de ce PC de se connecter à des domaines connus d'hameçonnage, d'exploitation ou de logiciels malveillants."
+side-effects = "Les connexions vers les domaines signalés sont bloquées pour toutes les applications. La protection contre les falsifications de Windows ou un antivirus tiers peut ignorer ou refuser la modification."
+
+[[tweak]]
+id = "security.restrict-anonymous-sam"
+title = "Bloquer l'énumération anonyme des comptes locaux"
+summary = "Les connexions réseau anonymes ne peuvent pas lister les comptes d'utilisateurs et les groupes de ce PC."
+
+[[tweak]]
+id = "security.no-lm-hash"
+title = "Arrêter le stockage des hachages de mot de passe LAN Manager"
+summary = "Windows ne stocke plus de hachages faibles LAN Manager (LM) lors d'un changement de mot de passe."
+side-effects = "Les très anciens systèmes exigeant l'authentification LM ne peuvent plus s'authentifier après un changement de mot de passe."
+
+[[tweak]]
+id = "security.block-always-install-elevated"
+title = "Bloquer les paquets Windows Installer élevés"
+summary = "Windows Installer n'exécute jamais de paquets avec des privilèges système pour les utilisateurs standard."
+
+[[tweak]]
 id = "security.audit-secure-boot"
 title = "Vérifier que le Démarrage sécurisé est activé"
 summary = "Indique si le Démarrage sécurisé est activé. Windows ne peut pas l'activer, il est donc seulement vérifié. Modifiez-le dans les paramètres du BIOS."
