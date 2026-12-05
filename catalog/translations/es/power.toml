@@ -27,7 +27,7 @@ side-effects = "Mayor consumo en reposo y más calor mientras está conectado."
 [[tweak]]
 id = "power.nvme-idle-timeout-ac"
 title = "Retrasar el reposo NVMe a 60 segundos con el PC conectado"
-summary = "Las unidades NVMe esperan 60 segundos antes de pasar a un estado inactivo de bajo consumo mientras el PC está conectado, reduciendo la latencia al reactivarse."
+summary = "Las unidades NVMe siguen activas 60 segundos después de su última lectura o escritura antes de pasar a un estado inactivo de bajo consumo mientras el PC está conectado."
 side-effects = "Las unidades NVMe consumen más energía en reposo y pueden calentarse más mientras el PC está conectado."
 
 [[tweak]]

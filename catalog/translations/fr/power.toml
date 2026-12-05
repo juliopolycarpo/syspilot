@@ -27,7 +27,7 @@ side-effects = "Consommation et chaleur plus élevées au repos quand le PC est 
 [[tweak]]
 id = "power.nvme-idle-timeout-ac"
 title = "Retarder la veille NVMe à 60 secondes sur secteur"
-summary = "Les disques NVMe attendent 60 secondes avant d'entrer en veille basse consommation quand le PC est sur secteur, réduisant la latence au réveil."
+summary = "Les disques NVMe restent actifs 60 secondes après leur dernière lecture ou écriture avant d'entrer en veille basse consommation quand le PC est sur secteur."
 side-effects = "Les disques NVMe consomment davantage au repos et peuvent chauffer plus quand le PC est sur secteur."
 
 [[tweak]]

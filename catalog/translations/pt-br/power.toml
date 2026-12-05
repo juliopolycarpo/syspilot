@@ -27,7 +27,7 @@ side-effects = "Maior consumo de energia em repouso e mais calor enquanto o PC e
 [[tweak]]
 id = "power.nvme-idle-timeout-ac"
 title = "Adiar a suspensão ociosa de NVMe para 60 segundos na tomada"
-summary = "Unidades NVMe aguardam 60 segundos antes de entrar em modo ocioso de baixa energia enquanto o PC está na tomada, reduzindo a latência ao acordar."
+summary = "Unidades NVMe continuam ativas por 60 segundos após a última leitura ou gravação antes de entrar em modo ocioso de baixa energia enquanto o PC está na tomada."
 side-effects = "Unidades NVMe consomem mais energia em repouso e podem esquentar mais enquanto o PC está na tomada."
 
 [[tweak]]
