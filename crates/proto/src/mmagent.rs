@@ -1,5 +1,5 @@
 //! Windows memory management (`MMAgent`): prefetching, application
-//! prelaunch, memory compression, Operation Recorder API and page combining.
+//! prelaunch, memory compression, the operation recorder and page combining.
 //!
 //! These are the user's own values, like the power and time-and-language
 //! options: the service reports what `Get-MMAgent` finds in an
@@ -186,9 +186,9 @@ impl MmAgentPart {
             Self::ApplicationLaunchPrefetching => "application launch prefetching",
             Self::ApplicationPreLaunch => "application prelaunch",
             Self::MemoryCompression => "memory compression",
-            Self::OperationApi => "Operation Recorder API",
+            Self::OperationApi => "operation recorder",
             Self::PageCombining => "page combining",
-            Self::MaxOperationApiFiles => "maximum Operation Recorder files",
+            Self::MaxOperationApiFiles => "maximum operation recorder files",
         }
     }
 }
@@ -363,6 +363,33 @@ mod tests {
             current.differing_parts(&target),
             vec![MmAgentPart::MemoryCompression, MmAgentPart::MaxOperationApiFiles],
             "(differing parts): expected only MemoryCompression and MaxOperationApiFiles"
+        );
+    }
+
+    /// History lines put the names mid-sentence, in the glossary's words.
+    #[test]
+    fn part_names_are_lower_case_and_distinct() {
+        let parts = [
+            MmAgentPart::ApplicationLaunchPrefetching,
+            MmAgentPart::ApplicationPreLaunch,
+            MmAgentPart::MemoryCompression,
+            MmAgentPart::OperationApi,
+            MmAgentPart::PageCombining,
+            MmAgentPart::MaxOperationApiFiles,
+        ];
+        let names: Vec<&str> = parts.iter().map(|part| part.english()).collect();
+        for name in &names {
+            assert_eq!(
+                *name,
+                name.to_lowercase(),
+                "(part name): expected lower case | received: {name:?}"
+            );
+        }
+        let distinct: std::collections::HashSet<_> = names.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            names.len(),
+            "(part names): expected six distinct names | received: {names:?}"
         );
     }
 }
