@@ -1606,7 +1606,7 @@ mod tests {
             told(&mut keeper),
             [(
                 HistoryKind::Restored,
-                "Put back the languages and keyboards after something else changed them".into()
+                "Put back the languages and keyboards after something else made a change".into()
             )],
             "(history): expected one restored line once the job ended"
         );
@@ -1680,11 +1680,11 @@ mod tests {
             [
                 (
                     HistoryKind::Restored,
-                    "Put back the regional format after something else changed them".into()
+                    "Put back the regional format after something else made a change".into()
                 ),
                 (
                     HistoryKind::Restored,
-                    "Put back the country or region after something else changed them".into()
+                    "Put back the country or region after something else made a change".into()
                 ),
             ],
             "(history): expected a restored line for each job, with the same cause"
@@ -1786,7 +1786,7 @@ mod tests {
             "(held back): expected after {CONTEST_THRESHOLD} restores in a minute"
         );
         let restored = |what: &str| {
-            (HistoryKind::Restored, format!("Put back {what} after something else changed them"))
+            (HistoryKind::Restored, format!("Put back {what} after something else made a change"))
         };
         assert_eq!(
             told(&mut keeper),

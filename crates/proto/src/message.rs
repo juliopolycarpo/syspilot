@@ -1151,7 +1151,7 @@ pub enum HistoryCause {
     Wake,
     /// Someone signed in.
     SignIn,
-    /// Something else changed them.
+    /// Something else made a change.
     ChangedElsewhere,
 }
 
@@ -1161,7 +1161,7 @@ impl std::fmt::Display for HistoryCause {
             Self::Restart => "after a restart",
             Self::Wake => "after the PC woke up",
             Self::SignIn => "after someone signed in",
-            Self::ChangedElsewhere => "after something else changed them",
+            Self::ChangedElsewhere => "after something else made a change",
         })
     }
 }
