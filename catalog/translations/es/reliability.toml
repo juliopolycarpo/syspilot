@@ -67,3 +67,27 @@ side-effects = "Cada vez que una aplicación deja de funcionar, se escribe un ar
 id = "reliability.disk-failure-prediction"
 title = "Mantener actualizada la predicción de fallos de disco"
 summary = "Windows sigue descargando actualizaciones del modelo que usa para predecir que un disco de almacenamiento está a punto de fallar."
+
+[[tweak]]
+id = "reliability.update-no-optional-content"
+title = "Desactivar las actualizaciones opcionales de Windows"
+summary = "Windows deja de instalar actualizaciones opcionales que no son de seguridad y despliegues graduales de funciones, pero mantiene las actualizaciones de seguridad habituales."
+side-effects = "Las actualizaciones opcionales de vista previa y las funciones anticipadas no se ofrecen automáticamente. No tiene efecto en las ediciones Home."
+
+[[tweak]]
+id = "reliability.update-defer-feature"
+title = "Aplazar las actualizaciones de funciones de Windows 30 días"
+summary = "Las grandes actualizaciones de funciones de Windows esperan 30 días antes de ofrecerse, mientras que las actualizaciones mensuales de seguridad y calidad siguen llegando a tiempo."
+side-effects = "Las versiones principales de Windows llegan 30 días después de que Microsoft las publique. No tiene efecto en las ediciones Home."
+
+[[tweak]]
+id = "reliability.periodic-registry-backup"
+title = "Activar las copias de seguridad periódicas del Registro"
+summary = "Windows guarda copias de seguridad automáticas de los subárboles del Registro del sistema en la carpeta RegBack para la recuperación sin conexión."
+side-effects = 'Usa espacio adicional en disco en la carpeta Windows\System32\config\RegBack.'
+
+[[tweak]]
+id = "reliability.no-auto-restart-signon"
+title = "Detener el inicio de sesión automático tras reiniciar por actualización"
+summary = "Después de reiniciar por actualizaciones, Windows espera en la pantalla de inicio de sesión en lugar de iniciar sesión con el último usuario y bloquearla."
+side-effects = "La configuración de la actualización solo termina cuando vuelves a iniciar sesión. No tiene efecto en las ediciones Home."

@@ -67,3 +67,27 @@ side-effects = "Chaque plantage écrit un fichier aussi gros que la mémoire de 
 id = "reliability.disk-failure-prediction"
 title = "Maintenir à jour la prédiction des pannes de disque"
 summary = "Windows continue de télécharger les mises à jour du modèle qu'il utilise pour prédire qu'un disque de stockage va tomber en panne."
+
+[[tweak]]
+id = "reliability.update-no-optional-content"
+title = "Désactiver les mises à jour facultatives de Windows"
+summary = "Windows cesse d'installer les mises à jour facultatives hors sécurité et les déploiements progressifs de fonctionnalités, tout en conservant les mises à jour de sécurité habituelles."
+side-effects = "Les mises à jour d'aperçu facultatives et les nouveautés anticipées ne sont plus proposées automatiquement. Sans effet sur les éditions Famille."
+
+[[tweak]]
+id = "reliability.update-defer-feature"
+title = "Différer les mises à jour de fonctionnalités Windows de 30 jours"
+summary = "Les mises à jour majeures de fonctionnalités Windows attendent 30 jours avant d'être proposées, tandis que les mises à jour mensuelles de sécurité et de qualité continuent d'arriver à temps."
+side-effects = "Les versions majeures de Windows arrivent 30 jours après leur publication par Microsoft. Sans effet sur les éditions Famille."
+
+[[tweak]]
+id = "reliability.periodic-registry-backup"
+title = "Activer les sauvegardes périodiques du Registre"
+summary = "Windows enregistre automatiquement des sauvegardes des ruches du Registre système dans le dossier RegBack pour la récupération hors ligne."
+side-effects = "Utilise de l'espace disque supplémentaire dans le dossier Windows\\System32\\config\\RegBack."
+
+[[tweak]]
+id = "reliability.no-auto-restart-signon"
+title = "Arrêter la connexion automatique après un redémarrage pour mise à jour"
+summary = "Après un redémarrage lié aux mises à jour, Windows attend sur l'écran de connexion au lieu de reconnecter le dernier utilisateur et de verrouiller la session."
+side-effects = "La fin de l'installation des mises à jour attend votre prochaine connexion. Sans effet sur les éditions Famille."
