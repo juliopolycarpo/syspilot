@@ -300,6 +300,7 @@ name = "syspilot-svc"
 version = "0.6.0"
 dependencies = [
  "miniz_oxide",
+ "postcard",
  "syspilot-engine",
  "syspilot-hw",
  "syspilot-pawnio",
