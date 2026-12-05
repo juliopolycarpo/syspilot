@@ -84,15 +84,18 @@ pub struct MmAgentOutcome {
 
 /// Starts `MMAgent` jobs without blocking the event loop.
 pub trait MmAgentRunner {
-    /// Starts `job` without waiting for it.
-    fn start(&mut self, job: MmAgentJob);
+    /// Starts `job` without waiting for it. `false` when the runner starts
+    /// no jobs at all, so none is waited for.
+    fn start(&mut self, job: MmAgentJob) -> bool;
 }
 
 /// A runner that starts no job, used when putting tweaks back on uninstall.
 pub struct NoMmAgentRunner;
 
 impl MmAgentRunner for NoMmAgentRunner {
-    fn start(&mut self, _job: MmAgentJob) {}
+    fn start(&mut self, _job: MmAgentJob) -> bool {
+        false
+    }
 }
 
 /// What the keeper did on its own that belongs in the history under
@@ -425,8 +428,10 @@ impl MmAgentKeeper {
 
     fn dispatch(&mut self, job: MmAgentJob) {
         if self.in_flight.is_none() {
-            self.in_flight = Some(job.clone());
-            self.runner.start(job);
+            // A job nobody runs would leave the keeper busy for good.
+            if self.runner.start(job.clone()) {
+                self.in_flight = Some(job);
+            }
         } else if !(job == MmAgentJob::Read
             && matches!(self.queued_job, Some(MmAgentJob::Apply(_))))
         {
@@ -460,8 +465,9 @@ mod fake {
     }
 
     impl MmAgentRunner for FakeMmAgentRunner {
-        fn start(&mut self, job: MmAgentJob) {
+        fn start(&mut self, job: MmAgentJob) -> bool {
             self.started.borrow_mut().push(job);
+            true
         }
     }
 }
@@ -491,7 +497,12 @@ mod tests {
         let mut config = MmAgentConfig::default();
 
         keeper.ensure_read();
-        assert_eq!(runner.started(), vec![MmAgentJob::Read]);
+        let started = runner.started();
+        assert_eq!(
+            started,
+            vec![MmAgentJob::Read],
+            "(first status): expected one read | received: {started:?}"
+        );
 
         let now = Instant::now();
         keeper.finished(
@@ -501,14 +512,20 @@ mod tests {
         );
 
         keeper.change(&mut config, MmAgentChange::Keep(true)).unwrap();
-        assert!(config.enforce);
-        assert_eq!(config.max_operation_api_files, Some(512));
-        assert!(!keeper.watches(&config).is_empty());
+        assert!(
+            config.enforce && config.max_operation_api_files == Some(512),
+            "(keep): expected the values read kept | received: {config:?}"
+        );
+        let watches = keeper.watches(&config);
+        assert!(!watches.is_empty(), "(keep): expected the key watched | received: none");
 
         keeper.change(&mut config, MmAgentChange::Keep(false)).unwrap();
-        assert!(!config.enforce);
-        assert!(!config.has_any_value());
-        assert!(keeper.watches(&config).is_empty());
+        assert!(
+            !config.enforce && !config.has_any_value(),
+            "(stop keeping): expected nothing kept | received: {config:?}"
+        );
+        let watches = keeper.watches(&config);
+        assert!(watches.is_empty(), "(stop keeping): expected no watch | received: {watches:?}");
     }
 
     #[test]
@@ -525,7 +542,11 @@ mod tests {
         );
 
         keeper.change(&mut config, MmAgentChange::MemoryCompression(false)).unwrap();
-        assert_eq!(config.memory_compression, Some(false));
+        assert_eq!(
+            config.memory_compression,
+            Some(false),
+            "(kept change): expected memory compression off kept | received: {config:?}"
+        );
 
         let mut expected = initial;
         expected.memory_compression = false;
@@ -574,14 +595,21 @@ mod tests {
                     }]
                 );
             } else {
-                assert_eq!(events, vec![MmAgentEvent::HeldBack]);
-                assert!(keeper.status().held_back);
+                assert_eq!(
+                    events,
+                    vec![MmAgentEvent::HeldBack],
+                    "(change {step}): expected held back | received: {events:?}"
+                );
+                assert!(
+                    keeper.status().held_back,
+                    "(change {step}): expected the status held back"
+                );
             }
         }
 
         // ApplyAgain clears held_back.
         keeper.apply_again(&config);
-        assert!(!keeper.status().held_back);
+        assert!(!keeper.status().held_back, "(apply again): expected holding back ended");
     }
 
     /// A started keeper with `settings` read and kept.
@@ -788,8 +816,17 @@ mod tests {
             Instant::now(),
         );
         let expected = MmAgentProblem::ReadFailed(MmAgentFailure::TimedOut { seconds: 60 });
-        assert_eq!(events, vec![MmAgentEvent::Problems(vec![expected.clone()])]);
-        assert_eq!(keeper.status().problems, vec![expected]);
+        assert_eq!(
+            events,
+            vec![MmAgentEvent::Problems(vec![expected.clone()])],
+            "(read timed out): expected the problem reported | received: {events:?}"
+        );
+        let problems = keeper.status().problems;
+        assert_eq!(
+            problems,
+            vec![expected],
+            "(read timed out): expected the problem in the status | received: {problems:?}"
+        );
     }
 
     #[test]
@@ -804,10 +841,15 @@ mod tests {
             key: PREFETCH_PARAMETERS_KEY.to_owned(),
             subtree: false,
         };
-        assert!(keeper.watched(&config, &spec));
+        assert!(keeper.watched(&config, &spec), "(kept): expected {spec:?} watched");
 
         keeper.trigger(&config, MmAgentTrigger::Boot);
-        assert_eq!(runner.started(), vec![MmAgentJob::Read]);
+        let started = runner.started();
+        assert_eq!(
+            started,
+            vec![MmAgentJob::Read],
+            "(Boot): expected one read | received: {started:?}"
+        );
         keeper.finished(
             &mut config,
             MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings()) },
@@ -815,7 +857,8 @@ mod tests {
         );
 
         keeper.trigger(&config, MmAgentTrigger::Resume);
-        assert_eq!(runner.started().len(), 2);
+        let started = runner.started();
+        assert_eq!(started.len(), 2, "(Resume): expected a second read | received: {started:?}");
         keeper.finished(
             &mut config,
             MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings()) },
@@ -823,9 +866,24 @@ mod tests {
         );
 
         keeper.refresh(Instant::now() + REFRESH_AFTER);
-        assert_eq!(runner.started().len(), 3);
+        let started = runner.started();
+        assert_eq!(
+            started.len(),
+            3,
+            "(Boot, Resume, refresh): expected three reads | received: {started:?}"
+        );
+    }
 
-        let mut no_runner = NoMmAgentRunner;
-        no_runner.start(MmAgentJob::Read);
+    #[test]
+    fn a_keeper_without_a_runner_is_never_busy() {
+        let mut keeper = MmAgentKeeper::new(Box::new(NoMmAgentRunner));
+        let mut config = MmAgentConfig::default();
+        keeper.ensure_read();
+        keeper.change(&mut config, MmAgentChange::Keep(true)).unwrap();
+        let status = keeper.status();
+        assert!(
+            !status.busy,
+            "(no runner, read asked for): expected not busy | received: {status:?}"
+        );
     }
 }

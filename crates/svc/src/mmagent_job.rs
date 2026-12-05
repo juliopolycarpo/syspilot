@@ -162,22 +162,34 @@ pub fn run_job(
 /// [`Event::MmAgentFinished`] to `queue`.
 pub struct ProcessMmAgentRunner {
     queue: Arc<EventQueue>,
+    launcher: Arc<dyn Launcher + Send + Sync>,
 }
 
 impl ProcessMmAgentRunner {
-    /// A runner that reports outcomes to `queue`.
+    /// A runner that starts Windows PowerShell and reports outcomes to
+    /// `queue`.
     pub fn new(queue: Arc<EventQueue>) -> Self {
-        Self { queue }
+        Self::with_launcher(queue, Arc::new(WinLauncher))
+    }
+
+    /// A runner that starts its jobs through `launcher`.
+    pub fn with_launcher(
+        queue: Arc<EventQueue>,
+        launcher: Arc<dyn Launcher + Send + Sync>,
+    ) -> Self {
+        Self { queue, launcher }
     }
 }
 
 impl MmAgentRunner for ProcessMmAgentRunner {
-    fn start(&mut self, job: MmAgentJob) {
+    fn start(&mut self, job: MmAgentJob) -> bool {
         let queue = Arc::clone(&self.queue);
+        let launcher = Arc::clone(&self.launcher);
         std::thread::spawn(move || {
-            let result = run_job(&job, &WinLauncher);
+            let result = run_job(&job, launcher.as_ref());
             queue.push(Event::MmAgentFinished(MmAgentOutcome { job, result }));
         });
+        true
     }
 }
 
@@ -204,6 +216,36 @@ mod tests {
           OperationAPI=False\r\n\
           PageCombining=False\r\n\
           MaxOperationAPIFiles=512\r\n"
+    }
+
+    #[test]
+    fn the_runner_reports_how_a_job_ended_through_the_queue() {
+        let queue = EventQueue::new().unwrap();
+        let launcher = FakeLauncher::default();
+        let program = r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe";
+        launcher.script_output(program, Ok((0, sample_stdout().to_vec())));
+        let mut runner =
+            ProcessMmAgentRunner::with_launcher(Arc::clone(&queue), Arc::new(launcher.clone()));
+        assert!(runner.start(MmAgentJob::Read), "(start): expected the job to be taken");
+
+        let outcome =
+            crate::testing::wait_for_event(&queue, crate::testing::EVENT_PATIENCE, |event| {
+                match event {
+                    Event::MmAgentFinished(outcome) => Some(outcome),
+                    _ => None,
+                }
+            });
+        let expected = MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings()) };
+        assert_eq!(
+            outcome,
+            Some(expected),
+            "(read through the fake launcher): expected the parsed settings | received: {outcome:?}"
+        );
+        let launched = launcher.launched();
+        assert!(
+            launched.len() == 1 && launched[0].run_as == RunAs::System,
+            "(read): expected one run as LocalSystem | received: {launched:?}"
+        );
     }
 
     #[test]
@@ -239,12 +281,30 @@ mod tests {
         settings.memory_compression = false;
         settings.max_operation_api_files = 1024;
         let script = apply_script(&settings);
-        assert!(script.contains("Enable-MMAgent -ApplicationLaunchPrefetching"));
-        assert!(script.contains("Enable-MMAgent -ApplicationPreLaunch"));
-        assert!(script.contains("Disable-MMAgent -MemoryCompression"));
-        assert!(script.contains("Disable-MMAgent -OperationAPI"));
-        assert!(script.contains("Disable-MMAgent -PageCombining"));
-        assert!(script.contains("Set-MMAgent -MaxOperationAPIFiles 1024"));
+        assert!(
+            script.contains("Enable-MMAgent -ApplicationLaunchPrefetching"),
+            "(apply script): expected Enable-MMAgent -ApplicationLaunchPrefetching | received: {script}"
+        );
+        assert!(
+            script.contains("Enable-MMAgent -ApplicationPreLaunch"),
+            "(apply script): expected Enable-MMAgent -ApplicationPreLaunch | received: {script}"
+        );
+        assert!(
+            script.contains("Disable-MMAgent -MemoryCompression"),
+            "(apply script): expected Disable-MMAgent -MemoryCompression | received: {script}"
+        );
+        assert!(
+            script.contains("Disable-MMAgent -OperationAPI"),
+            "(apply script): expected Disable-MMAgent -OperationAPI | received: {script}"
+        );
+        assert!(
+            script.contains("Disable-MMAgent -PageCombining"),
+            "(apply script): expected Disable-MMAgent -PageCombining | received: {script}"
+        );
+        assert!(
+            script.contains("Set-MMAgent -MaxOperationAPIFiles 1024"),
+            "(apply script): expected Set-MMAgent -MaxOperationAPIFiles 1024 | received: {script}"
+        );
     }
 
     #[test]
@@ -252,18 +312,30 @@ mod tests {
         let launcher = FakeLauncher::default();
         let program = r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe";
         launcher.script_output(program, Ok((0, sample_stdout().to_vec())));
-        assert_eq!(run_job(&MmAgentJob::Read, &launcher), Ok(sample_settings()));
+        let read = run_job(&MmAgentJob::Read, &launcher);
+        assert_eq!(
+            read,
+            Ok(sample_settings()),
+            "(exit 0): expected the settings | received: {read:?}"
+        );
 
         launcher.script_output(program, Ok((1, Vec::new())));
-        assert_eq!(run_job(&MmAgentJob::Read, &launcher), Err(MmAgentFailure::ExitCode(1)));
+        let failed = run_job(&MmAgentJob::Read, &launcher);
+        assert_eq!(
+            failed,
+            Err(MmAgentFailure::ExitCode(1)),
+            "(exit 1): expected ExitCode(1) | received: {failed:?}"
+        );
 
         launcher.script_output(
             program,
             Err(OsError::new(OsErrorKind::Timeout, "powershell timed out", 258)),
         );
+        let timed_out = run_job(&MmAgentJob::Read, &launcher);
         assert_eq!(
-            run_job(&MmAgentJob::Read, &launcher),
-            Err(MmAgentFailure::TimedOut { seconds: 60 })
+            timed_out,
+            Err(MmAgentFailure::TimedOut { seconds: 60 }),
+            "(launcher timeout): expected TimedOut after 60 s | received: {timed_out:?}"
         );
     }
 }
