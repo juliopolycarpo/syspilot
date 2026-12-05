@@ -3692,3 +3692,25 @@ value under the Superfetch, `Memory Management` or `SysMain` keys, so a change
 to it made elsewhere is still found only at the next start or wake. Operation
 recorder and application launch prefetching couldn't be changed on that
 build at all (#534).
+
+## 94. A memory management setting Windows refuses is reported, not retried
+
+**Decision.** The apply script catches error 50 ("The request is not
+supported") per setting and reports it; the service turns it into
+`MmAgentProblem::Unsupported`, keeps it in the status, and leaves that
+setting out when it puts kept settings back, until it restarts. The app
+disables the switch, or the maximum files box, with a line saying why. Any other error still fails
+the whole job. A put-back history line names only the settings the `Apply`
+says it changed.
+
+**Why.** Build 26300 refuses `-OperationAPI` and
+`-ApplicationLaunchPrefetching` with error 50 while `Get-MMAgent` reports
+both on (#534). Before, the page showed "PowerShell exited with 1", and a
+kept value of either was tried again, and failed again, on every change of
+the Superfetch key (decision 93). A read during the SysMain restart an
+outside `Disable-MMAgent` causes saw every switch off, and the history said
+all five were put back when one was.
+
+**Cost.** Protocol version 24. A Windows update that starts accepting the
+setting is noticed at the next start of the service, not before. The
+earlier history lines that overstate a put-back stay as they are.
