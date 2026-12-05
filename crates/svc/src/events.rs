@@ -67,6 +67,8 @@ pub enum Event {
     TuningFinished(crate::tuning::Outcome),
     /// A time and language job ended.
     RegionFinished(crate::region::RegionOutcome),
+    /// An `MMAgent` job ended.
+    MmAgentFinished(crate::mmagent::MmAgentOutcome),
     /// A look at the machine that the hardware had put off has ended: the
     /// requests parked for it can be asked again.
     LookEnded,

@@ -9,6 +9,7 @@ use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, Event, FanAvailability, FanPhase, FanStatus,
     HistoryEvent, HistoryKind, Request, ServiceStatus, SystemInfo, UpdateState, UpdateStatus,
 };
+use syspilot_proto::mmagent::{MmAgentPart, MmAgentStatus};
 use syspilot_proto::power::{PowerStatus, fast_startup_in_effect};
 use syspilot_proto::profile::{Profile, UpdateMode};
 use syspilot_proto::region::RegionStatus;
@@ -331,6 +332,7 @@ pub fn render_status(status: &ServiceStatus) -> String {
     out.push_str(&tuning_section(&status.tuning));
     out.push_str(&power_section(&status.power));
     out.push_str(&region_section(&status.region));
+    out.push_str(&mmagent_section(&status.mmagent));
     if !status.problems.is_empty() {
         out.push_str("Problems\n");
     }
@@ -463,6 +465,63 @@ fn region_section(region: &RegionStatus) -> String {
         let _ = writeln!(out, "  ! The clock couldn't be synced. {failure}");
     }
     for problem in &region.problems {
+        let _ = writeln!(out, "  ! {problem}");
+    }
+    out
+}
+
+/// What the status says about memory management (`MMAgent`): all six
+/// `Get-MMAgent` settings, held-back state and problems. Empty when nothing
+/// has been read and nothing is running or wrong.
+fn mmagent_section(mmagent: &MmAgentStatus) -> String {
+    if mmagent.values.is_none()
+        && !mmagent.busy
+        && !mmagent.held_back
+        && mmagent.problems.is_empty()
+    {
+        return String::new();
+    }
+    let mut out = "Memory management\n".to_owned();
+    match &mmagent.values {
+        Some(values) => {
+            // Named as the history names them, with a capital.
+            let rows = [
+                (
+                    MmAgentPart::ApplicationLaunchPrefetching,
+                    on_off(Some(values.application_launch_prefetching)).to_owned(),
+                ),
+                (
+                    MmAgentPart::ApplicationPreLaunch,
+                    on_off(Some(values.application_pre_launch)).to_owned(),
+                ),
+                (
+                    MmAgentPart::MemoryCompression,
+                    on_off(Some(values.memory_compression)).to_owned(),
+                ),
+                (MmAgentPart::OperationApi, on_off(Some(values.operation_api)).to_owned()),
+                (MmAgentPart::PageCombining, on_off(Some(values.page_combining)).to_owned()),
+                (MmAgentPart::MaxOperationApiFiles, values.max_operation_api_files.to_string()),
+            ];
+            for (part, value) in rows {
+                let mut letters = part.english().chars();
+                let name: String = letters
+                    .next()
+                    .map(|first| first.to_uppercase().chain(letters).collect())
+                    .unwrap_or_default();
+                let _ = writeln!(out, "  {name:<34}{value}");
+            }
+        }
+        None if mmagent.busy => {
+            let _ = writeln!(out, "  Reading...");
+        }
+        None => {
+            let _ = writeln!(out, "  Unknown");
+        }
+    }
+    if mmagent.held_back {
+        let _ = writeln!(out, "  ! {}", syspilot_proto::mmagent::HELD_BACK_TEXT);
+    }
+    for problem in &mmagent.problems {
         let _ = writeln!(out, "  ! {problem}");
     }
     out
@@ -1051,6 +1110,51 @@ mod tests {
         assert_eq!(human_duration(125), "2m 5s");
         assert_eq!(human_duration(2 * 3600 + 300), "2h 5m");
         assert_eq!(human_duration(3 * 86_400 + 4 * 3600 + 59), "3d 4h");
+    }
+
+    #[test]
+    fn mmagent_section_formats_values_and_problems() {
+        let reading = mmagent_section(&MmAgentStatus { busy: true, ..MmAgentStatus::default() });
+        assert!(
+            reading.contains("Reading..."),
+            "(busy, nothing read): expected Reading... | received: {reading}"
+        );
+
+        let populated = mmagent_section(&MmAgentStatus {
+            values: Some(syspilot_proto::mmagent::MmAgentSettings {
+                application_launch_prefetching: true,
+                application_pre_launch: false,
+                memory_compression: true,
+                operation_api: true,
+                page_combining: false,
+                max_operation_api_files: 256,
+            }),
+            busy: false,
+            held_back: true,
+            problems: vec![syspilot_proto::mmagent::MmAgentProblem::ReadFailed(
+                syspilot_proto::mmagent::MmAgentFailure::BadOutput,
+            )],
+        });
+        let files = &MmAgentPart::MaxOperationApiFiles.english()[1..];
+        assert!(
+            populated.lines().any(|line| line.contains(files) && line.ends_with("256")),
+            "(values read): expected a line naming {files:?} with 256 | received: {populated}"
+        );
+        assert!(
+            populated
+                .lines()
+                .any(|line| line.trim_start().starts_with("Memory compression")
+                    && line.ends_with("on")),
+            "(values read): expected memory compression on, with a capital | received: {populated}"
+        );
+        assert!(
+            populated.contains(syspilot_proto::mmagent::HELD_BACK_TEXT),
+            "(held back): expected the held-back text | received: {populated}"
+        );
+        assert!(
+            populated.contains("Couldn't read memory management settings"),
+            "(read failed): expected the problem | received: {populated}"
+        );
     }
 
     fn status() -> ServiceStatus {
