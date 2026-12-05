@@ -678,7 +678,7 @@ fn installed_service_enforces_restores_and_uninstalls_without_a_trace() {
     assert!(history.contains("restored") && history.contains("contested"), "{history}");
 
     let removed = succeed(&instance, &["uninstall"]);
-    assert!(removed.contains("service removed and settings restored"), "{removed}");
+    assert!(removed.contains("service removed and settings put back"), "{removed}");
     assert!(!machine.exists(), "the machine scratch key was not restored to absent");
     assert!(!user.exists(), "the user scratch key was not restored to absent");
     assert_eq!(command.read("FromCommand"), None, "the command's undo did not run");

@@ -497,17 +497,13 @@ pub fn uninstall(
                          They last until the machine restarts."
                     ));
                 }
-                if pending > 0 {
-                    notes.push(format!(
-                        "{pending} {} couldn't be put back now (they belong to users \
-                         who aren't signed in, or Windows refused the change).",
-                        crate::cli::plural(pending, "setting", "settings")
-                    ));
-                }
+                notes.extend(pending_note(pending));
             }
             Err(problem) => notes.push(format!("Settings weren't put back. {problem}")),
         }
     }
+    // Every note so far says something wasn't put back.
+    let all_put_back = notes.is_empty();
     if let Some(service) = &service {
         // SAFETY: `service` is valid.
         if unsafe { DeleteService(service.raw()) } == 0 {
@@ -525,18 +521,74 @@ pub fn uninstall(
     notes.extend(unremovable_data_note(&data));
     remove_user_preferences(instance, &profiles_root());
 
-    let summary = match (service.is_some(), keep_tweaks) {
-        (true, false) => "service removed and settings restored.",
-        (true, true) => "service removed. Settings were left as they are.",
-        (false, _) => "wasn't installed as a service.",
-    };
+    let summary = uninstall_summary(service.is_some(), keep_tweaks, all_put_back);
     notes.insert(0, format!("{} {summary}", instance.name()));
     Ok(notes.join("\n"))
+}
+
+/// The note for `pending` settings that couldn't be put back now, if any.
+fn pending_note(pending: usize) -> Option<String> {
+    match pending {
+        0 => None,
+        1 => Some(
+            "1 setting couldn't be put back now (it belongs to a user who isn't signed in, \
+             or Windows refused the change)."
+                .to_owned(),
+        ),
+        _ => Some(format!(
+            "{pending} settings couldn't be put back now (they belong to users who aren't \
+             signed in, or Windows refused the change)."
+        )),
+    }
+}
+
+/// The first line of what `uninstall` reports. It says the settings were
+/// put back only when `all_put_back`: otherwise the notes after it say
+/// what wasn't.
+fn uninstall_summary(removed_service: bool, keep_tweaks: bool, all_put_back: bool) -> &'static str {
+    match (removed_service, keep_tweaks) {
+        (true, false) if all_put_back => "service removed and settings put back.",
+        (true, false) => "service removed. Some settings weren't put back:",
+        (true, true) => "service removed. Settings were left as they are.",
+        (false, _) => "wasn't installed as a service.",
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression test: the summary said "settings restored" above the
+    /// notes that said some weren't.
+    #[test]
+    fn the_summary_says_settings_were_put_back_only_when_they_were() {
+        assert_eq!(uninstall_summary(true, false, true), "service removed and settings put back.");
+        assert_eq!(
+            uninstall_summary(true, false, false),
+            "service removed. Some settings weren't put back:"
+        );
+        assert_eq!(
+            uninstall_summary(true, true, true),
+            "service removed. Settings were left as they are."
+        );
+    }
+
+    /// Regression test: one pending setting read "1 setting(s) ... (they
+    /// belong to users ...)".
+    #[test]
+    fn a_pending_note_agrees_with_its_count() {
+        assert_eq!(pending_note(0), None);
+        let one = pending_note(1).unwrap_or_default();
+        assert!(
+            one.starts_with("1 setting couldn't") && one.contains("it belongs to a user"),
+            "{one}"
+        );
+        let three = pending_note(3).unwrap_or_default();
+        assert!(
+            three.starts_with("3 settings couldn't") && three.contains("they belong"),
+            "{three}"
+        );
+    }
     use crate::testing::make_junction;
 
     #[test]

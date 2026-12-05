@@ -96,10 +96,10 @@ Change (administrator):
 Service (administrator):
   install [--no-start]       Register this executable as a Windows service
   uninstall [--keep-tweaks] [--wait-for-processes]
-                             Restore all settings, then remove the service.
+                             Put back all settings, then remove the service.
                              --wait-for-processes also waits up to 10 s for
-                             SysPilot's programs in this folder to exit,
-                             ends any still running, before the data is
+                             SysPilot's programs in this folder to exit and
+                             ends any still running before the data is
                              deleted; the installer asks for it
   run                        Run in this console until Ctrl+C
 
