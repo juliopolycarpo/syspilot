@@ -98,7 +98,7 @@ information.
 | ---- | --- | --- |
 | Turn on, turn off | A tweak, a custom action, sensor recording, tuning of a device. | Enable, disable, activate, apply |
 | Apply again | Trying again with a tweak that isn't in place, tuning values that keep changing, are held back or failed, or power settings SysPilot stopped putting back. | Reapply, retry, force |
-| Keep these settings | The check box on the Power page: SysPilot applies the plans, their settings, hibernation and fast startup again and puts them back. Unticked, a change is made once. The Time and language page has one too, for the time zone, the clock settings and your language settings. | Enforce, lock |
+| Keep these settings | The check box on the Power page: SysPilot applies the plans, their settings, hibernation and fast startup again and puts them back. Unchecked, a change is made once. The Time and language page has one too, for the time zone, the clock settings and your language settings. | Enforce, lock |
 | Sync the clock | Setting the clock from a time server on the internet, as Windows' own "Sync now" does. *Sync the clock after applying* does it when Windows starts, the PC wakes up, a setting on the page is changed or put back, and the settings are applied again. | Resync, NTP update |
 | Keyboard | A keyboard layout used for a language, as Windows Settings calls it. The default keyboard is the one every app starts with. | Input method, layout, IME, input locale |
 | Regional format | How dates, times, numbers and money are written. | Culture, locale |
