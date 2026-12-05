@@ -258,6 +258,10 @@ pub enum MmAgentProblem {
     ReadFailed(MmAgentFailure),
     /// Applying or putting back settings failed.
     ApplyFailed(MmAgentFailure),
+    /// Windows refused to change these settings on this PC ("The request
+    /// is not supported", error 50), as build 26300 does for the operation
+    /// recorder and application launch prefetching. The others were applied.
+    Unsupported(Vec<MmAgentPart>),
 }
 
 impl fmt::Display for MmAgentProblem {
@@ -268,6 +272,15 @@ impl fmt::Display for MmAgentProblem {
             }
             Self::ApplyFailed(failure) => {
                 write!(f, "Couldn't apply memory management settings: {failure}.")
+            }
+            Self::Unsupported(parts) => {
+                let names: Vec<&str> = parts.iter().map(|part| part.english()).collect();
+                let list = match names.as_slice() {
+                    [] => String::new(),
+                    [only] => (*only).to_owned(),
+                    [first @ .., last] => format!("{} and {last}", first.join(", ")),
+                };
+                write!(f, "Windows doesn't let SysPilot change {list} on this PC.")
             }
         }
     }

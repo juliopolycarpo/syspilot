@@ -3,7 +3,7 @@
 //! part of the profile.
 
 use syspilot_proto::mmagent::{
-    MAX_OPERATION_API_FILES, MIN_OPERATION_API_FILES, MmAgentConfig, MmAgentFailure,
+    MAX_OPERATION_API_FILES, MIN_OPERATION_API_FILES, MmAgentConfig, MmAgentFailure, MmAgentPart,
     MmAgentProblem, MmAgentSettings,
 };
 use syspilot_text::{Language, Text};
@@ -149,6 +149,7 @@ pub fn failure_text(failure: &MmAgentFailure, language: Language) -> String {
 /// `language`.
 pub fn problem_text(problem: &MmAgentProblem, language: Language) -> String {
     let (lead, failure) = match problem {
+        MmAgentProblem::Unsupported(parts) => return unsupported_text(parts, language),
         MmAgentProblem::ReadFailed(failure) => (
             language.pick(Text {
                 en: "SysPilot couldn't read the memory management settings.",
@@ -169,6 +170,24 @@ pub fn problem_text(problem: &MmAgentProblem, language: Language) -> String {
         ),
     };
     format!("{lead} {}", failure_text(failure, language))
+}
+
+/// The settings Windows wouldn't let SysPilot change, as a sentence in
+/// `language`.
+fn unsupported_text(parts: &[MmAgentPart], language: Language) -> String {
+    let names: Vec<&str> =
+        parts.iter().map(|part| syspilot_text::mmagent::part_name(*part, language)).collect();
+    let list = syspilot_text::format::list(language, &names);
+    match language {
+        Language::English => format!("Windows doesn't let SysPilot change {list} on this PC."),
+        Language::PortugueseBrazil => {
+            format!("O Windows não permite que o SysPilot altere {list} neste PC.")
+        }
+        Language::Spanish => format!("Windows no permite que SysPilot cambie {list} en este PC."),
+        Language::French => {
+            format!("Windows ne permet pas à SysPilot de modifier {list} sur ce PC.")
+        }
+    }
 }
 
 /// Every problem of `problems` as sentences in `language`, or `None` when
@@ -361,7 +380,30 @@ mod tests {
             MmAgentProblem::ReadFailed(MmAgentFailure::NotStarted(denied)),
             MmAgentProblem::ApplyFailed(MmAgentFailure::ExitCode(1)),
             MmAgentProblem::ApplyFailed(MmAgentFailure::BadOutput),
+            MmAgentProblem::Unsupported(vec![
+                MmAgentPart::OperationApi,
+                MmAgentPart::ApplicationLaunchPrefetching,
+            ]),
         ]
+    }
+
+    #[test]
+    fn unsupported_settings_are_named_with_their_articles() {
+        let problem = MmAgentProblem::Unsupported(vec![
+            MmAgentPart::OperationApi,
+            MmAgentPart::ApplicationLaunchPrefetching,
+        ]);
+        let english = problem_text(&problem, Language::English);
+        assert_eq!(
+            english,
+            "Windows doesn't let SysPilot change operation recorder and application launch prefetching on this PC.",
+            "(English unsupported): expected both names | received: {english:?}"
+        );
+        let portuguese = problem_text(&problem, Language::PortugueseBrazil);
+        assert!(
+            portuguese.contains("o gravador de operações e o pré-carregamento"),
+            "(Portuguese unsupported): expected the names with articles | received: {portuguese:?}"
+        );
     }
 
     #[test]

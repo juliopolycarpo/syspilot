@@ -1766,6 +1766,10 @@ mod tests {
                 crate::mmagent::MmAgentProblem::ReadFailed(
                     crate::mmagent::MmAgentFailure::BadOutput,
                 ),
+                crate::mmagent::MmAgentProblem::Unsupported(vec![
+                    crate::mmagent::MmAgentPart::OperationApi,
+                    crate::mmagent::MmAgentPart::ApplicationLaunchPrefetching,
+                ]),
             ]),
             HistoryNote::MmAgentHeldBack,
             HistoryNote::MmAgentPutBack {
