@@ -3699,7 +3699,7 @@ build at all (#534).
 supported") per setting and reports it; the service turns it into
 `MmAgentProblem::Unsupported`, keeps it in the status, and leaves that
 setting out when it puts kept settings back, until it restarts. The app
-turns the switch off with a line saying why. Any other error still fails
+disables the switch, or the maximum files box, with a line saying why. Any other error still fails
 the whole job. A put-back history line names only the settings the `Apply`
 says it changed.
 
