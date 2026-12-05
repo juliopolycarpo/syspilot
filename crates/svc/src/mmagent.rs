@@ -12,11 +12,11 @@
 //!   PC wakes and when the watched prefetch parameters key changes; a key
 //!   change while a job is already in flight is ignored so our own `Apply`
 //!   doesn't look like an external change.
-//! - Something that keeps changing them back gets them held back after three
-//!   restores within a minute, until the next start or wake, or until the user
-//!   applies them again.
+//! - Something that keeps changing them back gets them held back: the third
+//!   change within a minute is not put back, until the next start or wake, or
+//!   until the user applies them again.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::Hive;
@@ -119,10 +119,19 @@ struct PendingRestore {
     cause: Option<HistoryCause>,
 }
 
+/// How long a read stays recent enough that [`MmAgentKeeper::refresh`]
+/// doesn't start another: any signed-in user may ask, and each read is a
+/// PowerShell process run as `LocalSystem`.
+const REFRESH_AFTER: Duration = Duration::from_secs(10);
+
 /// Owns the `MMAgent` state machine and background job coordination.
+///
+/// One job runs at a time and at most one waits. An `Apply` reads the
+/// settings back, so a waiting `Apply` is never replaced by a `Read`.
 pub struct MmAgentKeeper {
     runner: Box<dyn MmAgentRunner>,
-    values: Option<MmAgentSettings>,
+    /// The settings Windows last reported, and when.
+    observed: Option<(MmAgentSettings, Instant)>,
     in_flight: Option<MmAgentJob>,
     queued_job: Option<MmAgentJob>,
     pending_trigger: Option<MmAgentTrigger>,
@@ -137,7 +146,7 @@ impl MmAgentKeeper {
     pub fn new(runner: Box<dyn MmAgentRunner>) -> Self {
         Self {
             runner,
-            values: None,
+            observed: None,
             in_flight: None,
             queued_job: None,
             pending_trigger: None,
@@ -151,11 +160,24 @@ impl MmAgentKeeper {
     /// Current status reported in `ServiceStatus`.
     pub fn status(&self) -> MmAgentStatus {
         MmAgentStatus {
-            values: self.values.clone(),
+            values: self.intended().cloned(),
             busy: self.in_flight.is_some(),
             held_back: self.held_back,
             problems: self.problems.clone(),
         }
+    }
+
+    /// The settings as they will be once the jobs out have run: the newest
+    /// `Apply` waiting or running, else what Windows last reported. A failed
+    /// `Apply` therefore falls back to what was read.
+    fn intended(&self) -> Option<&MmAgentSettings> {
+        [&self.queued_job, &self.in_flight]
+            .into_iter()
+            .find_map(|job| match job {
+                Some(MmAgentJob::Apply(target)) => Some(target),
+                _ => None,
+            })
+            .or(self.observed.as_ref().map(|(settings, _)| settings))
     }
 
     /// Registry watches needed while `config.enforce` is true.
@@ -179,17 +201,28 @@ impl MmAgentKeeper {
             && spec.key.eq_ignore_ascii_case(PREFETCH_PARAMETERS_KEY)
     }
 
-    /// Starts an initial read if values aren't known yet and nothing is
-    /// running.
+    /// Starts the first read when nothing is known or out yet. A read that
+    /// failed isn't tried again here: a status that reports the failure would
+    /// otherwise start the next one, without end. [`Self::refresh`] and the
+    /// triggers try again.
     pub fn ensure_read(&mut self) {
-        if self.values.is_none() && self.in_flight.is_none() {
+        if self.observed.is_none()
+            && self.in_flight.is_none()
+            && self.queued_job.is_none()
+            && self.problems.is_empty()
+        {
             self.dispatch(MmAgentJob::Read);
         }
     }
 
-    /// Requests a fresh read from `Get-MMAgent`.
-    pub fn refresh(&mut self) {
-        self.dispatch(MmAgentJob::Read);
+    /// Reads the settings again, unless a job is out (its result is coming)
+    /// or the last read is less than [`REFRESH_AFTER`] old.
+    pub fn refresh(&mut self, now: Instant) {
+        let recent =
+            self.observed.as_ref().is_some_and(|(_, at)| now.duration_since(*at) < REFRESH_AFTER);
+        if !recent && self.in_flight.is_none() {
+            self.dispatch(MmAgentJob::Read);
+        }
     }
 
     /// Handles a user-initiated change from the Performance page or CLI.
@@ -205,31 +238,23 @@ impl MmAgentKeeper {
         match change {
             MmAgentChange::Keep(on) => {
                 config.enforce = on;
+                self.held_back = false;
+                self.restores.clear();
                 if on {
-                    self.held_back = false;
-                    self.restores.clear();
-                    if let Some(values) = &self.values {
-                        config.capture(values);
-                    } else {
-                        self.dispatch(MmAgentJob::Read);
+                    match self.intended() {
+                        Some(values) => config.capture(&values.clone()),
+                        None => self.request_read(),
                     }
                 } else {
                     config.clear_values();
-                    self.held_back = false;
-                    self.restores.clear();
                     self.pending_trigger = None;
                 }
                 Ok(())
             }
             setting_change => {
-                let Some(mut target) = self.values.clone() else {
-                    self.dispatch(MmAgentJob::Read);
-                    return Err(refused(
-                        ErrorCode::Failed,
-                        RefusalReason::Stated(
-                            "Memory management settings haven't been read yet.".into(),
-                        ),
-                    ));
+                let Some(mut target) = self.intended().cloned() else {
+                    self.request_read();
+                    return Err(refused(ErrorCode::Failed, RefusalReason::MmAgentUnread));
                 };
                 match setting_change {
                     MmAgentChange::ApplicationLaunchPrefetching(on) => {
@@ -270,7 +295,6 @@ impl MmAgentKeeper {
                     }
                     MmAgentChange::Keep(_) => {}
                 }
-                self.values = Some(target.clone());
                 self.held_back = false;
                 self.restores.clear();
                 self.pending_trigger = None;
@@ -287,7 +311,9 @@ impl MmAgentKeeper {
         self.trigger(config, MmAgentTrigger::ApplyAgain)
     }
 
-    /// Handles a lifecycle or registry trigger.
+    /// Handles a lifecycle or registry trigger. A trigger that comes while a
+    /// job runs is remembered and read for once that job ends, except a key
+    /// change during an `Apply`, which is that `Apply`'s own write.
     pub fn trigger(
         &mut self,
         config: &MmAgentConfig,
@@ -300,7 +326,9 @@ impl MmAgentKeeper {
         if !config.enforce || self.held_back {
             return Vec::new();
         }
-        if trigger == MmAgentTrigger::Changed && self.in_flight.is_some() {
+        if trigger == MmAgentTrigger::Changed
+            && matches!(self.in_flight, Some(MmAgentJob::Apply(_)))
+        {
             return Vec::new();
         }
         self.pending_trigger = Some(trigger);
@@ -323,35 +351,34 @@ impl MmAgentKeeper {
         match outcome.result {
             Ok(observed) => {
                 self.problems.clear();
-                self.values = Some(observed.clone());
+                self.observed = Some((observed.clone(), now));
 
                 match outcome.job {
                     MmAgentJob::Read => {
+                        // A read nobody triggered (a refresh, the first read)
+                        // that finds the kept settings changed found a change
+                        // made elsewhere.
+                        let trigger =
+                            self.pending_trigger.take().unwrap_or(MmAgentTrigger::Changed);
                         if config.enforce {
                             if !config.has_any_value() {
                                 config.capture(&observed);
-                                self.pending_trigger = None;
                             } else {
                                 let target = observed.with_config(config);
                                 let parts = observed.differing_parts(&target);
-                                let trigger = self.pending_trigger.take();
                                 if !parts.is_empty() && !self.held_back {
-                                    let contested = trigger == Some(MmAgentTrigger::Changed)
+                                    let contested = trigger == MmAgentTrigger::Changed
                                         && self.restores.count(now);
                                     if contested {
                                         self.held_back = true;
                                         events.push(MmAgentEvent::HeldBack);
                                     } else {
-                                        self.pending_restore = Some(PendingRestore {
-                                            parts,
-                                            cause: trigger.and_then(MmAgentTrigger::cause),
-                                        });
+                                        self.pending_restore =
+                                            Some(PendingRestore { parts, cause: trigger.cause() });
                                         self.dispatch(MmAgentJob::Apply(target));
                                     }
                                 }
                             }
-                        } else {
-                            self.pending_trigger = None;
                         }
                     }
                     MmAgentJob::Apply(_) => {
@@ -376,21 +403,34 @@ impl MmAgentKeeper {
             }
         }
 
-        if self.in_flight.is_none()
-            && let Some(next) = self.queued_job.take()
-        {
-            self.dispatch(next);
+        if self.in_flight.is_none() {
+            if let Some(next) = self.queued_job.take() {
+                self.dispatch(next);
+            } else if self.pending_trigger.is_some() {
+                // A trigger came while an `Apply` ran.
+                self.dispatch(MmAgentJob::Read);
+            }
         }
 
         events
     }
 
+    /// Asks for a read unless one is already coming: a job out or waiting
+    /// reports the settings when it ends.
+    fn request_read(&mut self) {
+        if self.in_flight.is_none() {
+            self.dispatch(MmAgentJob::Read);
+        }
+    }
+
     fn dispatch(&mut self, job: MmAgentJob) {
-        if self.in_flight.is_some() {
-            self.queued_job = Some(job);
-        } else {
+        if self.in_flight.is_none() {
             self.in_flight = Some(job.clone());
             self.runner.start(job);
+        } else if !(job == MmAgentJob::Read
+            && matches!(self.queued_job, Some(MmAgentJob::Apply(_))))
+        {
+            self.queued_job = Some(job);
         }
     }
 }
@@ -532,17 +572,192 @@ mod tests {
         assert!(!keeper.status().held_back);
     }
 
-    #[test]
-    fn changed_trigger_is_ignored_while_a_job_is_in_flight() {
+    /// A started keeper with `settings` read and kept.
+    fn kept_keeper(
+        settings: &MmAgentSettings,
+        now: Instant,
+    ) -> (FakeMmAgentRunner, MmAgentKeeper, MmAgentConfig) {
         let runner = FakeMmAgentRunner::default();
         let mut keeper = MmAgentKeeper::new(Box::new(runner.clone()));
         let mut config = MmAgentConfig { enforce: true, ..MmAgentConfig::default() };
-        config.capture(&sample_settings());
+        config.capture(settings);
+        keeper.ensure_read();
+        keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(settings.clone()) },
+            now,
+        );
+        (runner, keeper, config)
+    }
+
+    #[test]
+    fn changed_trigger_is_ignored_while_an_apply_is_in_flight() {
+        let now = Instant::now();
+        let (runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+        keeper.change(&mut config, MmAgentChange::PageCombining(true)).unwrap();
+        let count_before = runner.started().len();
+
+        // The key change is the `Apply`'s own write.
+        keeper.trigger(&config, MmAgentTrigger::Changed);
+        let mut applied = sample_settings();
+        applied.page_combining = true;
+        keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Apply(applied.clone()), result: Ok(applied) },
+            now,
+        );
+        let started = runner.started();
+        assert_eq!(
+            started.len(),
+            count_before,
+            "(Changed during an Apply): expected no read after it | received: {started:?}"
+        );
+    }
+
+    #[test]
+    fn a_refresh_never_replaces_a_waiting_change() {
+        let now = Instant::now();
+        let (runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+        keeper.trigger(&config, MmAgentTrigger::Resume);
+        keeper.change(&mut config, MmAgentChange::MemoryCompression(false)).unwrap();
+        keeper.refresh(now + REFRESH_AFTER);
+
+        keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(sample_settings()) },
+            now + REFRESH_AFTER,
+        );
+        let mut expected = sample_settings();
+        expected.memory_compression = false;
+        let started = runner.started();
+        assert_eq!(
+            started.last(),
+            Some(&MmAgentJob::Apply(expected)),
+            "(refresh behind a waiting change): expected the change to run next | received: {started:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_apply_shows_the_settings_last_read() {
+        let now = Instant::now();
+        let (_runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+        keeper.change(&mut config, MmAgentChange::MemoryCompression(false)).unwrap();
+        let mut target = sample_settings();
+        target.memory_compression = false;
+        let shown = keeper.status().values;
+        assert_eq!(
+            shown.as_ref(),
+            Some(&target),
+            "(Apply out): expected the change shown | received: {shown:?}"
+        );
+
+        keeper.finished(
+            &mut config,
+            MmAgentOutcome {
+                job: MmAgentJob::Apply(target),
+                result: Err(MmAgentFailure::ExitCode(1)),
+            },
+            now,
+        );
+        let shown = keeper.status().values;
+        assert_eq!(
+            shown,
+            Some(sample_settings()),
+            "(Apply failed): expected the settings last read | received: {shown:?}"
+        );
+    }
+
+    #[test]
+    fn a_trigger_during_an_apply_reads_once_it_ends() {
+        let now = Instant::now();
+        let (runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+        keeper.change(&mut config, MmAgentChange::PageCombining(true)).unwrap();
+        keeper.trigger(&config, MmAgentTrigger::Resume);
+
+        let mut applied = sample_settings();
+        applied.page_combining = true;
+        keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Apply(applied.clone()), result: Ok(applied) },
+            now,
+        );
+        let started = runner.started();
+        assert_eq!(
+            started.last(),
+            Some(&MmAgentJob::Read),
+            "(Resume during an Apply): expected a read after it | received: {started:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_first_read_is_not_retried_by_status() {
+        let runner = FakeMmAgentRunner::default();
+        let mut keeper = MmAgentKeeper::new(Box::new(runner.clone()));
+        let mut config = MmAgentConfig::default();
+        keeper.ensure_read();
+        keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Read, result: Err(MmAgentFailure::BadOutput) },
+            Instant::now(),
+        );
 
         keeper.ensure_read();
-        let count_before = runner.started().len();
-        keeper.trigger(&config, MmAgentTrigger::Changed);
-        assert_eq!(runner.started().len(), count_before);
+        let started = runner.started();
+        assert_eq!(
+            started,
+            vec![MmAgentJob::Read],
+            "(status after a failed read): expected no second read | received: {started:?}"
+        );
+    }
+
+    #[test]
+    fn a_refresh_skips_a_recent_read() {
+        let now = Instant::now();
+        let (runner, mut keeper, _config) = kept_keeper(&sample_settings(), now);
+        keeper.refresh(now + Duration::from_secs(1));
+        let started = runner.started();
+        assert_eq!(
+            started.len(),
+            1,
+            "(refresh 1 s after a read): expected no new read | received: {started:?}"
+        );
+        keeper.refresh(now + REFRESH_AFTER);
+        let started = runner.started();
+        assert_eq!(
+            started.len(),
+            2,
+            "(refresh {REFRESH_AFTER:?} after a read): expected a new read | received: {started:?}"
+        );
+    }
+
+    #[test]
+    fn a_drift_found_by_a_plain_read_counts_as_changed_elsewhere() {
+        let now = Instant::now();
+        let (_runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+        let mut drifted = sample_settings();
+        drifted.memory_compression = false;
+        keeper.refresh(now + REFRESH_AFTER);
+        keeper.finished(
+            &mut config,
+            MmAgentOutcome { job: MmAgentJob::Read, result: Ok(drifted) },
+            now + REFRESH_AFTER,
+        );
+        let events = keeper.finished(
+            &mut config,
+            MmAgentOutcome {
+                job: MmAgentJob::Apply(sample_settings()),
+                result: Ok(sample_settings()),
+            },
+            now + REFRESH_AFTER,
+        );
+        let expected = vec![MmAgentEvent::PutBack {
+            parts: vec![MmAgentPart::MemoryCompression],
+            cause: Some(HistoryCause::ChangedElsewhere),
+        }];
+        assert_eq!(
+            events, expected,
+            "(refresh found a drift): expected it put back as changed elsewhere | received: {events:?}"
+        );
     }
 
     #[test]
@@ -595,7 +810,7 @@ mod tests {
             Instant::now(),
         );
 
-        keeper.refresh();
+        keeper.refresh(Instant::now() + REFRESH_AFTER);
         assert_eq!(runner.started().len(), 3);
 
         let mut no_runner = NoMmAgentRunner;
