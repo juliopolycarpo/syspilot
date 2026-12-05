@@ -6,10 +6,9 @@
 
 use syspilot_proto::catalog::{Catalog, CatalogError};
 
-/// The catalog files, deflated by `build.rs`, in the order their categories
-/// are shown. The text is 126 KB and the deflated form a fifth of that, which
-/// keeps the executable within its size budget (decision 79).
-const SOURCES: &[&[u8]] = include!(concat!(env!("OUT_DIR"), "/catalog_sources.rs"));
+/// The built-in catalog, parsed at build time, serialized as `postcard`, and
+/// deflated by `build.rs`.
+const PACKED_CATALOG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/catalog.postcard.deflate"));
 
 /// Entries whose ID changed, as (old, new). A profile that enables an old ID
 /// is carried over to the new one, and what was applied stays applied.
@@ -25,35 +24,23 @@ pub const RENAMED: &[(&str, &str)] = &[
 /// off through the power settings instead.
 pub const RETIRED_FAST_STARTUP_OFF: &str = "reliability.fast-startup";
 
-/// Parses the embedded catalog.
+/// Decodes the embedded catalog.
 pub fn builtin() -> Result<Catalog, CatalogError> {
-    // One file is inflated at a time and dropped once parsed, so the peak is
-    // the largest file (27 KB) rather than the whole text.
-    let mut failure = None;
-    let texts = SOURCES.iter().map_while(|packed| match inflate(packed) {
-        Ok(text) => Some(text),
-        Err(error) => {
-            failure = Some(error);
-            None
-        }
-    });
-    let catalog = Catalog::parse_all(texts);
-    match failure {
-        Some(error) => Err(error),
-        None => catalog,
-    }
+    decode(PACKED_CATALOG)
 }
 
-/// Inflates one embedded catalog file.
-fn inflate(packed: &[u8]) -> Result<String, CatalogError> {
+/// Inflates and decodes one embedded catalog blob.
+fn decode(packed: &[u8]) -> Result<Catalog, CatalogError> {
     let bytes = miniz_oxide::inflate::decompress_to_vec(packed).map_err(|error| {
         CatalogError::Syntax(format!(
             "(embedded catalog): expected valid deflate data | received: {:?}",
             error.status
         ))
     })?;
-    String::from_utf8(bytes).map_err(|error| {
-        CatalogError::Syntax(format!("(embedded catalog): expected UTF-8 text | received: {error}"))
+    postcard::from_bytes(&bytes).map_err(|error| {
+        CatalogError::Syntax(format!(
+            "(embedded catalog): expected valid postcard data | received: {error}"
+        ))
     })
 }
 
@@ -90,57 +77,66 @@ mod tests {
         );
     }
 
-    /// A catalog file that is added to the directory but not to `SOURCES`
-    /// would silently be missing from the product.
+    /// A catalog file that is added to the directory but not to
+    /// `CATALOG_FILES` in `build.rs` would silently be missing from the
+    /// product.
     #[test]
     fn every_catalog_file_is_embedded() {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalog/tweaks");
-        let mut on_disk = 0;
+        let mut texts = Vec::new();
         for entry in std::fs::read_dir(&directory).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|extension| extension == "toml") {
-                // Compare without line endings, which git may convert.
-                let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
-                let embedded = SOURCES
-                    .iter()
-                    .any(|packed| inflate(packed).unwrap().replace("\r\n", "\n") == text);
-                assert!(embedded, "(SOURCES): expected {} to be embedded", path.display());
-                on_disk += 1;
+                texts.push(std::fs::read_to_string(&path).unwrap());
             }
         }
-        assert_eq!(on_disk, SOURCES.len(), "SOURCES names a file that is not in the directory");
+        let from_disk = Catalog::parse_all(texts).unwrap();
+        let embedded = builtin().unwrap();
+        assert_eq!(
+            embedded.tweaks.len(),
+            from_disk.tweaks.len(),
+            "(embedded catalog): expected every file under catalog/tweaks to be embedded"
+        );
+        for tweak in &from_disk.tweaks {
+            assert_eq!(
+                embedded.get(&tweak.id),
+                Some(tweak),
+                "(embedded catalog): expected tweak {} to match disk",
+                tweak.id
+            );
+        }
     }
 
     #[test]
-    fn inflate_gives_back_the_text_that_was_deflated() {
-        let text = "[[tweak]]\nid = \"privacy.x\"\n".repeat(40);
-        let packed = miniz_oxide::deflate::compress_to_vec(text.as_bytes(), 10);
-        assert!(packed.len() < text.len(), "(deflate): expected a shorter form");
-        assert_eq!(inflate(&packed).unwrap(), text, "(inflate): expected the original text");
+    fn decode_round_trips_a_deflated_postcard_catalog() {
+        let catalog = builtin().unwrap();
+        let raw = postcard::to_stdvec(&catalog).unwrap();
+        let packed = miniz_oxide::deflate::compress_to_vec(&raw, 10);
+        assert!(packed.len() < raw.len(), "(deflate): expected a shorter form");
+        assert_eq!(decode(&packed).unwrap(), catalog, "(decode): expected the original catalog");
     }
 
     #[test]
-    fn inflate_names_data_that_is_not_deflate() {
-        // A stored block that promises more bytes than follow.
-        let error = inflate(&[0x01, 0xff, 0x00, 0x00, 0xff, b'a']).unwrap_err();
+    fn decode_names_data_that_is_not_deflate() {
+        let error = decode(&[0x01, 0xff, 0x00, 0x00, 0xff, b'a']).unwrap_err();
         let CatalogError::Syntax(message) = error else {
-            panic!("(inflate): expected a Syntax error | received: {error:?}");
+            panic!("(decode): expected a Syntax error | received: {error:?}");
         };
         assert!(
             message.starts_with("(embedded catalog): expected valid deflate data | received: "),
-            "(inflate): expected the shape | received: {message}"
+            "(decode): expected the shape | received: {message}"
         );
     }
 
     #[test]
-    fn inflate_names_text_that_is_not_utf8() {
+    fn decode_names_data_that_is_not_postcard() {
         let packed = miniz_oxide::deflate::compress_to_vec(&[0xff, 0xfe, 0x41], 10);
-        let CatalogError::Syntax(message) = inflate(&packed).unwrap_err() else {
-            panic!("(inflate): expected a Syntax error");
+        let CatalogError::Syntax(message) = decode(&packed).unwrap_err() else {
+            panic!("(decode): expected a Syntax error");
         };
         assert!(
-            message.starts_with("(embedded catalog): expected UTF-8 text | received: "),
-            "(inflate): expected the shape | received: {message}"
+            message.starts_with("(embedded catalog): expected valid postcard data | received: "),
+            "(decode): expected the shape | received: {message}"
         );
     }
 }
