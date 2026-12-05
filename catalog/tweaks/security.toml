@@ -281,6 +281,95 @@ registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\Session 
 registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management', name = "FeatureSettingsOverrideMask", data = { dword = 3 } }
 
 [[tweak]]
+id = "security.print-spooler-remote"
+title = "Block remote print spooler connections"
+summary = "The Print Spooler stops accepting remote connections or letting users share new printers. Local printing keeps working."
+detail = '''Policy: Computer Configuration > Administrative Templates > Printers > Allow Print Spooler to accept client connections (RegisterSpoolerRemoteRpcEndPoint), disabled. Sets HKLM\Software\Policies\Microsoft\Windows NT\Printers\RegisterSpoolerRemoteRpcEndPoint (REG_DWORD) to 2 (disabled; 1 enables client connections). Microsoft documents that when disabled the spooler won't accept client connections or allow users to share printers, while printers that are already shared stay shared, and that the Print Spooler must be restarted for the change to take effect.'''
+level = "advanced"
+category = "security"
+direction = "hardens"
+side-effects = "Other PCs can't print through shares hosted on this PC, and you can't share new printers from it."
+reboot = "restart"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-printing2#registerspoolerremoterpcendpoint"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows NT\Printers', name = "RegisterSpoolerRemoteRpcEndPoint", data = { dword = 2 } }
+
+[[tweak]]
+id = "security.smb-client-encryption"
+title = "Require SMB encryption for outgoing connections"
+summary = "This PC refuses to use SMB file shares on servers that don't encrypt traffic with SMB 3."
+detail = '''Policy: Computer Configuration > Administrative Templates > Network > Lanman Workstation > Require Encryption (RequireEncryption), enabled. Sets HKLM\Software\Policies\Microsoft\Windows\LanmanWorkstation\RequireEncryption (REG_DWORD) to 1 (enabled; 0 is the default). Microsoft documents that SMB encryption requires SMB 3.0 or later and lists the policy for Windows 11 24H2 build 26100.3613 and later.'''
+level = "advanced"
+category = "security"
+direction = "hardens"
+side-effects = "File servers and NAS devices that don't support SMB 3 encryption can no longer be reached."
+min-build = 26100
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-lanmanworkstation#requireencryption"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\LanmanWorkstation', name = "RequireEncryption", data = { dword = 1 } }
+
+[[tweak]]
+id = "security.defender-pua"
+title = "Block potentially unwanted apps in Microsoft Defender"
+summary = "Microsoft Defender Antivirus blocks potentially unwanted apps such as adware and bundlers when they're downloaded or installed."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Microsoft Defender Antivirus > Configure detection for potentially unwanted applications (PUAProtection), set to Block. Sets HKLM\Software\Policies\Microsoft\Windows Defender\PUAProtection (REG_DWORD) to 1 (block; 0 is disabled, 2 is audit mode). Applies to Windows 10 1607 and later and Windows 11.'''
+level = "advanced"
+category = "security"
+direction = "hardens"
+side-effects = "Microsoft Defender may block installers that bundle adware or optional offers. Windows tamper protection or a third-party antivirus may ignore or refuse the change."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-defender#puaprotection"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows Defender', name = "PUAProtection", data = { dword = 1 } }
+
+[[tweak]]
+id = "security.defender-network-protection"
+title = "Turn on Microsoft Defender network protection"
+summary = "Microsoft Defender blocks apps on this PC from connecting to known phishing, exploit and malware domains."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Microsoft Defender Antivirus > Microsoft Defender Exploit Guard > Network Protection > Prevent users and apps from accessing dangerous websites (EnableNetworkProtection), set to Block. Sets HKLM\Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\Network Protection\EnableNetworkProtection (REG_DWORD) to 1 (block; 0 is disabled, 2 is audit mode). Applies to Windows 10 1709 and later and Windows 11.'''
+level = "advanced"
+category = "security"
+direction = "hardens"
+side-effects = "Connections to flagged domains are blocked across all apps. Windows tamper protection or a third-party antivirus may ignore or refuse the change."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-defender#enablenetworkprotection"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\Network Protection', name = "EnableNetworkProtection", data = { dword = 1 } }
+
+[[tweak]]
+id = "security.no-lm-hash"
+title = "Stop storing LAN Manager password hashes"
+summary = "Windows doesn't store weak LAN Manager (LM) password hashes when a password changes."
+detail = '''Policy: Computer Configuration > Windows Settings > Security Settings > Local Policies > Security Options > Network security: Do not store LAN Manager hash value on next password change. Sets HKLM\SYSTEM\CurrentControlSet\Control\Lsa\NoLMHash (REG_DWORD) to 1. Enabled by default on modern Windows clients, so this entry makes the default explicit and restores it if changed.'''
+level = "advanced"
+category = "security"
+direction = "hardens"
+side-effects = "Very old systems that require LM authentication can't authenticate after a password change."
+reboot = "restart"
+source = "https://learn.microsoft.com/troubleshoot/windows-server/windows-security/prevent-windows-store-lm-hash-password"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\Lsa', name = "NoLMHash", data = { dword = 1 } }
+
+[[tweak]]
+id = "security.block-always-install-elevated"
+title = "Block elevated Windows Installer packages"
+summary = "Windows Installer never runs packages with system privileges for standard users."
+detail = '''Sets AlwaysInstallElevated (REG_DWORD) to 0 under both HKLM\Software\Policies\Microsoft\Windows\Installer and HKCU\Software\Policies\Microsoft\Windows\Installer. Microsoft warns that setting both values to 1 grants full administrative rights to any user running an MSI package and strongly discourages it. Disabled by default; this entry keeps both keys explicitly at 0.'''
+level = "advanced"
+category = "security"
+direction = "hardens"
+source = "https://learn.microsoft.com/windows/win32/msi/alwaysinstallelevated"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Installer', name = "AlwaysInstallElevated", data = { dword = 0 } }
+
+[[tweak.action]]
+registry = { scope = "user", key = 'Software\Policies\Microsoft\Windows\Installer', name = "AlwaysInstallElevated", data = { dword = 0 } }
+
+[[tweak]]
 id = "security.audit-secure-boot"
 title = "Check that Secure Boot is on"
 summary = "Reports whether Secure Boot is on. Windows can't turn it on, so it is only checked; change it in the BIOS settings."

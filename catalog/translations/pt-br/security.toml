@@ -109,6 +109,41 @@ summary = "O Windows deixa de aplicar suas mitigações para as vulnerabilidades
 risk = "Programas em execução neste PC, inclusive maliciosos, podem ler memória que não deveriam ver, como senhas e chaves de outros programas ou do kernel, por meio de ataques de canal lateral da CPU."
 
 [[tweak]]
+id = "security.print-spooler-remote"
+title = "Bloquear conexões remotas do spooler de impressão"
+summary = "O Spooler de Impressão deixa de aceitar conexões remotas ou permitir o compartilhamento de novas impressoras. A impressão local continua funcionando."
+side-effects = "Outros PCs não conseguem imprimir por compartilhamentos hospedados neste PC, e você não pode compartilhar novas impressoras a partir dele."
+
+[[tweak]]
+id = "security.smb-client-encryption"
+title = "Exigir criptografia SMB para conexões de saída"
+summary = "Este PC recusa o uso de compartilhamentos SMB em servidores que não criptografam o tráfego com SMB 3."
+side-effects = "Servidores de arquivos e dispositivos NAS que não aceitam criptografia SMB 3 deixam de ser acessíveis."
+
+[[tweak]]
+id = "security.defender-pua"
+title = "Bloquear aplicativos potencialmente indesejados no Microsoft Defender"
+summary = "O Microsoft Defender Antivírus bloqueia aplicativos potencialmente indesejados, como adware e instaladores com extras, ao serem baixados ou instalados."
+side-effects = "O Microsoft Defender pode bloquear instaladores que incluem adware ou ofertas opcionais. A proteção contra adulteração do Windows ou um antivírus de terceiros pode ignorar ou recusar a alteração."
+
+[[tweak]]
+id = "security.defender-network-protection"
+title = "Ativar a proteção de rede do Microsoft Defender"
+summary = "O Microsoft Defender bloqueia aplicativos neste PC de se conectarem a domínios conhecidos de phishing, exploits e malware."
+side-effects = "Conexões com domínios sinalizados são bloqueadas em todos os aplicativos. A proteção contra adulteração do Windows ou um antivírus de terceiros pode ignorar ou recusar a alteração."
+
+[[tweak]]
+id = "security.no-lm-hash"
+title = "Parar de armazenar hashes de senha do LAN Manager"
+summary = "O Windows não armazena hashes fracos de senha do LAN Manager (LM) quando uma senha é alterada."
+side-effects = "Sistemas muito antigos que exigem autenticação LM não conseguem autenticar após uma troca de senha."
+
+[[tweak]]
+id = "security.block-always-install-elevated"
+title = "Bloquear pacotes elevados do Windows Installer"
+summary = "O Windows Installer nunca executa pacotes com privilégios de sistema para usuários padrão."
+
+[[tweak]]
 id = "security.audit-secure-boot"
 title = "Verificar se a Inicialização Segura está ativada"
 summary = "Informa se a Inicialização Segura está ativada. O Windows não pode ativá-la, portanto ela é apenas verificada; altere-a nas configurações da BIOS."
