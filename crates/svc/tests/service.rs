@@ -631,7 +631,7 @@ fn installed_service_enforces_restores_and_uninstalls_without_a_trace() {
     );
     // Per-user settings reach users with an interactive session. A test run
     // from a service session (continuous integration) has none; the
-    // setting then waits for a logon and is reported as not verifiable.
+    // setting then waits for a logon and is reported as can't check.
     let own_sid = process_user_sid().expect("the test user has a SID");
     if WinSessions.interactive_user_sids().contains(&own_sid) {
         assert_eq!(
@@ -642,7 +642,7 @@ fn installed_service_enforces_restores_and_uninstalls_without_a_trace() {
     } else {
         assert_eq!(user.read("Kept"), None, "a hive without a session was written");
         let list = succeed(&instance, &["list"]);
-        assert!(list.contains("custom.keep-user     on (not verifiable)"), "{list}");
+        assert!(list.contains("custom.keep-user     on (can't check)"), "{list}");
     }
     wait_until("the command to have run", || {
         command.read("FromCommand") == Some(RegValue::from_dword(5))
