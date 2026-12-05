@@ -3,9 +3,12 @@
 //! part of the profile.
 
 use syspilot_proto::mmagent::{
-    MAX_OPERATION_API_FILES, MIN_OPERATION_API_FILES, MmAgentConfig, MmAgentSettings,
+    MAX_OPERATION_API_FILES, MIN_OPERATION_API_FILES, MmAgentConfig, MmAgentFailure,
+    MmAgentProblem, MmAgentSettings,
 };
 use syspilot_text::{Language, Text};
+
+use crate::model;
 
 /// Pending-switch key for "Keep these settings".
 pub const KEEP_SWITCH: &str = "mmagent:keep";
@@ -21,15 +24,29 @@ pub const OA_SWITCH: &str = "mmagent:oa";
 pub const PC_SWITCH: &str = "mmagent:pc";
 /// Pending-request key for saving `MaxOperationAPIFiles`.
 pub const MAX_FILES_REQUEST: &str = "mmagent:max-files";
+/// What the section says while the service reads the settings for the first
+/// time.
+pub const READING: &str = "Reading the memory management settings…";
 
-/// Detail line under "Keep these settings".
+/// Localized [`READING`].
+pub fn reading(language: Language) -> &'static str {
+    language.pick(Text {
+        en: READING,
+        pt_br: "Lendo as configurações de gerenciamento de memória…",
+        es: "Leyendo la configuración de administración de memoria…",
+        fr: "Lecture des paramètres de gestion de la mémoire…",
+    })
+}
+
+/// Detail line under "Keep these settings", or for someone who can't read
+/// the profile, who can choose.
 pub fn keep_detail(config: Option<&MmAgentConfig>, language: Language) -> &'static str {
     let Some(config) = config else {
         return language.pick(Text {
-            en: "Restart as administrator to read or change whether these settings are kept.",
-            pt_br: "Reinicie como administrador para ler ou alterar se estas configurações são mantidas.",
-            es: "Reinicia como administrador para ver o cambiar si esta configuración se mantiene.",
-            fr: "Redémarrez en tant qu'administrateur pour voir ou modifier si ces paramètres sont conservés.",
+            en: "Administrators can choose whether SysPilot keeps these settings.",
+            pt_br: "Administradores podem escolher se o SysPilot mantém estas configurações.",
+            es: "Los administradores pueden elegir si SysPilot mantiene esta configuración.",
+            fr: "Les administrateurs peuvent choisir si SysPilot conserve ces paramètres.",
         });
     };
     if config.enforce {
@@ -65,6 +82,90 @@ pub fn parse_max_files(text: &str, language: Language) -> Result<u32, String> {
             fr: "Saisissez un nombre entier entre 1 et 8192.",
         })
         .to_owned())
+}
+
+/// Why a `Get-MMAgent` or `Set-MMAgent` run failed, as a sentence in
+/// `language`. Windows' own words stand for a PowerShell that didn't start,
+/// and the time limit is worded as the other durations of the app are.
+pub fn failure_text(failure: &MmAgentFailure, language: Language) -> String {
+    match failure {
+        MmAgentFailure::TimedOut { seconds } => {
+            let after = syspilot_text::format::duration(language, *seconds);
+            match language {
+                Language::English => {
+                    format!("PowerShell was still running after {after} and was stopped.")
+                }
+                Language::PortugueseBrazil => {
+                    format!(
+                        "O PowerShell ainda estava em execução após {after} e foi interrompido."
+                    )
+                }
+                Language::Spanish => {
+                    format!("PowerShell seguía en ejecución después de {after} y se detuvo.")
+                }
+                Language::French => {
+                    format!("PowerShell était toujours en cours après {after} et a été arrêté.")
+                }
+            }
+        }
+        MmAgentFailure::NotStarted(error) => {
+            let lead = language.pick(Text {
+                en: "PowerShell couldn't be started.",
+                pt_br: "Não foi possível iniciar o PowerShell.",
+                es: "No se pudo iniciar PowerShell.",
+                fr: "PowerShell n'a pas pu être démarré.",
+            });
+            format!("{lead} {}", model::system_error_text(error, language))
+        }
+        MmAgentFailure::ExitCode(code) => match language {
+            Language::English => format!("PowerShell ended with code {code}."),
+            Language::PortugueseBrazil => format!("O PowerShell terminou com o código {code}."),
+            Language::Spanish => format!("PowerShell terminó con el código {code}."),
+            Language::French => format!("PowerShell s'est terminé avec le code {code}."),
+        },
+        MmAgentFailure::BadOutput => language
+            .pick(Text {
+                en: "SysPilot couldn't understand what Get-MMAgent returned.",
+                pt_br: "O SysPilot não entendeu o que o Get-MMAgent retornou.",
+                es: "SysPilot no entendió lo que devolvió Get-MMAgent.",
+                fr: "SysPilot n'a pas compris ce que Get-MMAgent a renvoyé.",
+            })
+            .to_owned(),
+    }
+}
+
+/// What went wrong with the memory management settings, as sentences in
+/// `language`.
+pub fn problem_text(problem: &MmAgentProblem, language: Language) -> String {
+    let (lead, failure) = match problem {
+        MmAgentProblem::ReadFailed(failure) => (
+            language.pick(Text {
+                en: "SysPilot couldn't read the memory management settings.",
+                pt_br: "O SysPilot não conseguiu ler as configurações de gerenciamento de memória.",
+                es: "SysPilot no pudo leer la configuración de administración de memoria.",
+                fr: "SysPilot n'a pas pu lire les paramètres de gestion de la mémoire.",
+            }),
+            failure,
+        ),
+        MmAgentProblem::ApplyFailed(failure) => (
+            language.pick(Text {
+                en: "SysPilot couldn't apply the memory management settings.",
+                pt_br: "O SysPilot não conseguiu aplicar as configurações de gerenciamento de memória.",
+                es: "SysPilot no pudo aplicar la configuración de administración de memoria.",
+                fr: "SysPilot n'a pas pu appliquer les paramètres de gestion de la mémoire.",
+            }),
+            failure,
+        ),
+    };
+    format!("{lead} {}", failure_text(failure, language))
+}
+
+/// Every problem of `problems` as sentences in `language`, or `None` when
+/// nothing went wrong.
+pub fn problems_text(problems: &[MmAgentProblem], language: Language) -> Option<String> {
+    let sentences: Vec<String> =
+        problems.iter().map(|problem| problem_text(problem, language)).collect();
+    (!sentences.is_empty()).then(|| sentences.join(" "))
 }
 
 /// Title, plain-language summary and technical detail for one boolean `MMAgent`
@@ -180,25 +281,162 @@ pub fn switch_value(key: &str, settings: &MmAgentSettings) -> bool {
 mod tests {
     use super::*;
 
+    use syspilot_proto::message::{SystemError, SystemErrorKind};
+
     #[test]
     fn parse_max_files_accepts_1_to_8192_and_rejects_others() {
         for language in Language::ALL {
-            assert_eq!(parse_max_files("1", language), Ok(1));
-            assert_eq!(parse_max_files(" 8192 ", language), Ok(8192));
-            assert!(parse_max_files("0", language).is_err());
-            assert!(parse_max_files("8193", language).is_err());
-            assert!(parse_max_files("abc", language).is_err());
+            for (text, expected) in [("1", 1), (" 8192 ", 8192)] {
+                let received = parse_max_files(text, language);
+                assert_eq!(
+                    received,
+                    Ok(expected),
+                    "({language:?} {text:?}): expected Ok({expected}) | received: {received:?}"
+                );
+            }
+            for text in ["0", "8193", "abc", "", "-1"] {
+                let received = parse_max_files(text, language);
+                assert!(
+                    received.is_err(),
+                    "({language:?} {text:?}): expected the range error | received: {received:?}"
+                );
+            }
         }
     }
 
     #[test]
-    fn keep_detail_is_non_empty_in_all_languages() {
+    fn keep_detail_is_worded_in_all_languages_and_matches_the_power_page_for_readers() {
         let on = MmAgentConfig { enforce: true, ..MmAgentConfig::default() };
         let off = MmAgentConfig::default();
         for language in Language::ALL {
-            assert!(!keep_detail(None, language).is_empty());
-            assert!(!keep_detail(Some(&on), language).is_empty());
-            assert!(!keep_detail(Some(&off), language).is_empty());
+            for (case, config) in [("reader", None), ("kept", Some(&on)), ("not kept", Some(&off))]
+            {
+                let received = keep_detail(config, language);
+                assert!(
+                    !received.is_empty(),
+                    "({language:?} {case}): expected a line | received: {received:?}"
+                );
+            }
+            let received = keep_detail(None, language);
+            let power = model::power::keep_detail(None, language);
+            assert_eq!(
+                received, power,
+                "({language:?} reader): expected the Power page's administrators line | received: {received:?}"
+            );
         }
+    }
+
+    #[test]
+    fn the_reading_line_ends_with_an_ellipsis_in_every_language() {
+        for language in Language::ALL {
+            let received = reading(language);
+            assert!(
+                received.ends_with('…') && !received.contains("..."),
+                "({language:?} reading): expected a line ending in … | received: {received:?}"
+            );
+        }
+        assert_eq!(reading(Language::English), READING);
+    }
+
+    /// One problem of each kind, with each failure.
+    fn every_problem() -> Vec<MmAgentProblem> {
+        let denied = SystemError {
+            context: "start powershell.exe".into(),
+            kind: SystemErrorKind::AccessDenied,
+            code: 5,
+        };
+        vec![
+            MmAgentProblem::ReadFailed(MmAgentFailure::TimedOut { seconds: 120 }),
+            MmAgentProblem::ReadFailed(MmAgentFailure::NotStarted(denied)),
+            MmAgentProblem::ApplyFailed(MmAgentFailure::ExitCode(1)),
+            MmAgentProblem::ApplyFailed(MmAgentFailure::BadOutput),
+        ]
+    }
+
+    #[test]
+    fn problems_are_worded_in_each_language_without_english_or_the_error_display() {
+        for language in Language::ALL {
+            for problem in every_problem() {
+                let received = problem_text(&problem, language);
+                assert!(
+                    received.ends_with('.') && !received.contains("access denied"),
+                    "({language:?} {problem:?}): expected sentences with no English error text | received: {received:?}"
+                );
+                if language != Language::English {
+                    for word in ["couldn't", "timed out", "was stopped", "ended with"] {
+                        assert!(
+                            !received.contains(word),
+                            "({language:?} {problem:?}): expected no English {word:?} | received: {received:?}"
+                        );
+                    }
+                }
+            }
+        }
+        let timed_out = MmAgentProblem::ReadFailed(MmAgentFailure::TimedOut { seconds: 120 });
+        let received = problem_text(&timed_out, Language::French);
+        assert_eq!(
+            received,
+            "SysPilot n'a pas pu lire les paramètres de gestion de la mémoire. PowerShell était toujours en cours après 2\u{a0}min et a été arrêté.",
+            "(French time-out): expected the duration as the app words it | received: {received:?}"
+        );
+        let not_started = &every_problem()[1];
+        let received = problem_text(not_started, Language::French);
+        assert!(
+            received.ends_with("PowerShell n'a pas pu être démarré. Windows a refusé l'accès."),
+            "(French, PowerShell refused): expected the refusal in French | received: {received:?}"
+        );
+    }
+
+    #[test]
+    fn problems_join_into_one_line_or_none() {
+        let problems = every_problem();
+        let joined = problems_text(&problems, Language::English).unwrap_or_default();
+        let each: Vec<String> =
+            problems.iter().map(|problem| problem_text(problem, Language::English)).collect();
+        assert_eq!(
+            joined,
+            each.join(" "),
+            "(four problems): expected each problem's sentences in order | received: {joined:?}"
+        );
+        let none = problems_text(&[], Language::English);
+        assert_eq!(none, None, "(no problems): expected no line | received: {none:?}");
+    }
+
+    #[test]
+    fn each_switch_reads_its_own_setting() {
+        let all_off = MmAgentSettings {
+            application_launch_prefetching: false,
+            application_pre_launch: false,
+            memory_compression: false,
+            operation_api: false,
+            page_combining: false,
+            max_operation_api_files: 512,
+        };
+        for spec in &SWITCHES {
+            let mut settings = all_off.clone();
+            match spec.key {
+                ALP_SWITCH => settings.application_launch_prefetching = true,
+                APL_SWITCH => settings.application_pre_launch = true,
+                MC_SWITCH => settings.memory_compression = true,
+                OA_SWITCH => settings.operation_api = true,
+                PC_SWITCH => settings.page_combining = true,
+                other => {
+                    panic!("(switch key): expected one of the five switches | received: {other}")
+                }
+            }
+            let on: Vec<&str> = SWITCHES
+                .iter()
+                .filter(|other| switch_value(other.key, &settings))
+                .map(|other| other.key)
+                .collect();
+            assert_eq!(
+                on,
+                [spec.key],
+                "({} on alone): expected only its switch on | received: {on:?}",
+                spec.key
+            );
+        }
+        let received = switch_value(KEEP_SWITCH, &all_off);
+        assert!(!received, "(keep key, not a setting): expected off | received: {received}");
     }
 }

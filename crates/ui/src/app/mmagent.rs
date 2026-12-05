@@ -167,3 +167,212 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::backend::Failure;
+
+    use super::super::Page;
+    use super::super::tests::{
+        RecordingBackground, RecordingService, answer_sent, app_on, demo_snapshot,
+    };
+    use super::*;
+
+    /// An app on the Performance page of the healthy demo, on a service that
+    /// answers every request with `answer`.
+    fn on_performance(
+        answer: Result<(), Failure>,
+    ) -> (App, Arc<RecordingService>, RecordingBackground) {
+        let service = RecordingService::answering(answer, demo_snapshot());
+        (app_on(&service, Page::Performance), service, RecordingBackground::default())
+    }
+
+    /// The `MaxOperationAPIFiles` the demo reports.
+    fn reported_files(app: &App) -> u32 {
+        app.mmagent_status()
+            .and_then(|status| status.values.as_ref())
+            .map(|values| values.max_operation_api_files)
+            .expect("the demo reports the memory management settings")
+    }
+
+    #[test]
+    fn status_and_config_are_the_mmagent_parts_of_the_snapshot() {
+        let (mut app, _service, _background) = on_performance(Ok(()));
+        let status = app.snapshot.status.as_ref().map(|status| status.mmagent.clone());
+        let config = app.snapshot.profile.as_ref().map(|profile| profile.mmagent.clone());
+        assert!(status.is_some() && config.is_some(), "(demo): expected a status and a profile");
+        assert_eq!(
+            app.mmagent_status().cloned(),
+            status,
+            "(status): expected the snapshot's memory management status"
+        );
+        assert_eq!(
+            app.mmagent_config().cloned(),
+            config,
+            "(config): expected the profile's memory management part"
+        );
+        app.snapshot.status = None;
+        app.snapshot.profile = None;
+        assert!(
+            app.mmagent_status().is_none() && app.mmagent_config().is_none(),
+            "(nothing loaded): expected no status and no config"
+        );
+    }
+
+    #[test]
+    fn a_switch_flip_sends_its_change_and_a_flip_to_where_it_stands_sends_nothing() {
+        let (mut app, service, background) = on_performance(Ok(()));
+        let reported = app
+            .mmagent_status()
+            .and_then(|status| status.values.as_ref())
+            .map(|values| values.memory_compression)
+            .expect("the demo reports memory compression");
+        app.mmagent_input(MmAgentInput::MemoryCompression(reported), &background);
+        app.mmagent_input(MmAgentInput::MemoryCompression(!reported), &background);
+        app.mmagent_input(MmAgentInput::Keep(true), &background);
+        answer_sent(&mut app, &background);
+        let received = service.received();
+        assert_eq!(
+            received,
+            [
+                Request::ChangeMmAgent(MmAgentChange::MemoryCompression(!reported)),
+                Request::ChangeMmAgent(MmAgentChange::Keep(true)),
+            ],
+            "(flip to the reported value, flip away, tick Keep): expected the last two sent | received: {received:?}"
+        );
+        let standing = app.standing(MC_SWITCH, reported);
+        assert_eq!(
+            standing, !reported,
+            "(flip accepted): expected the switch where the user put it | received: {standing}"
+        );
+    }
+
+    #[test]
+    fn a_standard_user_flips_and_saves_nothing() {
+        let (mut app, service, background) = on_performance(Ok(()));
+        app.snapshot.elevated = false;
+        app.mmagent_input(MmAgentInput::PageCombining(true), &background);
+        app.mmagent_input(MmAgentInput::MaxFilesText("1024".to_owned()), &background);
+        app.mmagent_input(MmAgentInput::SaveMaxFiles, &background);
+        app.mmagent_input(MmAgentInput::ApplyAgain, &background);
+        answer_sent(&mut app, &background);
+        let received = service.received();
+        assert!(
+            received.is_empty(),
+            "(standard user): expected nothing sent | received: {received:?}"
+        );
+        assert!(
+            !app.can_save_mmagent_max_files(),
+            "(standard user): expected Save disabled | received: enabled"
+        );
+    }
+
+    #[test]
+    fn save_sends_nothing_while_the_number_is_out_of_range() {
+        let (mut app, service, background) = on_performance(Ok(()));
+        app.mmagent_input(MmAgentInput::MaxFilesText("9000".to_owned()), &background);
+        app.mmagent_input(MmAgentInput::SaveMaxFiles, &background);
+        answer_sent(&mut app, &background);
+        let received = service.received();
+        assert!(
+            received.is_empty(),
+            "(9000 saved): expected nothing sent | received: {received:?}"
+        );
+        assert_eq!(
+            app.mmagent_draft.error.as_deref(),
+            Some("Enter a whole number from 1 to 8192."),
+            "(9000 saved): expected the range error under the box | received: {:?}",
+            app.mmagent_draft.error
+        );
+        app.mmagent_input(MmAgentInput::MaxFilesText("90".to_owned()), &background);
+        assert_eq!(
+            app.mmagent_draft.error, None,
+            "(typed again): expected the error gone | received: {:?}",
+            app.mmagent_draft.error
+        );
+    }
+
+    #[test]
+    fn save_sends_once_while_a_save_is_out_then_again_after_its_answer() {
+        let (mut app, service, background) = on_performance(Ok(()));
+        assert!(app.can_save_mmagent_max_files(), "(nothing out): expected Save enabled");
+        app.mmagent_input(MmAgentInput::MaxFilesText(" 1024 ".to_owned()), &background);
+        app.mmagent_input(MmAgentInput::SaveMaxFiles, &background);
+        assert!(
+            !app.can_save_mmagent_max_files(),
+            "(save out): expected Save disabled | received: enabled"
+        );
+        app.mmagent_input(MmAgentInput::SaveMaxFiles, &background);
+        answer_sent(&mut app, &background);
+        let sent = Request::ChangeMmAgent(MmAgentChange::MaxOperationApiFiles(1024));
+        let received = service.received();
+        assert_eq!(
+            received,
+            std::slice::from_ref(&sent),
+            "(two saves before the answer): expected one sent | received: {received:?}"
+        );
+        assert!(
+            app.can_save_mmagent_max_files(),
+            "(answered): expected Save enabled again | received: disabled"
+        );
+        app.mmagent_input(MmAgentInput::SaveMaxFiles, &background);
+        answer_sent(&mut app, &background);
+        let received = service.received();
+        assert_eq!(
+            received,
+            [sent.clone(), sent],
+            "(save after the answer): expected a second request | received: {received:?}"
+        );
+    }
+
+    #[test]
+    fn escape_puts_the_reported_number_back() {
+        let (mut app, _service, background) = on_performance(Ok(()));
+        app.sync_mmagent_draft();
+        let reported = reported_files(&app).to_string();
+        app.mmagent_input(MmAgentInput::MaxFilesText("abc".to_owned()), &background);
+        app.mmagent_input(MmAgentInput::SaveMaxFiles, &background);
+        app.mmagent_input(MmAgentInput::RevertMaxFiles, &background);
+        assert_eq!(
+            app.mmagent_draft,
+            MmAgentDraft { text: reported.clone(), dirty: false, error: None },
+            "(Escape after a refused edit): expected the reported {reported} and no error | received: {:?}",
+            app.mmagent_draft
+        );
+    }
+
+    #[test]
+    fn a_load_updates_the_box_unless_the_user_is_editing_it() {
+        let (mut app, _service, background) = on_performance(Ok(()));
+        app.sync_mmagent_draft();
+        let reported = reported_files(&app).to_string();
+        assert_eq!(
+            app.mmagent_draft.text, reported,
+            "(not edited): expected the reported number | received: {:?}",
+            app.mmagent_draft.text
+        );
+        app.mmagent_input(MmAgentInput::MaxFilesText("77".to_owned()), &background);
+        app.sync_mmagent_draft();
+        assert_eq!(
+            app.mmagent_draft.text, "77",
+            "(edited): expected the typed text kept | received: {:?}",
+            app.mmagent_draft.text
+        );
+    }
+
+    #[test]
+    fn apply_again_sends_once_until_answered() {
+        let (mut app, service, background) = on_performance(Ok(()));
+        app.mmagent_input(MmAgentInput::ApplyAgain, &background);
+        app.mmagent_input(MmAgentInput::ApplyAgain, &background);
+        answer_sent(&mut app, &background);
+        let received = service.received();
+        assert_eq!(
+            received,
+            [Request::ApplyMmAgent],
+            "(two clicks on Apply again): expected one request | received: {received:?}"
+        );
+    }
+}

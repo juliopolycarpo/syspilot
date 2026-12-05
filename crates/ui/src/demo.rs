@@ -88,6 +88,9 @@ pub enum Scenario {
     /// settings, so SysPilot stopped putting them back, and the last clock
     /// sync failed.
     RegionHeld,
+    /// As `Healthy`, but something kept changing the memory management
+    /// settings, so SysPilot stopped putting them back.
+    MmAgentHeld,
     /// As `Healthy`, but the status, the system information and the list of
     /// sensors come [`SLOW_HARDWARE`] after the rest, as they do from a
     /// service whose sensor worker takes long to look at the machine (decision
@@ -104,7 +107,7 @@ impl Scenario {
     /// Every scenario. [`Self::parse`] reads names from here and
     /// [`Self::name`] is an exhaustive match, so a scenario has one name and
     /// the parser and the capture scripts see the same list.
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::Healthy,
         Self::NoDriver,
         Self::StandardUser,
@@ -120,6 +123,7 @@ impl Scenario {
         Self::PowerDesktop,
         Self::PowerUnreadable,
         Self::RegionHeld,
+        Self::MmAgentHeld,
         Self::SlowHardware,
     ];
 
@@ -141,6 +145,7 @@ impl Scenario {
             Self::PowerDesktop => "power-desktop",
             Self::PowerUnreadable => "power-unreadable",
             Self::RegionHeld => "region-held",
+            Self::MmAgentHeld => "mmagent-held",
             Self::SlowHardware => "slow-hardware",
         }
     }
@@ -848,7 +853,7 @@ fn mmagent_status(scenario: Scenario) -> syspilot_proto::mmagent::MmAgentStatus 
             max_operation_api_files: 512,
         }),
         busy: false,
-        held_back: scenario == Scenario::PowerHeld,
+        held_back: scenario == Scenario::MmAgentHeld,
         problems: Vec::new(),
     }
 }
@@ -1659,11 +1664,12 @@ impl Backend for DemoBackend {
             return Err(administrator_required());
         }
         apply(self.scenario, &mut state.snapshot, request)?;
-        // A new look at the tuning devices finds the same ones, so it is no
-        // change to announce. The Tuning page asks for it with every load,
-        // and a listener told of a change loads again: the two would loop.
-        // (The service tells of a change only when the look finds one.)
-        if matches!(request, Request::RefreshTuning) {
+        // A new look at the tuning devices or the memory management settings
+        // finds the same ones, so it is no change to announce. The Tuning and
+        // Performance pages ask for it with every load, and a listener told
+        // of a change loads again: the two would loop. (The service tells of
+        // a change only when a look starts or finds one.)
+        if matches!(request, Request::RefreshTuning | Request::RefreshMmAgent) {
             return Ok(());
         }
         // Tell every listener that is still there.
@@ -1719,6 +1725,7 @@ mod tests {
     use super::*;
     use crate::model::{self, ViewLevel};
     use syspilot_proto::message::tuning_history_device;
+    use syspilot_proto::mmagent::{MmAgentChange, MmAgentConfig, MmAgentSettings, MmAgentStatus};
 
     #[test]
     fn a_demo_builds_its_data_on_the_first_load_not_when_it_is_made() {
@@ -1817,6 +1824,86 @@ mod tests {
             choices.locations.iter().any(|location| Some(location.id) == user.location),
             "(demo location): expected {:?} among the choices",
             user.location
+        );
+    }
+
+    fn mmagent_of(demo: &DemoBackend) -> (MmAgentStatus, MmAgentConfig) {
+        let snapshot = demo.load().unwrap();
+        (snapshot.status.unwrap().mmagent, snapshot.profile.unwrap().mmagent)
+    }
+
+    #[test]
+    fn only_the_mmagent_held_scenario_holds_the_memory_management_settings_back() {
+        for scenario in Scenario::ALL {
+            let status = mmagent_status(scenario);
+            let expected = scenario == Scenario::MmAgentHeld;
+            assert_eq!(
+                status.held_back,
+                expected,
+                "({} scenario): expected held back {expected} | received: {}",
+                scenario.name(),
+                status.held_back
+            );
+            let valid = status.values.as_ref().map(MmAgentSettings::validate);
+            assert_eq!(
+                valid,
+                Some(Ok(())),
+                "({} scenario): expected settings read and in range | received: {valid:?}",
+                scenario.name()
+            );
+        }
+    }
+
+    #[test]
+    fn demo_mmagent_changes_reach_the_status_and_are_kept_only_while_keeping() {
+        let demo = DemoBackend::new(Scenario::MmAgentHeld);
+        demo.send(&Request::ApplyMmAgent).unwrap();
+        let (status, _) = mmagent_of(&demo);
+        assert!(!status.held_back, "(apply again): expected nothing held back | received: held");
+
+        // Not kept: the change shows, the profile keeps nothing.
+        demo.send(&Request::ChangeMmAgent(MmAgentChange::MemoryCompression(false))).unwrap();
+        let (status, config) = mmagent_of(&demo);
+        let compression = status.values.as_ref().map(|values| values.memory_compression);
+        assert_eq!(
+            compression,
+            Some(false),
+            "(compression off, not kept): expected it off in the status | received: {compression:?}"
+        );
+        assert_eq!(
+            config.memory_compression, None,
+            "(compression off, not kept): expected nothing kept | received: {:?}",
+            config.memory_compression
+        );
+
+        // Keeping takes every value as read; later changes are kept too.
+        demo.send(&Request::ChangeMmAgent(MmAgentChange::Keep(true))).unwrap();
+        demo.send(&Request::ChangeMmAgent(MmAgentChange::MaxOperationApiFiles(1024))).unwrap();
+        let (status, config) = mmagent_of(&demo);
+        assert!(
+            config.enforce && config.memory_compression == Some(false),
+            "(keep on): expected the read values kept | received: {config:?}"
+        );
+        let files = status.values.as_ref().map(|values| values.max_operation_api_files);
+        assert_eq!(
+            (files, config.max_operation_api_files),
+            (Some(1024), Some(1024)),
+            "(1024 files while kept): expected it in the status and kept | received: {:?}",
+            (files, config.max_operation_api_files)
+        );
+
+        let refused = demo.send(&Request::ChangeMmAgent(MmAgentChange::MaxOperationApiFiles(0)));
+        assert!(
+            matches!(refused, Err(Failure::Other(_))),
+            "(0 files): expected the range refused | received: {refused:?}"
+        );
+
+        demo.send(&Request::ChangeMmAgent(MmAgentChange::Keep(false))).unwrap();
+        let (_, config) = mmagent_of(&demo);
+        assert_eq!(
+            config,
+            MmAgentConfig::default(),
+            "(keep off): expected every kept value forgotten | received: {config:?}"
         );
     }
 
@@ -2510,9 +2597,10 @@ mod tests {
                 "power-desktop",
                 "power-unreadable",
                 "region-held",
+                "mmagent-held",
                 "slow-hardware",
             ],
-            "(scenario names): expected the 16 names in the order of the enum"
+            "(scenario names): expected the 17 names in the order of the enum"
         );
     }
 

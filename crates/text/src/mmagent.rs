@@ -1,7 +1,8 @@
-//! Localized wording for memory management (`MMAgent`) problems,
-//! parts and held-back state.
+//! Localized wording for memory management (`MMAgent`) parts and the
+//! held-back state. The app words the problems itself, with Windows' own
+//! words for an error (`crates/ui/src/model/mmagent.rs`).
 
-use syspilot_proto::mmagent::{MmAgentFailure, MmAgentPart, MmAgentProblem};
+use syspilot_proto::mmagent::MmAgentPart;
 
 use crate::{Language, Text};
 
@@ -62,105 +63,6 @@ pub fn part_name(part: MmAgentPart, language: Language) -> &'static str {
     }
 }
 
-/// Localized explanation of an [`MmAgentFailure`].
-pub fn failure_text(failure: &MmAgentFailure, language: Language) -> String {
-    match failure {
-        MmAgentFailure::TimedOut { seconds } => match language {
-            Language::English => format!("timed out after {seconds} s"),
-            Language::PortugueseBrazil => format!("expirou após {seconds} s"),
-            Language::Spanish => format!("se agotó el tiempo después de {seconds} s"),
-            Language::French => format!("a expiré après {seconds}\u{a0}s"),
-        },
-        MmAgentFailure::NotStarted(error) => match language {
-            Language::English => format!("couldn't start PowerShell ({error})"),
-            Language::PortugueseBrazil => {
-                format!("não foi possível iniciar o PowerShell ({error})")
-            }
-            Language::Spanish => format!("no se pudo iniciar PowerShell ({error})"),
-            Language::French => format!("impossible de démarrer PowerShell ({error})"),
-        },
-        MmAgentFailure::ExitCode(code) => match language {
-            Language::English => format!("PowerShell exited with {code}"),
-            Language::PortugueseBrazil => format!("o PowerShell encerrou com {code}"),
-            Language::Spanish => format!("PowerShell terminó con {code}"),
-            Language::French => format!("PowerShell s'est terminé avec le code {code}"),
-        },
-        MmAgentFailure::BadOutput => language
-            .pick(Text {
-                en: "couldn't read Get-MMAgent output",
-                pt_br: "não foi possível ler a saída de Get-MMAgent",
-                es: "no se pudo leer la salida de Get-MMAgent",
-                fr: "impossible de lire la sortie de Get-MMAgent",
-            })
-            .to_owned(),
-    }
-}
-
-/// Localized sentence for an [`MmAgentProblem`].
-pub fn problem_text(problem: &MmAgentProblem, language: Language) -> String {
-    match problem {
-        MmAgentProblem::ReadFailed(failure) => {
-            let reason = failure_text(failure, language);
-            match language {
-                Language::English => format!("Couldn't read memory management settings: {reason}."),
-                Language::PortugueseBrazil => {
-                    format!(
-                        "Não foi possível ler as configurações de gerenciamento de memória: {reason}."
-                    )
-                }
-                Language::Spanish => {
-                    format!(
-                        "No se pudo leer la configuración de administración de memoria: {reason}."
-                    )
-                }
-                Language::French => {
-                    format!(
-                        "Impossible de lire les paramètres de gestion de la mémoire\u{a0}: {reason}."
-                    )
-                }
-            }
-        }
-        MmAgentProblem::ApplyFailed(failure) => {
-            let reason = failure_text(failure, language);
-            match language {
-                Language::English => {
-                    format!("Couldn't apply memory management settings: {reason}.")
-                }
-                Language::PortugueseBrazil => {
-                    format!(
-                        "Não foi possível aplicar as configurações de gerenciamento de memória: {reason}."
-                    )
-                }
-                Language::Spanish => {
-                    format!(
-                        "No se pudo aplicar la configuración de administración de memoria: {reason}."
-                    )
-                }
-                Language::French => {
-                    format!(
-                        "Impossible d'appliquer les paramètres de gestion de la mémoire\u{a0}: {reason}."
-                    )
-                }
-            }
-        }
-    }
-}
-
-/// Joins one or more [`MmAgentProblem`]s into a single line, if any.
-pub fn problems_text(problems: &[MmAgentProblem], language: Language) -> Option<String> {
-    if problems.is_empty() {
-        None
-    } else {
-        Some(
-            problems
-                .iter()
-                .map(|problem| problem_text(problem, language))
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,12 +77,7 @@ mod tests {
     ];
 
     #[test]
-    fn every_language_words_held_back_parts_and_problems() {
-        let problems = [
-            MmAgentProblem::ReadFailed(MmAgentFailure::TimedOut { seconds: 60 }),
-            MmAgentProblem::ApplyFailed(MmAgentFailure::ExitCode(1)),
-            MmAgentProblem::ReadFailed(MmAgentFailure::BadOutput),
-        ];
+    fn every_language_words_held_back_and_parts() {
         for language in Language::ALL {
             let held = held_back_text(language);
             assert!(
@@ -194,15 +91,7 @@ mod tests {
                     "({language:?} {part:?}): expected a name | received: {name:?}"
                 );
             }
-            let joined = problems_text(&problems, language).unwrap_or_default();
-            assert_eq!(
-                joined.matches(". ").count() + 1,
-                problems.len(),
-                "({language:?} problems): expected one sentence each | received: {joined:?}"
-            );
         }
-        let none = problems_text(&[], Language::English);
-        assert_eq!(none, None, "(no problems): expected no text | received: {none:?}");
     }
 
     /// The English names are the ones the service writes in the history

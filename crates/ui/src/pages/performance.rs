@@ -7,19 +7,21 @@ use syspilot_text::Text;
 use windows_reactor::*;
 
 use crate::app::{Action, App, Message, MmAgentInput, Page};
-use crate::keys::Keys;
+use crate::keys;
 use crate::model::mmagent::{
     self as mmagent_model, ALP_SWITCH, APL_SWITCH, KEEP_SWITCH, MC_SWITCH, OA_SWITCH, PC_SWITCH,
     SWITCHES,
 };
 use crate::model::{self, Tone, ViewLevel};
 use crate::pages::tweaks::{self, switch};
-use crate::widgets::{self, GAP_SMALL, GAP_TIGHT};
+use crate::widgets::{self, GAP_SMALL, GAP_TIGHT, NUMBER_BOX_WIDTH};
 
 fn input(input: MmAgentInput) -> Message {
     Message::MmAgent(input)
 }
 
+/// What flipping the switch `key` to `on` tells the app. A key that is not
+/// one of [`SWITCHES`] is "Keep these settings".
 fn switch_message(key: &str, on: bool) -> Message {
     input(match key {
         ALP_SWITCH => MmAgentInput::ApplicationLaunchPrefetching(on),
@@ -97,7 +99,7 @@ fn max_files_card(app: &App, known: bool, context: &ViewContext<App>) -> View {
             .text(&app.mmagent_draft.text)
             .is_enabled(usable)
             .automation_name(title)
-            .width(100.0)
+            .width(NUMBER_BOX_WIDTH)
             .on_text_changed(widgets::on_text(context, |value| {
                 input(MmAgentInput::MaxFilesText(value))
             }));
@@ -105,7 +107,7 @@ fn max_files_card(app: &App, known: bool, context: &ViewContext<App>) -> View {
             box_input,
             widgets::on_enter_escape(
                 context,
-                Keys { confirm: usable, cancel: app.mmagent_draft.dirty },
+                keys::max_operation_files(usable, app.mmagent_draft.dirty),
                 input(MmAgentInput::SaveMaxFiles),
                 input(MmAgentInput::RevertMaxFiles),
             ),
@@ -158,29 +160,32 @@ fn memory_management(app: &App, context: &ViewContext<App>) -> Vec<KeyedView> {
     items.push(KeyedView::new("mmagent-keep", keep(app, app.mmagent_config(), context)));
 
     if mmagent.held_back {
-        let apply_label = language.pick(Text {
-            en: "Apply again",
-            pt_br: "Aplicar novamente",
-            es: "Aplicar de nuevo",
-            fr: "Appliquer à nouveau",
+        // Someone who can't change anything gets no button, as on the Time
+        // and language page.
+        let again = app.can_change().then(|| {
+            Button::new()
+                .is_enabled(app.can_start(&Action::ApplyMmAgent))
+                .on_click(context.message(input(MmAgentInput::ApplyAgain)))
+                .content(language.pick(Text {
+                    en: "Apply again",
+                    pt_br: "Aplicar novamente",
+                    es: "Volver a aplicar",
+                    fr: "Appliquer à nouveau",
+                }))
+                .into()
         });
-        let button = Button::new()
-            .content(apply_label)
-            .is_enabled(app.can_start(&Action::ApplyMmAgent))
-            .automation_name(apply_label)
-            .on_click(context.callback(|_| input(MmAgentInput::ApplyAgain)));
         items.push(KeyedView::new(
             "mmagent-held-back",
             widgets::banner(
                 Tone::Caution,
                 app.palette,
                 syspilot_text::mmagent::held_back_text(language),
-                Some(button.into()),
+                again,
             ),
         ));
     }
 
-    if let Some(problem) = syspilot_text::mmagent::problems_text(&mmagent.problems, language) {
+    if let Some(problem) = mmagent_model::problems_text(&mmagent.problems, language) {
         items.push(KeyedView::new(
             "mmagent-problems",
             widgets::banner(Tone::Bad, app.palette, problem, None),
@@ -190,12 +195,7 @@ fn memory_management(app: &App, context: &ViewContext<App>) -> Vec<KeyedView> {
     if mmagent.values.is_none() && mmagent.busy {
         items.push(KeyedView::new(
             "mmagent-reading",
-            widgets::card().content(widgets::dim(language.pick(Text {
-                en: "Reading memory management settings...",
-                pt_br: "Lendo configurações de gerenciamento de memória...",
-                es: "Leyendo la configuración de administración de memoria...",
-                fr: "Lecture des paramètres de gestion de la mémoire...",
-            }))),
+            widgets::card().content(widgets::dim(mmagent_model::reading(language))),
         ));
     }
 
@@ -259,6 +259,29 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         content.extend(tweaks::listing(app, Category::Performance, context));
     }
 
-    let subtitle = model::category_blurb(Category::Performance, language);
-    widgets::page(Page::Performance.label(language), subtitle, content)
+    let subtitle = tweaks::subtitle(app, Category::Performance);
+    widgets::page(Page::Performance.label(language), &subtitle, content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_switch_sends_its_own_input_and_any_other_key_is_keep() {
+        for (key, expected) in [
+            (ALP_SWITCH, MmAgentInput::ApplicationLaunchPrefetching(true)),
+            (APL_SWITCH, MmAgentInput::ApplicationPreLaunch(true)),
+            (MC_SWITCH, MmAgentInput::MemoryCompression(true)),
+            (OA_SWITCH, MmAgentInput::OperationApi(true)),
+            (PC_SWITCH, MmAgentInput::PageCombining(true)),
+            (KEEP_SWITCH, MmAgentInput::Keep(true)),
+        ] {
+            let received = switch_message(key, true);
+            assert!(
+                matches!(&received, Message::MmAgent(sent) if *sent == expected),
+                "({key} flipped on): expected {expected:?} | received: another message"
+            );
+        }
+    }
 }

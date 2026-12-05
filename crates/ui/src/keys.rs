@@ -90,10 +90,34 @@ pub fn add_plan(can_change: bool, name: &str, problem: bool) -> Keys {
     }
 }
 
+/// The box of the maximum operation recorder files. Enter does what Save
+/// does when Save is enabled (`savable`), which says so when the number is
+/// out of range; Escape puts back the reported number once the box was
+/// `edited`.
+pub fn max_operation_files(savable: bool, edited: bool) -> Keys {
+    Keys { confirm: savable, cancel: edited }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::form::Field;
+
+    #[test]
+    fn the_max_files_box_saves_on_enter_when_save_is_enabled_and_reverts_an_edit_on_escape() {
+        for (savable, edited, expected) in [
+            (true, true, Keys { confirm: true, cancel: true }),
+            (true, false, Keys { confirm: true, cancel: false }),
+            (false, true, Keys { confirm: false, cancel: true }),
+            (false, false, Keys { confirm: false, cancel: false }),
+        ] {
+            let received = max_operation_files(savable, edited);
+            assert_eq!(
+                received, expected,
+                "(savable {savable}, edited {edited}): expected {expected:?} | received: {received:?}"
+            );
+        }
+    }
 
     fn press(key: VirtualKey) -> Option<TextBoxKey> {
         TextBoxKey::pressed(key, false, InputModifiers::NONE)

@@ -23,9 +23,7 @@ const PROJECT_LINK: &str = "https://github.com/juliopolycarpo/syspilot";
 
 /// Width of the slider for the seconds between log rows.
 const INTERVAL_SLIDER_WIDTH: f64 = 180.0;
-/// Width of the number box beside that slider.
-const INTERVAL_BOX_WIDTH: f64 = 96.0;
-/// Width kept for the "s" after that number box.
+/// Width kept for the "s" after the number box beside that slider.
 const UNIT_LABEL_WIDTH: f64 = 16.0;
 /// The least width of the list of update modes, so the longest one fits.
 const UPDATE_MODE_MIN_WIDTH: f64 = 260.0;
@@ -159,7 +157,7 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
                             },
                             app.can_change(),
                             Some(INTERVAL_SLIDER_WIDTH),
-                            INTERVAL_BOX_WIDTH,
+                            widgets::NUMBER_BOX_WIDTH,
                             (
                                 language
                                     .pick(Text {
