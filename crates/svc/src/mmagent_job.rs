@@ -7,13 +7,16 @@
 //! `LocalSystem` with `-EncodedCommand` via [`Launcher::run_output`] outside
 //! the service event loop.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use syspilot_engine::os::{Launcher, OsError, OsErrorKind};
+use syspilot_engine::win::WinLauncher;
 use syspilot_proto::action::RunAs;
 use syspilot_proto::mmagent::{MmAgentFailure, MmAgentSettings, validate_max_operation_api_files};
 
-use crate::mmagent::MmAgentJob;
+use crate::events::{Event, EventQueue};
+use crate::mmagent::{MmAgentJob, MmAgentOutcome, MmAgentRunner};
 use crate::region_job::powershell_command;
 
 /// How long an `MMAgent` PowerShell job may take.
@@ -153,6 +156,29 @@ pub fn run_job(
         return Err(MmAgentFailure::ExitCode(i64::from(code)));
     }
     parse_output(&output)
+}
+
+/// Runs `MMAgent` jobs on background threads, posting
+/// [`Event::MmAgentFinished`] to `queue`.
+pub struct ProcessMmAgentRunner {
+    queue: Arc<EventQueue>,
+}
+
+impl ProcessMmAgentRunner {
+    /// A runner that reports outcomes to `queue`.
+    pub fn new(queue: Arc<EventQueue>) -> Self {
+        Self { queue }
+    }
+}
+
+impl MmAgentRunner for ProcessMmAgentRunner {
+    fn start(&mut self, job: MmAgentJob) {
+        let queue = Arc::clone(&self.queue);
+        std::thread::spawn(move || {
+            let result = run_job(&job, &WinLauncher);
+            queue.push(Event::MmAgentFinished(MmAgentOutcome { job, result }));
+        });
+    }
 }
 
 #[cfg(test)]

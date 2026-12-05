@@ -55,8 +55,12 @@ pub fn serve(
         Box::new(win::WinTimeAndLanguage),
         Box::new(ProcessRegionRunner::new(queue.clone())),
     );
+    let mmagent = crate::mmagent::MmAgentKeeper::new(Box::new(
+        crate::mmagent_job::ProcessMmAgentRunner::new(queue.clone()),
+    ));
     let store = FileStore::new(data.clone());
-    let core = Core::new(win::os(), power, region, store, catalog, build, console);
+    let core =
+        Core::new(win::os(), power, region, store, catalog, build, console).with_mmagent(mmagent);
     let logging = core.profile().logging.clone();
     // Only the installed product is replaced by a release. A console run or
     // a test instance looks for nothing and installs nothing.

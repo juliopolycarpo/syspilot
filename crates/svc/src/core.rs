@@ -16,16 +16,21 @@ use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{Hive, Os, PowerOptions};
 use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_proto::message::{
-    ErrorCode, Failure, Inapplicable, POWER_HISTORY_ID, REGION_HISTORY_ID, RefusalReason, Request,
-    Response, StatusProblem,
+    ErrorCode, Failure, HistoryKind, HistoryNote, Inapplicable, POWER_HISTORY_ID,
+    REGION_HISTORY_ID, RefusalReason, Request, Response, StatusProblem,
 };
+use syspilot_proto::mmagent::MmAgentStatus;
 use syspilot_proto::power::PowerStatus;
 use syspilot_proto::profile::{CustomAction, Profile};
 use syspilot_proto::region::RegionStatus;
 
 use crate::catalog::{RENAMED, RETIRED_FAST_STARTUP_OFF};
+use crate::mmagent::{MmAgentEvent, MmAgentKeeper, MmAgentOutcome, MmAgentTrigger};
 use crate::power::{self, CreatedPlan, PowerKeeper, PowerTrigger};
 use crate::region::{RegionKeeper, RegionOutcome, RegionTrigger};
+
+/// History entry ID used for `MMAgent` keeper events.
+const MMAGENT_HISTORY_ID: &str = "mmagent";
 
 /// Name under which the profile is stored.
 pub const PROFILE_NAME: &str = "profile.toml";
@@ -52,6 +57,9 @@ pub struct Effects {
     /// The time and language settings, what is kept of them, or a job
     /// setting them changed.
     pub region: bool,
+    /// The memory management (`MMAgent`) settings or what is kept of them
+    /// changed.
+    pub mmagent: bool,
     /// The service should stop.
     pub stop: bool,
 }
@@ -63,6 +71,7 @@ pub struct Core<S> {
     enforcer: Enforcer,
     power: PowerKeeper,
     region: RegionKeeper,
+    mmagent: MmAgentKeeper,
     store: S,
     os_build: u32,
     console: bool,
@@ -152,6 +161,7 @@ fn writes_profile(request: &Request) -> bool {
             | Request::SetTuning(_)
             | Request::ChangePower(_)
             | Request::ChangeRegion(_)
+            | Request::ChangeMmAgent(_)
     )
 }
 
@@ -196,6 +206,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             enforcer,
             power: PowerKeeper::new(power),
             region,
+            mmagent: MmAgentKeeper::new(Box::new(crate::mmagent::NoMmAgentRunner)),
             store,
             os_build,
             console,
@@ -203,6 +214,12 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             profile_problem,
             profile_unread: unread,
         }
+    }
+
+    /// Sets the `MMAgent` keeper used by [`Core`].
+    pub fn with_mmagent(mut self, mmagent: MmAgentKeeper) -> Self {
+        self.mmagent = mmagent;
+        self
     }
 
     /// Runs an enforcement trigger. A profile that couldn't be read is read
@@ -250,8 +267,9 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         self.power.forget_source();
         let power = self.power_trigger(PowerTrigger::Boot, now);
         let region = self.region_trigger(&RegionTrigger::Boot, now);
+        let mmagent = self.mmagent_trigger(MmAgentTrigger::Boot);
         Effects {
-            states: states || power.states || region.states,
+            states: states || power.states || region.states || mmagent.states,
             profile: true,
             logging: self.profile.logging != before.logging,
             // The host holds updates as Off while the profile is unread,
@@ -260,6 +278,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             tuning: self.profile.tuning != before.tuning,
             power: power.power,
             region: region.region,
+            mmagent: mmagent.mmagent,
             stop: false,
         }
     }
@@ -279,7 +298,81 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         let changed = self.enforcer.trigger(&TriggerEvent::Boot);
         let power = self.power_trigger(PowerTrigger::Boot, Instant::now()).power;
         let region = self.region_trigger(&RegionTrigger::Boot, Instant::now()).region;
-        power || region || changed
+        let mmagent = self.mmagent_trigger(MmAgentTrigger::Boot).mmagent;
+        power || region || mmagent || changed
+    }
+
+    /// Lets the `MMAgent` settings react to `trigger`.
+    pub fn mmagent_trigger(&mut self, trigger: MmAgentTrigger) -> Effects {
+        let events = self.mmagent.trigger(&self.profile.mmagent, trigger);
+        let states = self.note_mmagent_events(events);
+        Effects { mmagent: self.profile.mmagent.enforce, states, ..Effects::default() }
+    }
+
+    /// Takes in how an `MMAgent` job ended.
+    pub fn mmagent_finished(&mut self, outcome: MmAgentOutcome, now: Instant) -> Effects {
+        let mut mmagent = self.profile.mmagent.clone();
+        let events = self.mmagent.finished(&mut mmagent, outcome, now);
+        if mmagent != self.profile.mmagent {
+            let mut profile = self.profile.clone();
+            profile.mmagent = mmagent;
+            let mut effects = Effects::default();
+            let _ = self.commit(profile, &mut effects);
+        }
+        let states = self.note_mmagent_events(events);
+        Effects { mmagent: true, states, ..Effects::default() }
+    }
+
+    /// Ensures an initial `Get-MMAgent` read has started if values are still
+    /// unknown.
+    pub fn mmagent_ensure_read(&mut self) -> bool {
+        let before = self.mmagent.status().busy;
+        self.mmagent.ensure_read();
+        self.mmagent.status().busy != before
+    }
+
+    /// Current `MMAgent` status.
+    pub fn mmagent_status(&self) -> MmAgentStatus {
+        self.mmagent.status()
+    }
+
+    /// Registry keys watched while `MMAgent` keeping is on.
+    pub fn mmagent_watches(&self) -> Vec<WatchSpec> {
+        self.mmagent.watches(&self.profile.mmagent)
+    }
+
+    /// Whether `spec` is one of [`Self::mmagent_watches`].
+    pub fn mmagent_watched(&self, spec: &WatchSpec) -> bool {
+        self.mmagent.watched(&self.profile.mmagent, spec)
+    }
+
+    fn note_mmagent_events(&mut self, events: Vec<MmAgentEvent>) -> bool {
+        let any = !events.is_empty();
+        for event in events {
+            match event {
+                MmAgentEvent::PutBack { parts, cause } => {
+                    let note = HistoryNote::MmAgentPutBack { parts, cause };
+                    self.enforcer.note_as(MMAGENT_HISTORY_ID, HistoryKind::Restored, "", note);
+                }
+                MmAgentEvent::HeldBack => {
+                    self.enforcer.note_as(
+                        MMAGENT_HISTORY_ID,
+                        HistoryKind::Contested,
+                        "",
+                        HistoryNote::MmAgentHeldBack,
+                    );
+                }
+                MmAgentEvent::Problems(problems) => {
+                    self.enforcer.note_as(
+                        MMAGENT_HISTORY_ID,
+                        HistoryKind::Failed,
+                        "",
+                        HistoryNote::MmAgentProblems(problems),
+                    );
+                }
+            }
+        }
+        any
     }
 
     /// Lets the time and language settings react to `trigger`, and has
@@ -434,10 +527,14 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         let mut note = |step: Effects| {
             effects.power |= step.power;
             effects.region |= step.region;
+            effects.mmagent |= step.mmagent;
             effects.states |= step.states;
         };
         if armed.iter().any(|spec| self.power_watched(spec)) {
             note(self.power_trigger(PowerTrigger::Changed, now));
+        }
+        if armed.iter().any(|spec| self.mmagent_watched(spec)) {
+            note(self.mmagent_trigger(MmAgentTrigger::Changed));
         }
         let mut triggers: Vec<RegionTrigger> = Vec::new();
         for spec in armed.iter().filter(|spec| self.region_watched(spec)) {
@@ -649,6 +746,29 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                 effects.states |= applied.states;
                 Response::Ok
             }
+            Request::ChangeMmAgent(change) => {
+                let mut mmagent = self.profile.mmagent.clone();
+                match self.mmagent.change(&mut mmagent, change) {
+                    Ok(()) => {
+                        effects.mmagent = true;
+                        let mut profile = self.profile.clone();
+                        profile.mmagent = mmagent;
+                        self.commit(profile, &mut effects)
+                    }
+                    Err(refusal) => Response::Refused(refusal),
+                }
+            }
+            Request::ApplyMmAgent => {
+                let events = self.mmagent.apply_again(&self.profile.mmagent);
+                effects.mmagent = true;
+                effects.states |= self.note_mmagent_events(events);
+                Response::Ok
+            }
+            Request::RefreshMmAgent => {
+                self.mmagent.refresh();
+                effects.mmagent = true;
+                Response::Ok
+            }
             Request::ClearHistory => match self.enforcer.clear_history() {
                 Ok(()) => {
                     effects.states = true;
@@ -672,10 +792,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             | Request::CheckForUpdate
             | Request::InstallUpdate
             | Request::ApplyTuning
-            | Request::RefreshTuning
-            | Request::ChangeMmAgent(_)
-            | Request::ApplyMmAgent
-            | Request::RefreshMmAgent => {
+            | Request::RefreshTuning => {
                 let message = "(request): not valid at this point of the connection";
                 error(ErrorCode::Invalid, RefusalReason::Invalid(message.into()))
             }
@@ -799,7 +916,13 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         effects.tuning = profile.tuning != self.profile.tuning;
         let power_changed = profile.power != self.profile.power;
         let region_changed = profile.region != self.profile.region;
+        let mmagent_changed = profile.mmagent != self.profile.mmagent;
         let response = self.commit(profile, effects);
+        if mmagent_changed && response == Response::Ok {
+            let events = self.mmagent.trigger(&self.profile.mmagent, MmAgentTrigger::ApplyAgain);
+            effects.mmagent = true;
+            effects.states |= self.note_mmagent_events(events);
+        }
         if power_changed && response == Response::Ok {
             // A profile from elsewhere is applied like a fresh start, and as
             // the user's own change.
@@ -3129,5 +3252,39 @@ enabled = [\"performance.power-throttling\", \"power.power-throttling\"]
             "(profile in use): expected the new ID once | received: {:?}",
             fixture.core.profile.enabled
         );
+    }
+
+    #[test]
+    fn mmagent_requests_update_profile_and_history() {
+        let mut fixture = Fixture::new();
+        assert!(fixture.core.mmagent_ensure_read());
+        let settings = syspilot_proto::mmagent::MmAgentSettings {
+            application_launch_prefetching: true,
+            application_pre_launch: true,
+            memory_compression: true,
+            operation_api: true,
+            page_combining: false,
+            max_operation_api_files: 512,
+        };
+        fixture.core.mmagent_finished(
+            MmAgentOutcome { job: crate::mmagent::MmAgentJob::Read, result: Ok(settings.clone()) },
+            Instant::now(),
+        );
+        let effects =
+            fixture.ok(Request::ChangeMmAgent(syspilot_proto::mmagent::MmAgentChange::Keep(true)));
+        assert!(effects.mmagent && effects.profile);
+        assert!(fixture.core.profile().mmagent.enforce);
+        assert_eq!(fixture.core.profile().mmagent.max_operation_api_files, Some(512));
+
+        let effects = fixture.ok(Request::ChangeMmAgent(
+            syspilot_proto::mmagent::MmAgentChange::MaxOperationApiFiles(1024),
+        ));
+        assert!(effects.mmagent && effects.profile);
+        assert_eq!(fixture.core.profile().mmagent.max_operation_api_files, Some(1024));
+
+        let effects = fixture.ok(Request::ApplyMmAgent);
+        assert!(effects.mmagent);
+        let effects = fixture.ok(Request::RefreshMmAgent);
+        assert!(effects.mmagent);
     }
 }

@@ -30,6 +30,7 @@ use crate::events::{Event, EventQueue};
 use crate::fans;
 use crate::hardware::{DRIVER_URL, Hardware};
 use crate::logger::SensorLogger;
+use crate::mmagent::MmAgentTrigger;
 use crate::power::PowerTrigger;
 use crate::region::RegionTrigger;
 use crate::tuning::{ApplyMark, Tuner, Tuning};
@@ -334,6 +335,11 @@ impl<S: StateStore + Clone + 'static> Host<S> {
                 self.after_keeper(effects);
                 self.sync_watches();
             }
+            Event::MmAgentFinished(outcome) => {
+                let effects = self.core.mmagent_finished(outcome, Instant::now());
+                self.after_keeper(effects);
+                self.sync_watches();
+            }
             Event::SessionLogon(session) => {
                 if let Some(sid) = syspilot_engine::win::session_user_sid(session) {
                     self.user_logged_on(sid);
@@ -364,6 +370,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
                 self.trigger(&TriggerEvent::Resume);
                 self.power_trigger(PowerTrigger::Resume);
                 self.region_trigger(&RegionTrigger::Resume);
+                self.mmagent_trigger(MmAgentTrigger::Resume);
                 self.sync_watches();
                 self.tuning_step(|tuning| tuning.resumed(Instant::now()));
             }
@@ -454,10 +461,16 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         self.after_keeper(effects);
     }
 
-    /// Tells subscribers what the power settings or the time and language
+    /// Lets the `MMAgent` settings react, and tells subscribers what changed.
+    fn mmagent_trigger(&mut self, trigger: MmAgentTrigger) {
+        let effects = self.core.mmagent_trigger(trigger);
+        self.after_keeper(effects);
+    }
+
+    /// Tells subscribers what the power, time-and-language or `MMAgent`
     /// settings changed. The caller syncs the watches to what they now keep.
     fn after_keeper(&mut self, effects: Effects) {
-        if effects.power || effects.region {
+        if effects.power || effects.region || effects.mmagent {
             self.broadcast(ClientEvent::StatusChanged, false);
         }
         if effects.states {
@@ -470,12 +483,16 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     fn key_changed(&mut self, spec: WatchSpec) {
         let power = self.core.power_watched(&spec);
         let region = self.core.region_watched(&spec).then(|| RegionTrigger::changed_in(&spec.hive));
+        let mmagent = self.core.mmagent_watched(&spec);
         self.trigger(&TriggerEvent::Change(spec));
         if power {
             self.power_trigger(PowerTrigger::Changed);
         }
         if let Some(trigger) = region {
             self.region_trigger(&trigger);
+        }
+        if mmagent {
+            self.mmagent_trigger(MmAgentTrigger::Changed);
         }
         self.sync_watches();
     }
@@ -494,6 +511,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         let mut wanted = self.core.enforcer().watches();
         wanted.extend(self.core.power_watches());
         wanted.extend(self.core.region_watches());
+        wanted.extend(self.core.mmagent_watches());
         // The enforcer's power tweaks watch the same plans key.
         wanted.sort();
         wanted.dedup();
@@ -639,7 +657,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         if effects.profile {
             self.broadcast(ClientEvent::ProfileChanged, false);
         }
-        if effects.power || effects.region {
+        if effects.power || effects.region || effects.mmagent {
             self.broadcast(ClientEvent::StatusChanged, false);
         }
         if effects.states {
@@ -667,6 +685,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         let runtime = self.parts.hardware.fan_runtime();
         let fans =
             fans::merge(&layout, &self.core.profile().fans, &runtime, self.core.fan_control());
+        self.core.mmagent_ensure_read();
         ServiceStatus {
             version: env!("CARGO_PKG_VERSION").into(),
             instance: self.parts.instance.name().into(),
@@ -685,7 +704,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             tuning: self.tuning.status(),
             power: self.core.power_status(),
             region: self.core.region_status(sid),
-            mmagent: Default::default(),
+            mmagent: self.core.mmagent_status(),
             problems,
         }
     }
