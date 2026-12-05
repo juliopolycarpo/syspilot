@@ -340,12 +340,12 @@ pub enum JobFailure {
     },
     /// The user isn't signed in, so the job has nowhere to run.
     NotSignedIn,
-    /// It was still running after this many seconds and was stopped.
+    /// The attempt was still running after this many seconds and was stopped.
     TimedOut {
         /// The limit, in seconds.
         seconds: u64,
     },
-    /// It couldn't be started.
+    /// The attempt couldn't be started.
     NotStarted(SystemError),
     /// Windows can't find `w32tm`.
     NoW32tm,
@@ -372,9 +372,9 @@ impl std::fmt::Display for JobFailure {
             Self::ExitCode { program, code } => write!(f, "{program} ended with code {code}."),
             Self::NotSignedIn => f.write_str("The user isn't signed in."),
             Self::TimedOut { seconds } => {
-                write!(f, "It was still running after {seconds} seconds and was stopped.")
+                write!(f, "The attempt was still running after {seconds} seconds and was stopped.")
             }
-            Self::NotStarted(error) => write!(f, "It couldn't be started: {error}"),
+            Self::NotStarted(error) => write!(f, "The attempt couldn't be started: {error}"),
             Self::NoW32tm => f.write_str("Windows can't find w32tm."),
             Self::TimeServiceDidNotStart(error) => {
                 write!(f, "The Windows Time service didn't start: {error}")
