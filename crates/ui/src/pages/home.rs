@@ -24,6 +24,8 @@ fn headline(
     let tweaks = match (language, overview.enabled) {
         (Language::English, 0) => "No tweaks are turned on yet.".to_owned(),
         (Language::English, 1) if overview.applied == 1 => "1 tweak is on and in place.".to_owned(),
+        // One turned on and not in place: "0 of 1 tweaks" reads badly.
+        (Language::English, 1) => "The tweak you turned on isn't in place yet.".to_owned(),
         (Language::English, count) if overview.applied == count => {
             format!("All {count} tweaks you turned on are in place.")
         }
@@ -37,6 +39,7 @@ fn headline(
         (Language::PortugueseBrazil, 1) if overview.applied == 1 => {
             "1 ajuste está ativado e aplicado.".to_owned()
         }
+        (Language::PortugueseBrazil, 1) => "O ajuste ativado ainda não está aplicado.".to_owned(),
         (Language::PortugueseBrazil, count) if overview.applied == count => {
             format!("Todos os {count} ajustes ativados estão aplicados.")
         }
@@ -50,6 +53,7 @@ fn headline(
         (Language::Spanish, 1) if overview.applied == 1 => {
             "1 ajuste está activado y aplicado.".to_owned()
         }
+        (Language::Spanish, 1) => "El ajuste que activaste aún no está aplicado.".to_owned(),
         (Language::Spanish, count) if overview.applied == count => {
             format!("Los {count} ajustes que activaste están aplicados.")
         }
@@ -62,6 +66,9 @@ fn headline(
         (Language::French, 0) => "Aucun réglage n'est encore activé.".to_owned(),
         (Language::French, 1) if overview.applied == 1 => {
             "1 réglage est activé et en place.".to_owned()
+        }
+        (Language::French, 1) => {
+            "Le réglage que vous avez activé n'est pas encore en place.".to_owned()
         }
         (Language::French, count) if overview.applied == count => {
             format!("Les {count} réglages que vous avez activés sont en place.")
@@ -552,6 +559,19 @@ mod tests {
 
     fn overview(enabled: usize, applied: usize) -> Overview {
         Overview { enabled, applied, ..Overview::default() }
+    }
+
+    /// Regression test: the one tweak turned on, not in place, read "0 of 1
+    /// tweaks you turned on are in place." in every language.
+    #[test]
+    fn the_only_tweak_not_in_place_reads_as_a_sentence() {
+        for language in Language::ALL {
+            let (_, detail, _) = headline(&overview(1, 0), 0, false, language);
+            assert!(
+                !detail.contains("0 ") && !detail.contains(" 1 "),
+                "({language:?} 0 of 1): expected no count | received: {detail:?}"
+            );
+        }
     }
 
     /// Regression test: one tweak in place out of several read "1 of 3
