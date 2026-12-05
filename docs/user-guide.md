@@ -76,10 +76,10 @@ language; a reason Windows gave comes in Windows' display language.
 - **Power**: what Windows spreads over Settings and the Control Panel. The
   power plans (add, rename, remove, and pick one for plugged in and one for
   battery), hibernation and fast startup, and each plan's screen and sleep
-  timeouts, buttons and lid, and battery levels. Ticked, *Keep these settings*
+  timeouts, buttons and lid, and battery levels. Checked, *Keep these settings*
   puts them back after another program or a Windows update changes them.
 - **Time and language**: time zone, clock, languages, keyboards, display
-  language, regional format, and country or region. Ticked, *Keep these
+  language, regional format, and country or region. Checked, *Keep these
   settings* puts them back after another operating system, a program or a BIOS
   reset changes them, and *Sync the clock after applying* fixes the hours a
   Linux install on the same PC leaves the clock off by.
