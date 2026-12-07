@@ -108,6 +108,20 @@ source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-s
 registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\StorageSense', name = "AllowStorageSenseGlobal", data = { dword = 1 } }
 
 [[tweak]]
+id = "reliability.storage-sense-weekly"
+title = "Run Storage Sense every week"
+summary = "Storage Sense cleans up every week, not only when the disk runs low on free space."
+detail = '''Policy: Computer Configuration > Administrative Templates > System > Storage Sense > Configure Storage Sense cadence, set to weekly. Sets HKLM\Software\Policies\Microsoft\Windows\StorageSense\ConfigStorageSenseGlobalCadence (REG_DWORD) to 7 (weekly; 1 is daily, 30 is monthly and 0, the default, is during low free disk space). Microsoft states that this policy has no effect while the Allow Storage Sense policy is disabled, so this entry needs "Turn on Storage Sense". Applies to Windows 10 1903 and later and Windows 11.'''
+level = "advanced"
+category = "reliability"
+side-effects = "Users can't change how often Storage Sense runs while the policy is set."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-storage#configstoragesenseglobalcadence"
+requires = ["reliability.storage-sense"]
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\StorageSense', name = "ConfigStorageSenseGlobalCadence", data = { dword = 7 } }
+
+[[tweak]]
 id = "reliability.crash-no-auto-restart"
 title = "Turn off automatic restart after a system crash"
 summary = "After a system crash, Windows stays on the error screen so you can read the stop code instead of restarting at once."

@@ -45,6 +45,12 @@ summary = "O Windows libera espaço em disco automaticamente quando o armazename
 side-effects = "O Sensor de Armazenamento pode limpar alguns arquivos do usuário para liberar espaço em disco, e os usuários não podem desativá-lo enquanto a política estiver definida."
 
 [[tweak]]
+id = "reliability.storage-sense-weekly"
+title = "Executar o Sensor de Armazenamento toda semana"
+summary = "O Sensor de Armazenamento faz a limpeza toda semana, e não só quando o disco fica com pouco espaço livre."
+side-effects = "Os usuários não podem alterar a frequência do Sensor de Armazenamento enquanto a política estiver definida."
+
+[[tweak]]
 id = "reliability.crash-no-auto-restart"
 title = "Desativar reinicialização automática após falha do sistema"
 summary = "Após uma falha do sistema, o Windows permanece na tela de erro para que você possa ler o código de parada em vez de reiniciar imediatamente."

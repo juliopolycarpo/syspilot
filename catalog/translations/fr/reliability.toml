@@ -45,6 +45,12 @@ summary = "Windows libère de l'espace disque de lui-même quand le disque manqu
 side-effects = "L'Assistant Stockage peut supprimer certains fichiers de l'utilisateur pour libérer de l'espace disque, et les utilisateurs ne peuvent pas le désactiver tant que la stratégie est définie."
 
 [[tweak]]
+id = "reliability.storage-sense-weekly"
+title = "Exécuter l'Assistant Stockage chaque semaine"
+summary = "L'Assistant Stockage nettoie chaque semaine, et pas seulement quand le disque manque d'espace libre."
+side-effects = "Les utilisateurs ne peuvent pas modifier la fréquence de l'Assistant Stockage tant que la stratégie est définie."
+
+[[tweak]]
 id = "reliability.crash-no-auto-restart"
 title = "Désactiver le redémarrage automatique après un plantage du système"
 summary = "Après un plantage du système, Windows reste sur l'écran d'erreur pour que vous puissiez lire le code d'arrêt, au lieu de redémarrer immédiatement."

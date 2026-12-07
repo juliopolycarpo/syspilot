@@ -45,6 +45,12 @@ summary = "Windows libera espacio en el disco por su cuenta cuando queda poco es
 side-effects = "Sensor de almacenamiento puede eliminar algunos archivos del usuario para liberar espacio, y los usuarios no pueden desactivarlo mientras la directiva esté configurada."
 
 [[tweak]]
+id = "reliability.storage-sense-weekly"
+title = "Ejecutar Sensor de almacenamiento cada semana"
+summary = "Sensor de almacenamiento limpia cada semana, y no solo cuando queda poco espacio libre en el disco."
+side-effects = "Los usuarios no pueden cambiar la frecuencia de Sensor de almacenamiento mientras la directiva esté configurada."
+
+[[tweak]]
 id = "reliability.crash-no-auto-restart"
 title = "Desactivar el reinicio automático después de un error del sistema"
 summary = "Después de un error del sistema, Windows se queda en la pantalla de error para que puedas leer el código de detención, en lugar de reiniciar de inmediato."
