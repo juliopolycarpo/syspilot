@@ -3714,3 +3714,34 @@ all five were put back when one was.
 **Cost.** Protocol version 24. A Windows update that starts accepting the
 setting is noticed at the next start of the service, not before. The
 earlier history lines that overstate a put-back stay as they are.
+
+## 95. An entry that needs another is refused alone, by the service
+
+**Decision.** A catalog entry lists the entries it does nothing without
+(`requires`). The service refuses to turn it on while one of them is off, and
+to turn one of them off while it is on, for the app, the command line and a
+profile alike. `SetTweaks` changes several entries as one, and the app asks
+one question, "Turn on both" or Cancel, before it sends that. A requirement
+is met by an entry that is on in the profile, not by a value Windows happens
+to hold. A stored profile that breaks the rule is not repaired: the entry is
+left unapplied and says which one it waits for.
+
+**Why.** A setting of a feature that is off reads as applied and changes
+nothing. Only the service sees every way in, so a rule kept by the app would
+not hold for `enable` or an imported profile. Offering to turn on the entry
+alone would create exactly the state the rule exists to prevent. Counting a
+value that is merely present would let the requirement go away later with
+nothing to put it back, since SysPilot restores only what is on. Turning a
+requirement on for the user at startup would change the PC without anyone
+asking, which the service never does.
+
+A value belongs to one catalog entry (the ownership rule of the
+[tweak catalog](tweak-catalog.md#ownership)), so an entry can't set its
+requirement's values itself: two entries would then each hold an original
+for the same value.
+
+**Cost.** Protocol versions 25 and 26. `enable a b` used to keep `a` when `b`
+was refused and now changes neither. A PC where Windows already has the
+required setting still gets the question once. A weakening entry can't have
+requirements, so that a click never asks two questions, and a Simple entry
+can't require an Advanced one.
