@@ -54,6 +54,9 @@ Custom actions and History pages, and every sensor. *Show advanced settings*,
 in the title bar, switches between them.
 
 A setting that weakens protection asks first and states the risk. A setting
+that does nothing without another one says *Needs* and names it; turning it
+on asks to turn on both, and turning off a setting others need asks to turn
+those off too. A setting
 Windows refuses shows as *Blocked by Windows*, with the reason. A setting that
 something else keeps changing shows as *Keeps changing*: SysPilot stops
 restoring it for a while instead of fighting.

@@ -57,6 +57,9 @@ fn summary(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
         let tone = row.badge.as_ref().map_or(Tone::Neutral, |badge| badge.tone);
         text.push(KeyedView::new("note", widgets::toned(widgets::body(note), tone, app.palette)));
     }
+    if let Some(needs) = &row.needs {
+        text.push(KeyedView::new("needs", widgets::caption(needs.clone())));
+    }
     if row.restored > 0 && row.enabled {
         text.push(KeyedView::new(
             "restored",

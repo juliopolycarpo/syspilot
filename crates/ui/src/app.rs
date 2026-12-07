@@ -325,6 +325,63 @@ pub enum Dialog {
         /// Plan name.
         name: String,
     },
+    /// Turning a tweak on with the entries it requires, or off with the
+    /// entries that require it.
+    Together {
+        /// Tweak ID.
+        id: String,
+        /// Whether the entries are turned on.
+        on: bool,
+        /// Tweak title.
+        title: String,
+        /// The other entries' IDs.
+        others: Vec<String>,
+        /// Their titles as a list, as the language writes one.
+        names: String,
+    },
+}
+
+/// What a flip of a tweak's switch leads to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Flipped {
+    /// The request that makes the change.
+    Send(Request),
+    /// A question first.
+    Ask(Dialog),
+}
+
+/// What turning the tweak `id` on or off leads to, from what `snapshot`
+/// reports: a question when it weakens the PC, when entries it requires are
+/// off, or when entries that are on require it. The service refuses the
+/// last two when asked for the tweak alone, so the app asks to change them
+/// together.
+pub fn tweak_flip(snapshot: &Snapshot, id: &str, on: bool, language: Language) -> Flipped {
+    let catalog = &snapshot.catalog;
+    let alone = Flipped::Send(Request::SetTweak { id: id.to_owned(), enabled: on });
+    let Some(tweak) = catalog.get(id) else { return alone };
+    if on && tweak.weakens() {
+        return Flipped::Ask(Dialog::Weakens {
+            id: id.to_owned(),
+            title: model::tweak_title(tweak, language),
+            risk: model::tweak_risk(tweak, language).unwrap_or_default(),
+        });
+    }
+    let enabled = model::enabled_entry_ids(snapshot);
+    let others = if on {
+        catalog.unmet_requirements(&enabled, id)
+    } else {
+        catalog.enabled_dependents(&enabled, id)
+    };
+    if others.is_empty() {
+        return alone;
+    }
+    Flipped::Ask(Dialog::Together {
+        id: id.to_owned(),
+        on,
+        title: model::tweak_title(tweak, language),
+        others: others.iter().map(|other| other.id.clone()).collect(),
+        names: model::quoted_titles(&others, language),
+    })
 }
 
 impl Dialog {
@@ -332,7 +389,7 @@ impl Dialog {
     /// [`App::pending`] and no request carries it until the user agrees.
     fn held_switch(&self) -> Option<String> {
         match self {
-            Self::Weakens { id, .. } => Some(id.clone()),
+            Self::Weakens { id, .. } | Self::Together { id, .. } => Some(id.clone()),
             Self::Tuning { action: TuningAction::Switch { device, .. }, .. } => {
                 Some(tuning_switch(device))
             }
@@ -352,15 +409,28 @@ impl Dialog {
     /// dialog appears keeps everything as it was (decisions 62 and 76). The
     /// others leave the toolkit's choice (the action button): showing a level
     /// or setting a device's values can be undone with no loss.
+    ///
+    /// Entries changed together follow the same line: on keeps the action
+    /// button, off opens on Cancel.
     fn default_button(&self) -> ContentDialogButton {
         match self {
             Self::RemoveCustom { .. }
             | Self::ClearHistory
             | Self::RemovePlan { .. }
-            | Self::Weakens { .. } => ContentDialogButton::Close,
-            Self::AdvancedLevel | Self::Tuning { .. } => ContentDialogButton::None,
+            | Self::Weakens { .. }
+            // Turning off is what stops protecting or keeping something.
+            | Self::Together { on: false, .. } => ContentDialogButton::Close,
+            Self::AdvancedLevel | Self::Tuning { .. } | Self::Together { on: true, .. } => {
+                ContentDialogButton::None
+            }
         }
     }
+}
+
+/// The one change that turns the tweak `id` and `others` on or off.
+fn together_request(id: &str, on: bool, mut others: Vec<String>) -> Request {
+    others.push(id.to_owned());
+    Request::SetTweaks { ids: others, enabled: on }
 }
 
 /// The name under which a device's tuning switch waits for the service, in
@@ -1361,15 +1431,9 @@ impl App {
             return;
         }
         self.pending.insert(id.clone(), on);
-        let weakening = self.snapshot.catalog.get(&id).filter(|tweak| on && tweak.weakens());
-        if let Some(tweak) = weakening {
-            self.dialog = Some(Dialog::Weakens {
-                id,
-                title: model::tweak_title(tweak, self.language),
-                risk: model::tweak_risk(tweak, self.language).unwrap_or_default(),
-            });
-        } else {
-            self.send(Some(id.clone()), Request::SetTweak { id, enabled: on }, context);
+        match tweak_flip(&self.snapshot, &id, on, self.language) {
+            Flipped::Ask(dialog) => self.dialog = Some(dialog),
+            Flipped::Send(request) => self.send(Some(id), request, context),
         }
     }
 
@@ -1392,8 +1456,14 @@ impl App {
             Dialog::Weakens { id, .. } if agreed => {
                 self.send(Some(id.clone()), Request::SetTweak { id, enabled: true }, context);
             }
+            Dialog::Together { id, on, others, .. } if agreed => {
+                let request = together_request(&id, on, others);
+                self.send(Some(id), request, context);
+            }
             // Declined: the switch goes back to what the service reports.
-            Dialog::Weakens { id, .. } => _ = self.pending.remove(&id),
+            Dialog::Weakens { id, .. } | Dialog::Together { id, .. } => {
+                _ = self.pending.remove(&id);
+            }
             Dialog::AdvancedLevel if agreed => {
                 self.preferences.advanced_acknowledged = true;
                 self.set_level(ViewLevel::Advanced);
@@ -2217,6 +2287,9 @@ impl App {
                     fr: "Supprimer",
                 }),
             ),
+            Some(Dialog::Together { on, title, others, names, .. }) => {
+                model::together_question(*on, title, names, others.len() + 1, language)
+            }
             None => (String::new(), String::new(), ""),
         };
         ContentDialog::new()
@@ -2306,6 +2379,101 @@ mod tests {
         let elsewhere = HashMap::from([(tuning_switch("gpu.amd-699f.bus-4"), true)]);
         assert_eq!(tuning_save(&elsewhere, &device, None), save(false));
         assert_eq!(tuning_save(&HashMap::new(), &device, None), save(false));
+    }
+
+    /// The demo's catalog with `dependent` made to require `required`, and
+    /// the two switched as `on` lists them.
+    fn snapshot_with_requirement(dependent: &str, required: &str, on: &[&str]) -> Snapshot {
+        let mut snapshot = tests::demo_snapshot();
+        let catalog = Arc::make_mut(&mut snapshot.catalog);
+        let tweak = catalog.tweaks.iter_mut().find(|tweak| tweak.id == dependent);
+        tweak.expect("the demo catalog has the entry").requires = vec![required.to_owned()];
+        for status in &mut snapshot.states {
+            if [dependent, required].contains(&status.id.as_str()) {
+                status.enabled = on.contains(&status.id.as_str());
+            }
+        }
+        snapshot
+    }
+
+    const DEPENDENT: &str = "other.widgets";
+    const REQUIRED: &str = "other.transparency";
+
+    #[test]
+    fn turning_on_a_tweak_whose_requirement_is_off_asks_to_turn_on_both() {
+        let snapshot = snapshot_with_requirement(DEPENDENT, REQUIRED, &[]);
+        let Flipped::Ask(dialog) = tweak_flip(&snapshot, DEPENDENT, true, Language::English) else {
+            panic!("(dependent on, requirement off): expected a question");
+        };
+        assert_eq!(
+            dialog,
+            Dialog::Together {
+                id: DEPENDENT.into(),
+                on: true,
+                title: "Turn off Widgets".into(),
+                others: vec![REQUIRED.into()],
+                names: "\"Turn off transparency effects\"".into(),
+            }
+        );
+        assert_eq!(dialog.held_switch().as_deref(), Some(DEPENDENT));
+        assert_eq!(dialog.default_button(), ContentDialogButton::None, "(on): the action button");
+        let Dialog::Together { id, on, others, .. } = dialog else { unreachable!() };
+        assert_eq!(
+            together_request(&id, on, others),
+            Request::SetTweaks { ids: vec![REQUIRED.into(), DEPENDENT.into()], enabled: true },
+            "(agreed): expected one change of both"
+        );
+    }
+
+    #[test]
+    fn turning_off_a_tweak_another_needs_asks_to_turn_off_both_and_opens_on_cancel() {
+        let snapshot = snapshot_with_requirement(DEPENDENT, REQUIRED, &[DEPENDENT, REQUIRED]);
+        let Flipped::Ask(dialog) = tweak_flip(&snapshot, REQUIRED, false, Language::English) else {
+            panic!("(requirement off, dependent on): expected a question");
+        };
+        assert_eq!(
+            dialog,
+            Dialog::Together {
+                id: REQUIRED.into(),
+                on: false,
+                title: "Turn off transparency effects".into(),
+                others: vec![DEPENDENT.into()],
+                names: "\"Turn off Widgets\"".into(),
+            }
+        );
+        assert_eq!(dialog.default_button(), ContentDialogButton::Close);
+    }
+
+    #[test]
+    fn a_tweak_with_nothing_else_to_change_is_sent_alone() {
+        let alone = |id: &str, enabled| Flipped::Send(Request::SetTweak { id: id.into(), enabled });
+        let both_on = snapshot_with_requirement(DEPENDENT, REQUIRED, &[DEPENDENT, REQUIRED]);
+        let only_required = snapshot_with_requirement(DEPENDENT, REQUIRED, &[REQUIRED]);
+        let cases = [
+            ("the dependent off, nothing needs it", &both_on, DEPENDENT, false),
+            ("the dependent on, its requirement on", &only_required, DEPENDENT, true),
+            ("the requirement off, its dependent off", &only_required, REQUIRED, false),
+            ("an ID the catalog lacks", &both_on, "other.none", true),
+        ];
+        for (name, snapshot, id, on) in cases {
+            assert_eq!(tweak_flip(snapshot, id, on, Language::English), alone(id, on), "({name})");
+        }
+    }
+
+    #[test]
+    fn turning_on_a_weakening_tweak_still_asks_about_the_risk() {
+        let snapshot = tests::demo_snapshot();
+        let weakening = snapshot.catalog.tweaks.iter().find(|tweak| tweak.weakens()).unwrap();
+        let flipped = tweak_flip(&snapshot, &weakening.id, true, Language::English);
+        assert!(
+            matches!(&flipped, Flipped::Ask(Dialog::Weakens { id, .. }) if *id == weakening.id),
+            "({}): expected the risk question | received: {flipped:?}",
+            weakening.id
+        );
+        assert_eq!(
+            tweak_flip(&snapshot, &weakening.id, false, Language::English),
+            Flipped::Send(Request::SetTweak { id: weakening.id.clone(), enabled: false })
+        );
     }
 
     #[test]
