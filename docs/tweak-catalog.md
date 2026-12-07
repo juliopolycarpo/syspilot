@@ -73,6 +73,7 @@ Windows.
 | `min-build`    | optional         | First Windows build the entry applies to: `22000`, `22621` or `26100`.                       |
 | `audit`        | optional         | `true` for detect-only entries, see [Audit entries](#audit-entries).                         |
 | `triggers`     | optional         | When the engine re-evaluates the entry: `boot`, `logon`, `resume`, `change` or `{ interval = secs }` (60 or more). Leave it out for the defaults of the actions. |
+| `requires`     | optional         | IDs of the entries this one does nothing without, see [Requirements](#requirements).         |
 
 ## Actions
 
@@ -144,6 +145,26 @@ to a handful: the test accepts 5 to 10.
 Defender tamper protection and similar protected settings are included only when
 Microsoft documents the key. Say in `side-effects` that Windows may refuse the
 change.
+
+### Requirements
+
+Give `requires` to an entry that has no effect while another entry is off:
+a setting of a feature that the other entry turns on. Don't use it for
+entries that merely go well together.
+
+```toml
+requires = ["reliability.storage-sense"]
+```
+
+- A required entry is one the user can turn on: not a check (`audit`) and
+  not one that weakens.
+- A Simple entry requires Simple entries only, because the Simple level
+  doesn't show the others.
+- An entry's `min-build` is at or above that of what it requires.
+- An entry that weakens has no `requires`: turning it on already asks one
+  question.
+- Requirements may form a chain, never a cycle, and may name entries of
+  another file.
 
 ### Out of scope
 

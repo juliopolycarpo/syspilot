@@ -44,7 +44,8 @@ notes; version 20 the time and language settings' notes;
 version 21 the tuning notes. Version 22 made a fan channel's
 problem a `FanProblem`. Version 23 added memory management (`MMAgent`)
 settings, status, requests and history notes; version 24 the
-`MmAgentProblem::Unsupported` problem.
+`MmAgentProblem::Unsupported` problem. Version 25 gave a catalog entry
+`requires`, the IDs of the entries it does nothing without.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first
