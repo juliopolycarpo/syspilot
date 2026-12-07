@@ -128,6 +128,11 @@ pub struct Tweak {
     /// actions.
     #[serde(default)]
     pub triggers: Vec<Trigger>,
+    /// IDs of the entries this one does nothing without. The service turns
+    /// this entry on only while each of them is on, and turns none of them
+    /// off while this one is on.
+    #[serde(default)]
+    pub requires: Vec<String>,
 }
 
 /// One catalog file.
@@ -175,6 +180,25 @@ pub enum EntryProblem {
     SimpleWeakens,
     /// A Simple-level entry cannot be reverted exactly.
     SimpleNotReversible,
+    /// The entry requires an ID the catalog doesn't have.
+    RequiresUnknown(String),
+    /// The entry requires itself.
+    RequiresItself,
+    /// The entry's requirements lead back to it.
+    RequiresCycle,
+    /// The entry requires a check, which can't be turned on.
+    RequiresCheck(String),
+    /// The entry requires one that weakens the system.
+    RequiresWeakening(String),
+    /// A Simple-level entry requires an Advanced-level one, which the
+    /// Simple level doesn't show.
+    RequiresHigherLevel(String),
+    /// The entry requires one that needs a later Windows build than it
+    /// does itself.
+    RequiresLaterBuild(String),
+    /// An entry that weakens the system has requirements: turning it on
+    /// would ask two questions.
+    WeakensWithRequirement,
 }
 
 impl fmt::Display for CatalogError {
@@ -209,6 +233,34 @@ impl fmt::Display for EntryProblem {
             Self::SimpleNotReversible => {
                 f.write_str("expected level advanced for an entry that cannot be reverted")
             }
+            Self::RequiresUnknown(id) => {
+                write!(f, "expected requires to name catalog entries | received: {id:?}")
+            }
+            Self::RequiresItself => {
+                f.write_str("expected requires to name other entries | received: its own id")
+            }
+            Self::RequiresCycle => {
+                f.write_str("expected requirements that end | received: a cycle back to the entry")
+            }
+            Self::RequiresCheck(id) => write!(
+                f,
+                "expected requires to name entries that can be turned on | received: the check {id:?}"
+            ),
+            Self::RequiresWeakening(id) => write!(
+                f,
+                "expected requires to name entries that don't weaken the system | received: {id:?}"
+            ),
+            Self::RequiresHigherLevel(id) => write!(
+                f,
+                "expected a simple entry to require simple entries | received: the advanced {id:?}"
+            ),
+            Self::RequiresLaterBuild(id) => write!(
+                f,
+                "expected min-build at or above that of every required entry | received: a lower one than {id:?}"
+            ),
+            Self::WeakensWithRequirement => f.write_str(
+                "expected no requires on an entry that weakens the system | received: both",
+            ),
         }
     }
 }
@@ -279,11 +331,13 @@ impl Tweak {
 }
 
 impl Catalog {
-    /// Parses and validates one catalog file.
+    /// Parses and validates one catalog file. What its entries require is
+    /// not checked: a requirement may be an entry of another file, so
+    /// [`Self::parse_all`] and [`Self::validate`] check that.
     pub fn parse(text: &str) -> Result<Self, CatalogError> {
         let catalog: Self =
             toml::from_str(text).map_err(|error| CatalogError::Syntax(error.to_string()))?;
-        catalog.validate()?;
+        catalog.check(true)?;
         Ok(catalog)
     }
 
@@ -300,12 +354,94 @@ impl Catalog {
             merged.tweaks.extend(Self::parse(text.as_ref())?.tweaks);
         }
         merged.check(false)?;
+        merged.check_requirements()?;
         Ok(merged)
     }
 
-    /// Checks every entry and that IDs are unique.
+    /// Checks every entry, that IDs are unique and what entries require.
     pub fn validate(&self) -> Result<(), CatalogError> {
-        self.check(true)
+        self.check(true)?;
+        self.check_requirements()
+    }
+
+    /// Checks what every entry requires: entries of this catalog that can
+    /// be turned on at the same level and build, with no way back to the
+    /// entry itself.
+    fn check_requirements(&self) -> Result<(), CatalogError> {
+        for tweak in self.tweaks.iter().filter(|tweak| !tweak.requires.is_empty()) {
+            let entry = |problem| CatalogError::Entry { id: tweak.id.clone(), problem };
+            if tweak.weakens() {
+                return Err(entry(EntryProblem::WeakensWithRequirement));
+            }
+            for id in &tweak.requires {
+                if *id == tweak.id {
+                    return Err(entry(EntryProblem::RequiresItself));
+                }
+                let Some(required) = self.get(id) else {
+                    return Err(entry(EntryProblem::RequiresUnknown(id.clone())));
+                };
+                if required.audit {
+                    return Err(entry(EntryProblem::RequiresCheck(id.clone())));
+                }
+                if required.weakens() {
+                    return Err(entry(EntryProblem::RequiresWeakening(id.clone())));
+                }
+                if tweak.level == Level::Simple && required.level == Level::Advanced {
+                    return Err(entry(EntryProblem::RequiresHigherLevel(id.clone())));
+                }
+                if required.min_build.unwrap_or(0) > tweak.min_build.unwrap_or(0) {
+                    return Err(entry(EntryProblem::RequiresLaterBuild(id.clone())));
+                }
+            }
+            if self.requirements_of(&tweak.id).iter().any(|required| required.id == tweak.id) {
+                return Err(entry(EntryProblem::RequiresCycle));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every entry `id` requires, directly or through another, each once
+    /// and after what it requires itself: turning them on in this order
+    /// never turns one on before its own requirement. An ID the catalog
+    /// lacks is left out. `id` itself is in the list only when its
+    /// requirements lead back to it, which a checked catalog rules out.
+    pub fn requirements_of(&self, id: &str) -> Vec<&Tweak> {
+        fn visit<'a>(
+            catalog: &'a Catalog,
+            tweak: &'a Tweak,
+            seen: &mut HashSet<&'a str>,
+            ordered: &mut Vec<&'a Tweak>,
+        ) {
+            for required in tweak.requires.iter().filter_map(|id| catalog.get(id)) {
+                if seen.insert(required.id.as_str()) {
+                    visit(catalog, required, seen, ordered);
+                    ordered.push(required);
+                }
+            }
+        }
+        let mut ordered = Vec::new();
+        if let Some(tweak) = self.get(id) {
+            visit(self, tweak, &mut HashSet::new(), &mut ordered);
+        }
+        ordered
+    }
+
+    /// The entries `id` requires that aren't among `enabled`, in the order
+    /// of [`Self::requirements_of`]. Empty when `id` may be turned on.
+    pub fn unmet_requirements(&self, enabled: &[String], id: &str) -> Vec<&Tweak> {
+        let mut unmet = self.requirements_of(id);
+        unmet.retain(|required| required.id != id && !enabled.contains(&required.id));
+        unmet
+    }
+
+    /// The entries among `enabled` that require `id`, directly or through
+    /// another, in catalog order. Empty when `id` may be turned off.
+    pub fn enabled_dependents(&self, enabled: &[String], id: &str) -> Vec<&Tweak> {
+        self.tweaks
+            .iter()
+            .filter(|tweak| tweak.id != id && enabled.contains(&tweak.id))
+            .filter(|tweak| self.requirements_of(&tweak.id).iter().any(|r| r.id == id))
+            .collect()
     }
 
     /// Checks that IDs are unique and, with `entries`, every entry too,
@@ -514,6 +650,174 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Ad
             Catalog::parse_all(made_lazily).unwrap(),
             Catalog::parse_all([VALID, other_file.as_str()]).unwrap(),
             "(parse_all over Strings): expected the catalog of the borrowed texts"
+        );
+    }
+
+    /// The valid sample under another ID, with `extra` lines after the ID.
+    fn entry(id: &str, extra: &str) -> String {
+        VALID.replace("id = \"privacy.advertising-id\"", &format!("id = \"{id}\"\n{extra}"))
+    }
+
+    fn requirement_problem(files: &[String]) -> (String, EntryProblem) {
+        match Catalog::parse_all(files) {
+            Err(CatalogError::Entry { id, problem }) => (id, problem),
+            other => panic!("expected an entry problem | received: {other:?}"),
+        }
+    }
+
+    fn ids(tweaks: &[&Tweak]) -> Vec<String> {
+        tweaks.iter().map(|tweak| tweak.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_requirement_in_another_file_is_accepted() {
+        let files = [entry("privacy.top", "requires = [\"other.base\"]"), entry("other.base", "")];
+        let catalog = Catalog::parse_all(&files).unwrap();
+        assert_eq!(catalog.get("privacy.top").unwrap().requires, ["other.base"]);
+        assert_eq!(catalog.get("other.base").unwrap().requires, [""; 0]);
+        assert_eq!(catalog.validate(), Ok(()), "(validate of the merged catalog)");
+    }
+
+    #[test]
+    fn broken_requirements_are_rejected_by_rule() {
+        let weakening = "level = \"advanced\"\ndirection = \"weakens\"\nrisk = \"A risk.\"";
+        let cases: [(&str, Vec<String>, EntryProblem); 8] = [
+            (
+                "an unknown ID",
+                vec![entry("privacy.top", "requires = [\"other.none\"]")],
+                EntryProblem::RequiresUnknown("other.none".into()),
+            ),
+            (
+                "its own ID",
+                vec![entry("privacy.top", "requires = [\"privacy.top\"]")],
+                EntryProblem::RequiresItself,
+            ),
+            (
+                "a cycle",
+                vec![
+                    entry("privacy.top", "requires = [\"privacy.mid\"]"),
+                    entry("privacy.mid", "requires = [\"privacy.top\"]"),
+                ],
+                EntryProblem::RequiresCycle,
+            ),
+            (
+                "a check",
+                vec![
+                    entry("privacy.top", "requires = [\"privacy.check\"]"),
+                    entry("privacy.check", "audit = true"),
+                ],
+                EntryProblem::RequiresCheck("privacy.check".into()),
+            ),
+            (
+                "a weakening entry",
+                vec![
+                    entry("privacy.top", "requires = [\"privacy.weak\"]"),
+                    entry("privacy.weak", weakening).replacen("level = \"simple\"\n", "", 1),
+                ],
+                EntryProblem::RequiresWeakening("privacy.weak".into()),
+            ),
+            (
+                "an advanced entry from a simple one",
+                vec![
+                    entry("privacy.top", "requires = [\"privacy.deep\"]"),
+                    entry("privacy.deep", "").replace("\"simple\"", "\"advanced\""),
+                ],
+                EntryProblem::RequiresHigherLevel("privacy.deep".into()),
+            ),
+            (
+                "an entry of a later build",
+                vec![
+                    entry("privacy.top", "min-build = 22621\nrequires = [\"privacy.new\"]"),
+                    entry("privacy.new", "min-build = 26100"),
+                ],
+                EntryProblem::RequiresLaterBuild("privacy.new".into()),
+            ),
+            (
+                "a requirement on a weakening entry",
+                vec![
+                    entry("privacy.top", &format!("{weakening}\nrequires = [\"privacy.base\"]"))
+                        .replacen("level = \"simple\"\n", "", 1),
+                    entry("privacy.base", ""),
+                ],
+                EntryProblem::WeakensWithRequirement,
+            ),
+        ];
+        for (name, files, expected) in cases {
+            let (id, problem) = requirement_problem(&files);
+            assert_eq!(
+                (id.as_str(), &problem),
+                ("privacy.top", &expected),
+                "({name}): expected privacy.top rejected with {expected:?}"
+            );
+            assert!(!problem.to_string().is_empty(), "({name}): expected a message");
+        }
+    }
+
+    #[test]
+    fn parsing_one_file_leaves_requirements_to_the_merged_catalog() {
+        let alone = entry("privacy.top", "requires = [\"other.base\"]");
+        let catalog = Catalog::parse(&alone).unwrap();
+        assert_eq!(
+            catalog.validate(),
+            Err(CatalogError::Entry {
+                id: "privacy.top".into(),
+                problem: EntryProblem::RequiresUnknown("other.base".into()),
+            }),
+            "(validate of one file whose requirement is elsewhere)"
+        );
+    }
+
+    /// `top` requires `mid` and `side`; `mid` requires `base`.
+    fn chain() -> Catalog {
+        Catalog::parse_all([
+            entry("privacy.top", "requires = [\"privacy.mid\", \"privacy.side\"]"),
+            entry("privacy.mid", "requires = [\"privacy.base\"]"),
+            entry("privacy.base", ""),
+            entry("privacy.side", ""),
+            entry("privacy.alone", ""),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn requirements_are_listed_through_the_chain_each_after_its_own() {
+        let catalog = chain();
+        assert_eq!(
+            ids(&catalog.requirements_of("privacy.top")),
+            ["privacy.base", "privacy.mid", "privacy.side"]
+        );
+        assert_eq!(ids(&catalog.requirements_of("privacy.alone")), [""; 0]);
+        assert_eq!(ids(&catalog.requirements_of("privacy.none")), [""; 0], "(an unknown ID)");
+    }
+
+    #[test]
+    fn unmet_requirements_leave_out_what_is_on() {
+        let catalog = chain();
+        let enabled = ["privacy.mid".to_owned()];
+        assert_eq!(
+            ids(&catalog.unmet_requirements(&enabled, "privacy.top")),
+            ["privacy.base", "privacy.side"],
+            "(mid on, its own requirement off): expected base still listed"
+        );
+        let all = ["privacy.base", "privacy.mid", "privacy.side"].map(str::to_owned);
+        assert_eq!(ids(&catalog.unmet_requirements(&all, "privacy.top")), [""; 0]);
+    }
+
+    #[test]
+    fn enabled_dependents_are_found_through_the_chain() {
+        let catalog = chain();
+        let enabled =
+            ["privacy.top", "privacy.mid", "privacy.base", "privacy.alone"].map(str::to_owned);
+        assert_eq!(
+            ids(&catalog.enabled_dependents(&enabled, "privacy.base")),
+            ["privacy.top", "privacy.mid"]
+        );
+        assert_eq!(ids(&catalog.enabled_dependents(&enabled, "privacy.top")), [""; 0]);
+        let only_base = ["privacy.base".to_owned()];
+        assert_eq!(
+            ids(&catalog.enabled_dependents(&only_base, "privacy.base")),
+            [""; 0],
+            "(dependents that are off): expected none"
         );
     }
 
