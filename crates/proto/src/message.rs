@@ -128,6 +128,15 @@ pub enum Request {
     /// Reads the current memory management (`MMAgent`) settings. Changes
     /// nothing.
     RefreshMmAgent,
+    /// Enables or disables several catalog tweaks as one change: all of
+    /// them, or none when one is refused. An entry and what it requires are
+    /// turned on this way, in any order. Mutating.
+    SetTweaks {
+        /// Catalog IDs.
+        ids: Vec<String>,
+        /// Desired enforcement state of each.
+        enabled: bool,
+    },
 }
 
 impl Request {
@@ -166,7 +175,8 @@ impl Request {
             | Self::ChangeRegion(_)
             | Self::ApplyRegion
             | Self::ChangeMmAgent(_)
-            | Self::ApplyMmAgent => true,
+            | Self::ApplyMmAgent
+            | Self::SetTweaks { .. } => true,
         }
     }
 }
@@ -341,6 +351,27 @@ impl WindowsAction {
     }
 }
 
+/// A catalog entry as a refusal names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryName {
+    /// The entry's ID.
+    pub id: String,
+    /// Its English title.
+    pub title: String,
+}
+
+/// The titles of `entries` as English prose: "A", "A and B", "A, B and C".
+fn english_titles(entries: &[EntryName]) -> String {
+    match entries {
+        [] => String::new(),
+        [only] => only.title.clone(),
+        [first @ .., last] => {
+            let first: Vec<&str> = first.iter().map(|entry| entry.title.as_str()).collect();
+            format!("{} and {}", first.join(", "), last.title)
+        }
+    }
+}
+
 /// Why the service refused a request. [`Display`](std::fmt::Display) is the
 /// English of the command line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -480,6 +511,24 @@ pub enum RefusalReason {
     /// A memory management setting was changed before the service could
     /// read the current ones; it is reading them now.
     MmAgentUnread,
+    /// The entry does nothing without others that are off.
+    Requires {
+        /// The entry asked for.
+        id: String,
+        /// Its English title.
+        title: String,
+        /// What it requires that is off, each after what it requires itself.
+        missing: Vec<EntryName>,
+    },
+    /// Entries that are on do nothing without the one to turn off.
+    RequiredBy {
+        /// The entry asked for.
+        id: String,
+        /// Its English title.
+        title: String,
+        /// The entries that are on and require it.
+        dependents: Vec<EntryName>,
+    },
 }
 
 impl std::fmt::Display for RefusalReason {
@@ -562,6 +611,20 @@ impl std::fmt::Display for RefusalReason {
             Self::MmAgentUnread => f.write_str(
                 "The memory management settings haven't been read yet. Try again in a moment.",
             ),
+            Self::Requires { title, missing, .. } => {
+                let names = english_titles(missing);
+                write!(
+                    f,
+                    "{title} needs {names} to be on. Turn on {names} first, or name every ID in one command."
+                )
+            }
+            Self::RequiredBy { title, dependents, .. } => {
+                let names = english_titles(dependents);
+                write!(
+                    f,
+                    "{title} is needed by {names}. Turn off {names} first, or name every ID in one command."
+                )
+            }
         }
     }
 }
@@ -784,6 +847,15 @@ pub enum Inapplicable {
         /// This system's build.
         current: u32,
     },
+    /// The entry is on, and one it requires is off: it is not applied until
+    /// that one is on too. Only a profile saved before the entry had the
+    /// requirement holds such a pair.
+    RequirementOff {
+        /// The required entry's ID.
+        id: String,
+        /// Its English title.
+        title: String,
+    },
 }
 
 impl std::fmt::Display for Inapplicable {
@@ -797,6 +869,7 @@ impl std::fmt::Display for Inapplicable {
             Self::NeedsBuild { min, current } => {
                 write!(f, "needs Windows build {min} or later (this is build {current})")
             }
+            Self::RequirementOff { title, .. } => write!(f, "needs {title} to be on"),
         }
     }
 }
@@ -1872,10 +1945,50 @@ mod tests {
             Request::ChangeMmAgent(crate::mmagent::MmAgentChange::Keep(true)),
             Request::ApplyMmAgent,
             Request::RefreshMmAgent,
+            Request::SetTweaks { ids: vec!["privacy.x".into(), "privacy.y".into()], enabled: true },
         ];
         for request in requests {
             assert_eq!(round_trip(&request), request);
         }
+    }
+
+    #[test]
+    fn a_requirement_refusal_names_every_entry_in_english() {
+        let name = |title: &str| EntryName { id: format!("x.{title}"), title: title.into() };
+        let requires = RefusalReason::Requires {
+            id: "x.top".into(),
+            title: "Top".into(),
+            missing: vec![name("Base"), name("Mid"), name("Side")],
+        };
+        assert_eq!(
+            requires.to_string(),
+            "Top needs Base, Mid and Side to be on. Turn on Base, Mid and Side first, or name every ID in one command."
+        );
+        let required_by = RefusalReason::RequiredBy {
+            id: "x.base".into(),
+            title: "Base".into(),
+            dependents: vec![name("Top"), name("Mid")],
+        };
+        assert_eq!(
+            required_by.to_string(),
+            "Base is needed by Top and Mid. Turn off Top and Mid first, or name every ID in one command."
+        );
+        let one = RefusalReason::RequiredBy {
+            id: "x.base".into(),
+            title: "Base".into(),
+            dependents: vec![name("Top")],
+        };
+        assert_eq!(
+            one.to_string(),
+            "Base is needed by Top. Turn off Top first, or name every ID in one command."
+        );
+        for reason in [requires, required_by] {
+            assert_eq!(round_trip(&reason), reason);
+        }
+        let waiting = Inapplicable::RequirementOff { id: "x.base".into(), title: "Base".into() };
+        assert_eq!(waiting.to_string(), "needs Base to be on");
+        assert_eq!(round_trip(&waiting), waiting);
+        assert_eq!(english_titles(&[]), "", "(no entries)");
     }
 
     #[test]
@@ -1899,6 +2012,7 @@ mod tests {
         }
 
         let privileged = [
+            Request::SetTweaks { ids: Vec::new(), enabled: false },
             Request::Profile,
             Request::History { limit: 1 },
             Request::SetTweak { id: String::new(), enabled: false },

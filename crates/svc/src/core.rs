@@ -16,7 +16,7 @@ use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{Hive, Os, PowerOptions};
 use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_proto::message::{
-    ErrorCode, Failure, HistoryKind, HistoryNote, Inapplicable, MMAGENT_HISTORY_ID,
+    EntryName, ErrorCode, Failure, HistoryKind, HistoryNote, Inapplicable, MMAGENT_HISTORY_ID,
     POWER_HISTORY_ID, REGION_HISTORY_ID, RefusalReason, Request, Response, StatusProblem,
 };
 use syspilot_proto::mmagent::MmAgentStatus;
@@ -149,6 +149,7 @@ fn writes_profile(request: &Request) -> bool {
     matches!(
         request,
         Request::SetTweak { .. }
+            | Request::SetTweaks { .. }
             | Request::PutCustom(_)
             | Request::RemoveCustom { .. }
             | Request::SetProfile(_)
@@ -626,7 +627,8 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             Request::History { limit } => {
                 Response::History(self.enforcer.history(limit.min(HISTORY_LIMIT) as usize))
             }
-            Request::SetTweak { id, enabled } => self.set_tweak(&id, enabled, &mut effects),
+            Request::SetTweak { id, enabled } => self.set_tweaks(&[id], enabled, &mut effects),
+            Request::SetTweaks { ids, enabled } => self.set_tweaks(&ids, enabled, &mut effects),
             Request::PutCustom(custom) => self.put_custom(custom, &mut effects),
             Request::RemoveCustom { id } => self.remove_custom(&id, &mut effects),
             Request::Reapply { id } => {
@@ -820,29 +822,45 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         (response, effects)
     }
 
-    fn set_tweak(&mut self, id: &str, enabled: bool, effects: &mut Effects) -> Response {
-        let Some(tweak) = self.catalog.get(id) else {
-            return error(ErrorCode::NotFound, RefusalReason::NoTweak { id: id.into() });
-        };
-        if enabled {
-            if tweak.audit {
-                let reason = RefusalReason::IsACheck { id: id.into(), title: tweak.title.clone() };
-                return error(ErrorCode::Invalid, reason);
+    /// Turns the tweaks `ids` on or off as one change: every one is
+    /// checked against the profile as it would be with all of them changed,
+    /// and one refusal leaves the profile as it was. So an entry and what it
+    /// requires go on together, and a required entry goes off with the
+    /// entries that need it, in whatever order they are named.
+    fn set_tweaks(&mut self, ids: &[String], enabled: bool, effects: &mut Effects) -> Response {
+        let mut profile = self.profile.clone();
+        for id in ids {
+            let Some(tweak) = self.catalog.get(id) else {
+                return error(ErrorCode::NotFound, RefusalReason::NoTweak { id: id.clone() });
+            };
+            if enabled {
+                if tweak.audit {
+                    let reason =
+                        RefusalReason::IsACheck { id: id.clone(), title: tweak.title.clone() };
+                    return error(ErrorCode::Invalid, reason);
+                }
+                if let Some(reason) = self.inapplicable(tweak) {
+                    let reason = RefusalReason::TweakInapplicable {
+                        id: id.clone(),
+                        title: tweak.title.clone(),
+                        reason,
+                    };
+                    return error(ErrorCode::Unsupported, reason);
+                }
             }
-            if let Some(reason) = self.inapplicable(tweak) {
-                let reason = RefusalReason::TweakInapplicable {
-                    id: id.into(),
-                    title: tweak.title.clone(),
-                    reason,
-                };
-                return error(ErrorCode::Unsupported, reason);
+            profile.enabled.retain(|existing| existing != id);
+            if enabled {
+                profile.enabled.push(id.clone());
             }
         }
-        let mut profile = self.profile.clone();
-        profile.enabled.retain(|existing| existing != id);
-        if enabled {
-            profile.enabled.push(id.to_owned());
-            if let Some(refused) = self.clash_involving(&profile, id) {
+        for id in ids {
+            let refused = if enabled {
+                requirement_refusal(&self.catalog, &profile.enabled, id)
+                    .or_else(|| self.clash_involving(&profile, id))
+            } else {
+                dependents_refusal(&self.catalog, &profile.enabled, id)
+            };
+            if let Some(refused) = refused {
                 return refused;
             }
         }
@@ -925,6 +943,12 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         if !self.fan_control && !profile.fans.is_empty() {
             return error(ErrorCode::Unsupported, RefusalReason::FanControlNotInBuild);
         }
+        // An entry without what it requires would be on and do nothing.
+        for id in &profile.enabled {
+            if let Some(refused) = requirement_refusal(&self.catalog, &profile.enabled, id) {
+                return refused;
+            }
+        }
         // The whole profile is new, so any pair in it is: the later entry is
         // the one named as the subject.
         let claimants = claimants_of(&self.catalog, &profile, self.os_build);
@@ -1006,6 +1030,24 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             .map(|min| Inapplicable::NeedsBuild { min, current: self.os_build })
     }
 
+    /// Why `tweak` is not enforced though the profile has it on, if so: this
+    /// Windows build, or an entry it requires that is off. Requests refuse
+    /// the second, so only a profile saved before the entry had the
+    /// requirement holds it. Nothing is turned on for the user: the entry
+    /// waits, and says for what.
+    fn set_aside(&self, tweak: &Tweak) -> Option<Inapplicable> {
+        self.inapplicable(tweak).or_else(|| {
+            if !self.profile.enabled.contains(&tweak.id) {
+                return None;
+            }
+            let unmet = self.catalog.unmet_requirements(&self.profile.enabled, &tweak.id);
+            unmet.first().map(|required| Inapplicable::RequirementOff {
+                id: required.id.clone(),
+                title: required.title.clone(),
+            })
+        })
+    }
+
     /// Hands the enforcer the current definitions and what is enabled.
     fn configure_enforcer(&mut self) {
         let tweak_entries = self.catalog.tweaks.iter().map(|tweak| Entry {
@@ -1013,7 +1055,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             triggers: (0..tweak.actions.len()).map(|index| tweak.triggers_for(index)).collect(),
             actions: tweak.actions.clone(),
             audit: tweak.audit,
-            not_applicable: self.inapplicable(tweak),
+            not_applicable: self.set_aside(tweak),
         });
         let custom_entries = self.profile.custom.iter().map(|custom| Entry {
             id: custom.id.clone(),
@@ -1070,8 +1112,10 @@ fn claimants_of<'a>(
         .enabled
         .iter()
         .filter_map(|id| catalog.get(id))
-        // Checks and tweaks this Windows doesn't have are never enforced.
+        // Checks and tweaks this Windows doesn't have are never enforced,
+        // nor is an entry whose requirement is off.
         .filter(|tweak| !tweak.audit && tweak.min_build.is_none_or(|min| os_build >= min))
+        .filter(|tweak| catalog.unmet_requirements(&profile.enabled, &tweak.id).is_empty())
         .map(|tweak| Claimant { id: &tweak.id, title: &tweak.title, actions: &tweak.actions });
     let customs = profile.custom.iter().filter(|custom| custom.enabled).map(|custom| Claimant {
         id: &custom.id,
@@ -1079,6 +1123,39 @@ fn claimants_of<'a>(
         actions: std::slice::from_ref(&custom.action),
     });
     tweaks.chain(customs).collect()
+}
+
+fn entry_names(tweaks: &[&Tweak]) -> Vec<EntryName> {
+    tweaks
+        .iter()
+        .map(|tweak| EntryName { id: tweak.id.clone(), title: tweak.title.clone() })
+        .collect()
+}
+
+/// The refusal for turning `id` on while `enabled`, the list it is already
+/// in, lacks an entry it requires.
+fn requirement_refusal(catalog: &Catalog, enabled: &[String], id: &str) -> Option<Response> {
+    let missing = catalog.unmet_requirements(enabled, id);
+    let tweak = catalog.get(id).filter(|_| !missing.is_empty())?;
+    let reason = RefusalReason::Requires {
+        id: id.to_owned(),
+        title: tweak.title.clone(),
+        missing: entry_names(&missing),
+    };
+    Some(error(ErrorCode::Invalid, reason))
+}
+
+/// The refusal for turning `id` off while `enabled`, the list it has left,
+/// still has an entry that requires it.
+fn dependents_refusal(catalog: &Catalog, enabled: &[String], id: &str) -> Option<Response> {
+    let dependents = catalog.enabled_dependents(enabled, id);
+    let tweak = catalog.get(id).filter(|_| !dependents.is_empty())?;
+    let reason = RefusalReason::RequiredBy {
+        id: id.to_owned(),
+        title: tweak.title.clone(),
+        dependents: entry_names(&dependents),
+    };
+    Some(error(ErrorCode::Invalid, reason))
 }
 
 /// Why the entry of `clash` asked for can't be on beside the other: the
@@ -1236,6 +1313,38 @@ audit = true
 source = "https://learn.microsoft.com/windows/"
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Check", data = { dword = 1 } }
+
+[[tweak]]
+id = "other.base"
+title = "Base"
+summary = "Turns a feature on."
+level = "simple"
+category = "other"
+source = "https://learn.microsoft.com/windows/"
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Base", data = { dword = 1 } }
+
+[[tweak]]
+id = "other.mid"
+title = "Mid"
+summary = "A setting of the feature."
+level = "simple"
+category = "other"
+requires = ["other.base"]
+source = "https://learn.microsoft.com/windows/"
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Mid", data = { dword = 1 } }
+
+[[tweak]]
+id = "other.top"
+title = "Top"
+summary = "A setting of the setting."
+level = "simple"
+category = "other"
+requires = ["other.mid"]
+source = "https://learn.microsoft.com/windows/"
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Top", data = { dword = 1 } }
 "#;
 
     struct Fixture {
@@ -1263,7 +1372,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         store: &MemoryStateStore,
         console: bool,
     ) -> Core<MemoryStateStore> {
-        let catalog = Catalog::parse(CATALOG).unwrap();
+        let catalog = Catalog::parse_all([CATALOG]).unwrap();
         let options = Box::new(fake.power.clone());
         let mut core =
             Core::new(fake.os(), options, test_region(), store.clone(), catalog, 26100, console);
@@ -1359,6 +1468,161 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
 
     fn set_tweak(id: &str, enabled: bool) -> Request {
         Request::SetTweak { id: id.into(), enabled }
+    }
+
+    fn set_tweaks(ids: &[&str], enabled: bool) -> Request {
+        Request::SetTweaks { ids: ids.iter().map(|id| (*id).to_owned()).collect(), enabled }
+    }
+
+    fn named(id: &str, title: &str) -> EntryName {
+        EntryName { id: id.into(), title: title.into() }
+    }
+
+    #[test]
+    fn a_tweak_is_not_turned_on_without_what_it_requires() {
+        let mut fixture = Fixture::new();
+        let error = fixture.refused(set_tweak("other.top", true), true);
+        assert_eq!(
+            (error.code, error.reason),
+            (
+                ErrorCode::Invalid,
+                RefusalReason::Requires {
+                    id: "other.top".into(),
+                    title: "Top".into(),
+                    missing: vec![named("other.base", "Base"), named("other.mid", "Mid")],
+                }
+            ),
+            "(top alone): expected the whole chain named, each after its own requirement"
+        );
+        assert_eq!(fixture.value("Top"), None, "(refused): expected nothing written");
+        assert!(!fixture.status("other.top").enabled);
+
+        fixture.ok(set_tweak("other.base", true));
+        let error = fixture.refused(set_tweak("other.top", true), true);
+        assert_eq!(
+            error.reason,
+            RefusalReason::Requires {
+                id: "other.top".into(),
+                title: "Top".into(),
+                missing: vec![named("other.mid", "Mid")],
+            },
+            "(top with base on): expected only what is still off"
+        );
+    }
+
+    #[test]
+    fn a_tweak_and_what_it_requires_go_on_as_one_change_in_any_order() {
+        let mut fixture = Fixture::new();
+        fixture.ok(set_tweaks(&["other.top", "other.base", "other.mid"], true));
+        for name in ["Base", "Mid", "Top"] {
+            assert_eq!(fixture.value(name), Some(RegValue::from_dword(1)), "({name})");
+        }
+        let saved = Profile::parse(&fixture.store.load(PROFILE_NAME).unwrap()).unwrap();
+        assert_eq!(saved.enabled, ["other.top", "other.base", "other.mid"]);
+    }
+
+    #[test]
+    fn several_tweaks_with_one_refused_change_nothing() {
+        let mut fixture = Fixture::new();
+        let error = fixture.refused(set_tweaks(&["other.first", "other.mid"], true), true);
+        assert!(
+            matches!(&error.reason, RefusalReason::Requires { id, .. } if id == "other.mid"),
+            "(first and mid, base off): expected mid's requirement named | received: {error:?}"
+        );
+        assert_eq!(fixture.value("First"), None, "(the tweak that was fine): expected it off too");
+        assert!(!fixture.status("other.first").enabled);
+        let error = fixture.refused(set_tweaks(&["other.first", "other.none"], true), true);
+        assert_eq!(error.reason, RefusalReason::NoTweak { id: "other.none".into() });
+        assert!(!fixture.status("other.first").enabled);
+    }
+
+    #[test]
+    fn a_required_tweak_is_not_turned_off_while_another_needs_it() {
+        let mut fixture = Fixture::new();
+        fixture.ok(set_tweaks(&["other.base", "other.mid", "other.top"], true));
+        let error = fixture.refused(set_tweak("other.base", false), true);
+        assert_eq!(
+            (error.code, error.reason),
+            (
+                ErrorCode::Invalid,
+                RefusalReason::RequiredBy {
+                    id: "other.base".into(),
+                    title: "Base".into(),
+                    dependents: vec![named("other.mid", "Mid"), named("other.top", "Top")],
+                }
+            ),
+            "(base off with mid and top on): expected both named"
+        );
+        assert_eq!(fixture.value("Base"), Some(RegValue::from_dword(1)), "(refused): still set");
+
+        // The entry at the end of the chain needs nobody's leave.
+        fixture.ok(set_tweak("other.top", false));
+        fixture.ok(set_tweaks(&["other.base", "other.mid"], false));
+        for name in ["Base", "Mid", "Top"] {
+            assert_eq!(fixture.value(name), None, "({name}): expected it put back");
+        }
+    }
+
+    #[test]
+    fn a_profile_with_a_tweak_but_not_what_it_requires_is_refused() {
+        let mut fixture = Fixture::new();
+        let lacking = Profile { enabled: vec!["other.mid".into()], ..Profile::default() };
+        let error = fixture.refused(Request::SetProfile(lacking), true);
+        assert_eq!(
+            error.reason,
+            RefusalReason::Requires {
+                id: "other.mid".into(),
+                title: "Mid".into(),
+                missing: vec![named("other.base", "Base")],
+            }
+        );
+        let whole = Profile {
+            enabled: vec!["other.mid".into(), "other.base".into()],
+            ..Profile::default()
+        };
+        fixture.ok(Request::SetProfile(whole));
+        assert_eq!(fixture.value("Mid"), Some(RegValue::from_dword(1)));
+    }
+
+    /// A profile saved before an entry had a requirement: the service turns
+    /// nothing on for the user. The entry waits, says for what, and is
+    /// applied once the other is on.
+    #[test]
+    fn a_stored_tweak_whose_requirement_is_off_waits_and_says_for_what() {
+        let store = MemoryStateStore::default();
+        let stored = Profile { enabled: vec!["other.mid".into()], ..Profile::default() };
+        store.save(PROFILE_NAME, &stored.to_toml()).unwrap();
+        let mut fixture = Fixture::with_store(store, FakeOs::default(), true);
+
+        assert_eq!(fixture.value("Mid"), None, "(requirement off): expected mid not applied");
+        assert_eq!(fixture.value("Base"), None, "(requirement off): expected base left alone");
+        let status = fixture.status("other.mid");
+        assert!(status.enabled, "(mid): expected it still on in the profile");
+        assert_eq!(
+            status.state,
+            ActionState::NotApplicable {
+                reason: Inapplicable::RequirementOff {
+                    id: "other.base".into(),
+                    title: "Base".into()
+                }
+            }
+        );
+
+        fixture.ok(set_tweak("other.base", true));
+        assert_eq!(fixture.value("Mid"), Some(RegValue::from_dword(1)), "(base on): mid applied");
+        assert_eq!(fixture.status("other.mid").state, ActionState::Compliant);
+    }
+
+    /// The other way out of the same state: the waiting entry is turned off.
+    #[test]
+    fn a_waiting_tweak_can_be_turned_off() {
+        let store = MemoryStateStore::default();
+        let stored = Profile { enabled: vec!["other.mid".into()], ..Profile::default() };
+        store.save(PROFILE_NAME, &stored.to_toml()).unwrap();
+        let mut fixture = Fixture::with_store(store, FakeOs::default(), true);
+        fixture.ok(set_tweak("other.mid", false));
+        assert!(!fixture.status("other.mid").enabled);
+        assert_eq!(fixture.value("Mid"), None);
     }
 
     #[test]

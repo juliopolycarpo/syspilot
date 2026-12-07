@@ -291,6 +291,31 @@ that way isn't reverted or handed over: it waits with its original, flagged as
 held, and is put back once the kept entry is off. The history says it waits, as
 information, not as a failure.
 
+## Entries that require another
+
+A catalog entry can name entries it does nothing without (`requires`). The
+service keeps the two in step whoever asks: the app, the command line or a
+profile.
+
+- Turning an entry on is refused while one it requires is off. The refusal
+  names every missing entry, through the whole chain.
+- Turning an entry off is refused while one that is on requires it. The
+  refusal names those.
+- `SetTweaks` changes several entries as one, so an entry and its
+  requirements are turned on, or off, together.
+- A profile whose `enabled` list has an entry without its requirement is
+  refused as a whole.
+
+A requirement is met by an entry that is on in the profile, which SysPilot
+keeps. A value that Windows happens to hold already doesn't count: nothing
+would restore it.
+
+A stored profile can still break the rule when a release gives an entry a
+requirement it didn't have. The service turns nothing on by itself. It leaves
+that entry unapplied and reports it as not applicable, with the entry it
+waits for (`Inapplicable::RequirementOff`), until that one is turned on or
+the waiting one is turned off.
+
 ## States
 
 | State             | Meaning                                                                  |

@@ -261,13 +261,14 @@ fn turned(enabled: bool) -> &'static str {
     if enabled { "Turned on" } else { "Turned off" }
 }
 
-/// The error of `enable` or `disable` that stopped after `done`: it names
-/// them, as they stay changed and the problem is only about the next one.
-fn stopped_at(done: &[String], enabled: bool, problem: &str) -> String {
-    if done.is_empty() {
+/// The error of an `enable` or `disable` that named `count` tweaks: they
+/// are one change, so a refusal of one says that the others stayed as they
+/// were too.
+fn refused_as_one_change(count: usize, problem: &str) -> String {
+    if count < 2 {
         return problem.to_owned();
     }
-    format!("{problem}\n{} before this error: {}", turned(enabled), done.join(", "))
+    format!("{problem}\nNothing was changed.")
 }
 
 /// What `update --check` reports once the check is over. A check that failed
@@ -867,11 +868,11 @@ pub fn run_client_command(instance: &Instance, command: Command) -> Result<Strin
         }
         Command::Info => Ok(render_info(&client.system_info().map_err(client_problem)?)),
         Command::SetTweaks { ids, enabled } => {
-            for (done, id) in ids.iter().enumerate() {
-                client
-                    .command(&Request::SetTweak { id: id.clone(), enabled })
-                    .map_err(|error| stopped_at(&ids[..done], enabled, &error.to_string()))?;
-            }
+            // One change, so an entry and what it requires can be named
+            // together in any order.
+            client
+                .command(&Request::SetTweaks { ids: ids.clone(), enabled })
+                .map_err(|error| refused_as_one_change(ids.len(), &error.to_string()))?;
             Ok(format!("{}: {}\n", turned(enabled), ids.join(", ")))
         }
         Command::Reapply { id } => {
@@ -1417,23 +1418,16 @@ mod tests {
         );
     }
 
-    /// `enable a b c` with `b` refused printed only the refusal, so the user
-    /// did not learn that `a` had been turned on.
+    /// `enable a b c` is one change: with `b` refused, the user is told
+    /// that `a` and `c` were not turned on either.
     #[test]
-    fn a_stopped_enable_or_disable_names_what_was_changed_before_it() {
-        let done = ["privacy.ads".to_owned(), "privacy.tips".to_owned()];
+    fn a_refused_enable_or_disable_of_several_says_nothing_was_changed() {
         let refusal = "There is no tweak with the ID privacy.nope.";
         assert_eq!(
-            stopped_at(&done, true, refusal),
-            "There is no tweak with the ID privacy.nope.\n\
-             Turned on before this error: privacy.ads, privacy.tips"
+            refused_as_one_change(3, refusal),
+            "There is no tweak with the ID privacy.nope.\nNothing was changed."
         );
-        assert_eq!(
-            stopped_at(&done[..1], false, refusal),
-            "There is no tweak with the ID privacy.nope.\n\
-             Turned off before this error: privacy.ads"
-        );
-        assert_eq!(stopped_at(&[], true, refusal), refusal, "nothing was changed: only the error");
+        assert_eq!(refused_as_one_change(1, refusal), refusal, "(one ID): only the error");
         assert_eq!(turned(true), "Turned on");
         assert_eq!(turned(false), "Turned off");
     }
