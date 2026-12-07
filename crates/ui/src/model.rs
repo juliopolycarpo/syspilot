@@ -633,6 +633,23 @@ pub fn inapplicable_text(reason: &Inapplicable, language: Language) -> String {
         (Inapplicable::NeedsBuild { min, current }, Language::French) => format!(
             "Ceci nécessite la build {min} de Windows ou une version ultérieure. Ce PC a la build {current}."
         ),
+        (Inapplicable::RequirementOff { id, title }, _) => {
+            let title = refusal::entry_title(id, title, language);
+            match language {
+                Language::English => {
+                    format!("This does nothing until {title} is on, so SysPilot hasn't applied it.")
+                }
+                Language::PortugueseBrazil => format!(
+                    "Isto não tem efeito até que {title} esteja ativado, então o SysPilot não o aplicou."
+                ),
+                Language::Spanish => format!(
+                    "Esto no tiene efecto hasta que {title} esté activado, así que SysPilot no lo aplicó."
+                ),
+                Language::French => format!(
+                    "Ceci n'a aucun effet tant que {title} n'est pas activé, SysPilot ne l'a donc pas appliqué."
+                ),
+            }
+        }
     }
 }
 
@@ -1154,8 +1171,15 @@ pub fn tweak_details(snapshot: &Snapshot, id: &str, language: Language) -> Optio
 }
 
 fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>, language: Language) -> TweakRow {
-    let not_applicable =
-        status.is_some_and(|s| matches!(s.state, ActionState::NotApplicable { .. }));
+    // An entry that waits for one it requires stays usable: it is on, and
+    // the user turns it off or turns the other on.
+    let not_applicable = status.is_some_and(|s| {
+        matches!(
+            &s.state,
+            ActionState::NotApplicable { reason }
+                if !matches!(reason, Inapplicable::RequirementOff { .. })
+        )
+    });
     TweakRow {
         id: tweak.id.clone(),
         title: tweak_title(tweak, language),
@@ -4652,6 +4676,15 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             entry_note(&status("a.b", false, absent), Language::English).unwrap(),
             "This needs Windows build 26100 or later. This PC has build 22631."
         );
+        let waiting = Inapplicable::RequirementOff { id: "a.base".into(), title: "Base".into() };
+        for language in Language::ALL {
+            let text = inapplicable_text(&waiting, language);
+            assert!(
+                text.contains("Base")
+                    && (language == Language::English || !text.contains(" is on")),
+                "({language:?} requirement that is off): expected its title in that language | received: {text:?}"
+            );
+        }
         // The service sends the reason as data, so every language words it.
         for language in Language::ALL {
             let text = inapplicable_text(&reason, language);

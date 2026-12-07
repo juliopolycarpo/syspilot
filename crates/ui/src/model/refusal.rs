@@ -2,7 +2,7 @@
 //! in each language. The service sends why as data ([`RefusalReason`]); its
 //! English is for the command line.
 
-use syspilot_proto::message::{RefusalReason, WindowsAction};
+use syspilot_proto::message::{EntryName, RefusalReason, WindowsAction};
 use syspilot_proto::tuning::TuningValueError;
 use syspilot_text::format::quoted;
 use syspilot_text::{Language, Text};
@@ -85,10 +85,19 @@ fn connection_text(problem: &ConnectionProblem, language: Language) -> String {
 
 /// A catalog entry's title in `language`, quoted, or `title` as sent when
 /// the entry isn't in the catalog, as a custom action isn't.
-fn entry_title(id: &str, title: &str, language: Language) -> String {
+pub(crate) fn entry_title(id: &str, title: &str, language: Language) -> String {
     let title =
         syspilot_text::catalog::tweak(language, id).map_or(title, |text| text.title.as_str());
     quoted(language, title)
+}
+
+/// The titles of `entries` as `language` lists them, each as
+/// [`entry_title`] writes it.
+fn entry_titles(entries: &[EntryName], language: Language) -> String {
+    let titles: Vec<String> =
+        entries.iter().map(|entry| entry_title(&entry.id, &entry.title, language)).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    syspilot_text::format::list(language, &titles)
 }
 
 /// What is wrong with a tuning value, as a sentence in `language`. The
@@ -199,6 +208,42 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
                 Language::French => format!(
                     "{title} définit le même paramètre que {other} avec une autre valeur. Désactivez d'abord {other}."
                 ),
+            }
+        }
+        RefusalReason::Requires { id, title, missing } => {
+            let title = entry_title(id, title, language);
+            let names = entry_titles(missing, language);
+            match language {
+                Language::English => {
+                    format!("{title} does nothing without {names}. Turn on {names} first.")
+                }
+                Language::PortugueseBrazil => {
+                    format!("{title} não tem efeito sem {names}. Ative {names} primeiro.")
+                }
+                Language::Spanish => {
+                    format!("{title} no tiene efecto sin {names}. Activa primero {names}.")
+                }
+                Language::French => {
+                    format!("{title} n'a aucun effet sans {names}. Activez d'abord {names}.")
+                }
+            }
+        }
+        RefusalReason::RequiredBy { id, title, dependents } => {
+            let title = entry_title(id, title, language);
+            let names = entry_titles(dependents, language);
+            match language {
+                Language::English => {
+                    format!("{title} is needed by {names}. Turn off {names} first.")
+                }
+                Language::PortugueseBrazil => {
+                    format!("{title} é necessário para {names}. Desative {names} primeiro.")
+                }
+                Language::Spanish => {
+                    format!("{title} es necesario para {names}. Desactiva primero {names}.")
+                }
+                Language::French => {
+                    format!("{title} est nécessaire à {names}. Désactivez d'abord {names}.")
+                }
             }
         }
         RefusalReason::FanControlNotInBuild => fixed(
@@ -547,6 +592,10 @@ mod tests {
     }
     use syspilot_proto::message::{Inapplicable, SystemError, SystemErrorKind};
 
+    fn entry_name(id: &str, title: &str) -> EntryName {
+        EntryName { id: id.into(), title: title.into() }
+    }
+
     fn denied() -> SystemError {
         SystemError {
             context: r"write HKLM\SYSTEM\CurrentControlSet\Control\Power\x".into(),
@@ -620,6 +669,16 @@ mod tests {
                 },
             },
             RefusalReason::MmAgentUnread,
+            RefusalReason::Requires {
+                id: "other.top".into(),
+                title: "Top".into(),
+                missing: vec![entry_name("other.base", "Base"), entry_name("other.mid", "Mid")],
+            },
+            RefusalReason::RequiredBy {
+                id: "other.base".into(),
+                title: "Base".into(),
+                dependents: vec![entry_name("other.top", "Top")],
+            },
         ];
         reasons
             .extend(actions.map(|action| RefusalReason::WindowsDidNot { action, error: denied() }));
@@ -667,6 +726,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_requirement_refusal_lists_every_entry_as_the_language_does() {
+        let requires = RefusalReason::Requires {
+            id: "other.top".into(),
+            title: "Top".into(),
+            missing: vec![entry_name("other.base", "Base"), entry_name("other.mid", "Mid")],
+        };
+        assert_eq!(
+            refusal_text(&requires, Language::English),
+            "\"Top\" does nothing without \"Base\" and \"Mid\". Turn on \"Base\" and \"Mid\" first."
+        );
+        assert_eq!(
+            refusal_text(&requires, Language::PortugueseBrazil),
+            "\"Top\" não tem efeito sem \"Base\" e \"Mid\". Ative \"Base\" e \"Mid\" primeiro."
+        );
+        let required_by = RefusalReason::RequiredBy {
+            id: "other.base".into(),
+            title: "Base".into(),
+            dependents: vec![entry_name("other.top", "Top")],
+        };
+        assert_eq!(
+            refusal_text(&required_by, Language::Spanish),
+            "\"Base\" es necesario para \"Top\". Desactiva primero \"Top\"."
+        );
     }
 
     #[test]

@@ -45,7 +45,9 @@ version 21 the tuning notes. Version 22 made a fan channel's
 problem a `FanProblem`. Version 23 added memory management (`MMAgent`)
 settings, status, requests and history notes; version 24 the
 `MmAgentProblem::Unsupported` problem. Version 25 gave a catalog entry
-`requires`, the IDs of the entries it does nothing without.
+`requires`, the IDs of the entries it does nothing without. Version 26
+added `SetTweaks`, the `Requires` and `RequiredBy` refusals and
+`Inapplicable::RequirementOff`.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first
@@ -114,6 +116,12 @@ none either: a subscription with nothing to report is quiet.
 | `ChangeMmAgent(change)`         | `Ok`          | yes             |
 | `ApplyMmAgent`                  | `Ok`          | yes             |
 | `RefreshMmAgent`                | `Ok`          | no              |
+| `SetTweaks { ids, enabled }`    | `Ok`          | yes             |
+
+`SetTweaks` is one change: every ID is turned on or off, or none when one is
+refused. It is how an entry goes on with the entries it requires, and how a
+required entry goes off with those that need it, in any order. `SetTweak`
+alone is refused with `Requires` or `RequiredBy`, which name the others.
 
 Any request can instead be answered with `Refused(Refusal { code, reason })`.
 The reason is data (`RefusalReason`: which entry, which plan, what Windows

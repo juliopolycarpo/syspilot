@@ -132,6 +132,10 @@ security.audit-secure-boot  ok                 Check that Secure Boot is on
 > syspilot-svc update --check
 ```
 
+`enable` and `disable` take several IDs and make one change of them: if one
+is refused, none is changed. A setting that needs another one is refused
+unless both are named, in any order, or the other is on already.
+
 `syspilot-svc --help` lists every command. `status`, `list`, `show`,
 `history`, `sensors` and `info` only read. The service runs only from under
 `Program Files`: a LocalSystem service whose executable a standard user could
