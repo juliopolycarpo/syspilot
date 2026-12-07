@@ -9,13 +9,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
-use syspilot_proto::catalog::Catalog;
+use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_proto::message::{
-    ActionState, ActionStatus, DriverState, EntryStatus, FanAvailability, FanChannelStatus,
-    FanPhase, FanProblem, FanReadOnly, FanStatus, Feature, FeatureProblem, HistoryCause,
-    HistoryEvent, HistoryKind, HistoryNote, Inapplicable, InfoSection, POWER_HISTORY_ID,
-    RefusalReason, Request, ServiceStatus, SystemError, SystemErrorKind, SystemInfo, SystemSummary,
-    UpdateState, UpdateStatus, WindowsAction, tuning_history_id,
+    ActionState, ActionStatus, DriverState, EntryName, EntryStatus, FanAvailability,
+    FanChannelStatus, FanPhase, FanProblem, FanReadOnly, FanStatus, Feature, FeatureProblem,
+    HistoryCause, HistoryEvent, HistoryKind, HistoryNote, Inapplicable, InfoSection,
+    POWER_HISTORY_ID, RefusalReason, Request, ServiceStatus, SystemError, SystemErrorKind,
+    SystemInfo, SystemSummary, UpdateState, UpdateStatus, WindowsAction, tuning_history_id,
 };
 use syspilot_proto::power::{
     BALANCED_PLAN, POWER_SETTINGS, PlanCount, PlanRef, PowerChange, PowerConfig, PowerHardware,
@@ -1474,6 +1474,57 @@ fn entry_state<'a>(snapshot: &'a mut Snapshot, id: &str) -> Result<&'a mut Entry
         .ok_or_else(|| Failure::Refused(RefusalReason::NoEntry { id: id.to_owned() }))
 }
 
+/// Turns the entries `ids` on or off as one change, as the service does:
+/// refused as a whole when one of them would be on without an entry it
+/// requires, or off while an entry that stays on requires it.
+fn set_tweaks(snapshot: &mut Snapshot, ids: &[String], enabled: bool) -> Result<(), Failure> {
+    for id in ids {
+        entry_state(snapshot, id)?;
+    }
+    let mut on = crate::model::enabled_entry_ids(snapshot);
+    on.retain(|id| !ids.contains(id));
+    if enabled {
+        on.extend(ids.iter().cloned());
+    }
+    let catalog = &snapshot.catalog;
+    let names = |tweaks: Vec<&Tweak>| -> Vec<EntryName> {
+        tweaks
+            .iter()
+            .map(|tweak| EntryName { id: tweak.id.clone(), title: tweak.title.clone() })
+            .collect()
+    };
+    for id in ids {
+        let title = catalog.get(id).map(|tweak| tweak.title.clone()).unwrap_or_default();
+        let others = if enabled {
+            catalog.unmet_requirements(&on, id)
+        } else {
+            catalog.enabled_dependents(&on, id)
+        };
+        if others.is_empty() {
+            continue;
+        }
+        let (id, others) = (id.clone(), names(others));
+        return Err(Failure::Refused(if enabled {
+            RefusalReason::Requires { id, title, missing: others }
+        } else {
+            RefusalReason::RequiredBy { id, title, dependents: others }
+        }));
+    }
+    for id in ids {
+        let status = entry_state(snapshot, id)?;
+        status.enabled = enabled;
+        status.drift_count = 0;
+        status.state = if enabled { ActionState::Compliant } else { ActionState::Different };
+        if let Some(profile) = &mut snapshot.profile {
+            profile.enabled.retain(|enabled_id| enabled_id != id);
+            if enabled {
+                profile.enabled.push(id.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The service status and the profile, which only an administrator has.
 fn status_and_profile(
     snapshot: &mut Snapshot,
@@ -1517,18 +1568,16 @@ fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Resu
     };
     match request {
         Request::SetTweak { id, enabled } => {
-            let status = entry_state(snapshot, id)?;
-            status.enabled = *enabled;
-            status.drift_count = 0;
-            status.state = if *enabled { ActionState::Compliant } else { ActionState::Different };
-            if let Some(profile) = &mut snapshot.profile {
-                profile.enabled.retain(|enabled_id| enabled_id != id);
-                if *enabled {
-                    profile.enabled.push(id.clone());
-                }
-            }
+            set_tweaks(snapshot, std::slice::from_ref(id), *enabled)?;
             let kind = if *enabled { HistoryKind::Applied } else { HistoryKind::Reverted };
             record(snapshot, id, kind);
+        }
+        Request::SetTweaks { ids, enabled } => {
+            set_tweaks(snapshot, ids, *enabled)?;
+            let kind = if *enabled { HistoryKind::Applied } else { HistoryKind::Reverted };
+            for id in ids {
+                record(snapshot, id, kind);
+            }
         }
         Request::Reapply { id } => {
             entry_state(snapshot, id)?.state = ActionState::Compliant;
@@ -2283,6 +2332,75 @@ mod tests {
             title, "Tuning of Example Graphics 4070",
             "(title of the card's lines): expected \"Tuning of\" and the card's name | received: {title:?}"
         );
+    }
+
+    /// The healthy demo with `other.widgets` made to require
+    /// `other.transparency`, and both off.
+    fn snapshot_with_a_requirement() -> Snapshot {
+        let mut snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
+        let catalog = Arc::make_mut(&mut snapshot.catalog);
+        let widgets = catalog.tweaks.iter_mut().find(|tweak| tweak.id == "other.widgets");
+        widgets.unwrap().requires = vec!["other.transparency".into()];
+        for status in &mut snapshot.states {
+            if ["other.widgets", "other.transparency"].contains(&status.id.as_str()) {
+                status.enabled = false;
+            }
+        }
+        snapshot
+    }
+
+    fn is_on(snapshot: &Snapshot, id: &str) -> bool {
+        snapshot.states.iter().any(|status| status.id == id && status.enabled)
+    }
+
+    #[test]
+    fn the_demo_refuses_a_tweak_without_what_it_requires_as_the_service_does() {
+        let mut snapshot = snapshot_with_a_requirement();
+        let alone = Request::SetTweak { id: "other.widgets".into(), enabled: true };
+        let refusal = apply(Scenario::Healthy, &mut snapshot, &alone).unwrap_err();
+        assert_eq!(
+            refusal,
+            Failure::Refused(RefusalReason::Requires {
+                id: "other.widgets".into(),
+                title: "Turn off Widgets".into(),
+                missing: vec![EntryName {
+                    id: "other.transparency".into(),
+                    title: "Turn off transparency effects".into(),
+                }],
+            })
+        );
+        assert!(!is_on(&snapshot, "other.widgets"), "(refused): expected it left off");
+
+        let both = Request::SetTweaks {
+            ids: vec!["other.widgets".into(), "other.transparency".into()],
+            enabled: true,
+        };
+        apply(Scenario::Healthy, &mut snapshot, &both).unwrap();
+        assert!(is_on(&snapshot, "other.widgets") && is_on(&snapshot, "other.transparency"));
+        assert_eq!(
+            snapshot.history.iter().take(2).map(|event| event.kind).collect::<Vec<_>>(),
+            [HistoryKind::Applied, HistoryKind::Applied],
+            "(both turned on): expected a history line for each"
+        );
+
+        let required = Request::SetTweak { id: "other.transparency".into(), enabled: false };
+        let refusal = apply(Scenario::Healthy, &mut snapshot, &required).unwrap_err();
+        assert!(
+            matches!(
+                &refusal,
+                Failure::Refused(RefusalReason::RequiredBy { dependents, .. })
+                    if dependents.len() == 1 && dependents[0].id == "other.widgets"
+            ),
+            "(requirement off while widgets is on): expected widgets named | received: {refusal:?}"
+        );
+        assert!(is_on(&snapshot, "other.transparency"), "(refused): expected it left on");
+
+        let unknown = Request::SetTweaks {
+            ids: vec!["other.transparency".into(), "no.such-entry".into()],
+            enabled: false,
+        };
+        apply(Scenario::Healthy, &mut snapshot, &unknown).unwrap_err();
+        assert!(is_on(&snapshot, "other.transparency"), "(one unknown ID): expected none changed");
     }
 
     #[test]

@@ -447,7 +447,18 @@ const fn badge(text: &'static str, tone: Tone) -> Option<Badge> {
 /// The badge for an entry. `None` means nothing worth saying (off, and the
 /// system is in its usual state).
 pub fn entry_badge(status: &EntryStatus, audit: bool, language: Language) -> Option<Badge> {
+    let not_applied_yet = Text {
+        en: "Not applied yet",
+        pt_br: "Ainda não aplicado",
+        es: "Aún no aplicado",
+        fr: "Pas encore appliqué",
+    };
     match (&status.state, status.enabled, audit) {
+        // On, and waiting for an entry it requires: nothing about this
+        // Windows keeps it from applying.
+        (ActionState::NotApplicable { reason: Inapplicable::RequirementOff { .. } }, _, _) => {
+            badge(language.pick(not_applied_yet), Tone::Caution)
+        }
         (ActionState::NotApplicable { .. }, _, _) => badge(
             language.pick(Text {
                 en: "Not available",
@@ -498,15 +509,7 @@ pub fn entry_badge(status: &EntryStatus, audit: bool, language: Language) -> Opt
             Tone::Neutral,
         ),
         (_, false, _) => None,
-        (ActionState::Different, true, _) => badge(
-            language.pick(Text {
-                en: "Not applied yet",
-                pt_br: "Ainda não aplicado",
-                es: "Aún no aplicado",
-                fr: "Pas encore appliqué",
-            }),
-            Tone::Caution,
-        ),
+        (ActionState::Different, true, _) => badge(language.pick(not_applied_yet), Tone::Caution),
         (ActionState::Contested { .. }, true, _) => badge(keeps_changing(language), Tone::Caution),
         (ActionState::NotEnforceable { .. }, true, _) => badge(
             language.pick(Text {
@@ -1030,6 +1033,9 @@ pub struct TweakRow {
     pub badge: Option<Badge>,
     /// Explanation of an unusual state.
     pub note: Option<String>,
+    /// What must be on before this entry can be, while it is off and they
+    /// are too: shown before the switch is touched.
+    pub needs: Option<String>,
     /// How often it was restored after something changed it.
     pub restored: u32,
 }
@@ -1170,7 +1176,138 @@ pub fn tweak_details(snapshot: &Snapshot, id: &str, language: Language) -> Optio
     Some(TweakDetails { facts, settings, source: tweak.source.clone() })
 }
 
-fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>, language: Language) -> TweakRow {
+/// The IDs of the catalog entries that are on, as the service reports them.
+pub fn enabled_entry_ids(snapshot: &Snapshot) -> Vec<String> {
+    snapshot.states.iter().filter(|status| status.enabled).map(|status| status.id.clone()).collect()
+}
+
+/// The localized titles of `tweaks`, in quotation marks, as a list.
+pub fn quoted_titles(tweaks: &[&Tweak], language: Language) -> String {
+    let titles: Vec<String> = tweaks
+        .iter()
+        .map(|tweak| syspilot_text::format::quoted(language, &tweak_title(tweak, language)))
+        .collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    syspilot_text::format::list(language, &titles)
+}
+
+/// The line under an entry that is off and requires `unmet`, which are off
+/// too. `None` when it requires nothing more.
+pub fn needs_text(unmet: &[&Tweak], language: Language) -> Option<String> {
+    if unmet.is_empty() {
+        return None;
+    }
+    let names = quoted_titles(unmet, language);
+    Some(match language {
+        Language::English => format!("Needs {names}."),
+        Language::PortugueseBrazil => format!("Precisa de {names}."),
+        Language::Spanish => format!("Necesita {names}."),
+        Language::French => format!("Nécessite {names}."),
+    })
+}
+
+/// The button that agrees to change `count` entries together.
+fn together_button(on: bool, count: usize, language: Language) -> &'static str {
+    language.pick(match (on, count <= 2) {
+        (true, true) => Text {
+            en: "Turn on both",
+            pt_br: "Ativar ambos",
+            es: "Activar ambos",
+            fr: "Activer les deux",
+        },
+        (true, false) => Text {
+            en: "Turn on all",
+            pt_br: "Ativar todos",
+            es: "Activar todos",
+            fr: "Tout activer",
+        },
+        (false, true) => Text {
+            en: "Turn off both",
+            pt_br: "Desativar ambos",
+            es: "Desactivar ambos",
+            fr: "Désactiver les deux",
+        },
+        (false, false) => Text {
+            en: "Turn off all",
+            pt_br: "Desativar todos",
+            es: "Desactivar todos",
+            fr: "Tout désactiver",
+        },
+    })
+}
+
+/// The question that comes before a tweak is turned on with the entries
+/// it requires (`on`), or off with the entries that require it: its title,
+/// its text and the button that agrees. `title` is the tweak's and `others`
+/// the list of the other entries, both as the language writes them;
+/// `count` is how many entries change, the tweak included.
+pub fn together_question(
+    on: bool,
+    title: &str,
+    others: &str,
+    count: usize,
+    language: Language,
+) -> (String, String, &'static str) {
+    let title = syspilot_text::format::quoted(language, title);
+    let (question, text) = match (on, language) {
+        (true, Language::English) => (
+            "Turn on what this needs too?",
+            format!(
+                "{title} does nothing without {others}.\n\nThey are turned on together. You can turn them off again at any time, which puts the previous settings back."
+            ),
+        ),
+        (true, Language::PortugueseBrazil) => (
+            "Ativar também o que isto precisa?",
+            format!(
+                "{title} não tem efeito sem {others}.\n\nEles são ativados juntos. Você pode desativá-los a qualquer momento para restaurar as configurações anteriores."
+            ),
+        ),
+        (true, Language::Spanish) => (
+            "¿Activar también lo que esto necesita?",
+            format!(
+                "{title} no tiene efecto sin {others}.\n\nSe activan juntos. Puedes desactivarlos en cualquier momento, lo que restaura la configuración anterior."
+            ),
+        ),
+        (true, Language::French) => (
+            "Activer aussi ce dont ce réglage a besoin\u{a0}?",
+            format!(
+                "{title} n'a aucun effet sans {others}.\n\nIls sont activés ensemble. Vous pouvez les désactiver à tout moment, ce qui rétablit les paramètres précédents."
+            ),
+        ),
+        (false, Language::English) => (
+            "Turn off what needs this too?",
+            format!(
+                "{title} is needed by {others}.\n\nThey are turned off together, which puts the previous settings back."
+            ),
+        ),
+        (false, Language::PortugueseBrazil) => (
+            "Desativar também o que precisa disto?",
+            format!(
+                "{title} é necessário para {others}.\n\nEles são desativados juntos, o que restaura as configurações anteriores."
+            ),
+        ),
+        (false, Language::Spanish) => (
+            "¿Desactivar también lo que necesita esto?",
+            format!(
+                "{title} es necesario para {others}.\n\nSe desactivan juntos, lo que restaura la configuración anterior."
+            ),
+        ),
+        (false, Language::French) => (
+            "Désactiver aussi ce qui en a besoin\u{a0}?",
+            format!(
+                "{title} est nécessaire à {others}.\n\nIls sont désactivés ensemble, ce qui rétablit les paramètres précédents."
+            ),
+        ),
+    };
+    (question.to_owned(), text, together_button(on, count, language))
+}
+
+fn tweak_row(
+    tweak: &Tweak,
+    status: Option<&EntryStatus>,
+    needs: Option<String>,
+    language: Language,
+) -> TweakRow {
     // An entry that waits for one it requires stays usable: it is on, and
     // the user turns it off or turns the other on.
     let not_applicable = status.is_some_and(|s| {
@@ -1190,6 +1327,7 @@ fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>, language: Language) ->
         audit: tweak.audit,
         badge: status.and_then(|status| entry_badge(status, tweak.audit, language)),
         note: status.and_then(|status| entry_note(status, language)),
+        needs,
         restored: status.map_or(0, |status| status.drift_count),
     }
 }
@@ -1242,12 +1380,20 @@ pub fn tweak_rows(
 ) -> Vec<TweakRow> {
     let needle = filter.trim().to_lowercase();
     let states = state_index(snapshot);
+    let enabled = enabled_entry_ids(snapshot);
     snapshot
         .catalog
         .tweaks
         .iter()
         .filter(|tweak| tweak.category == category && visible_at(tweak, level))
-        .map(|tweak| tweak_row(tweak, states.get(tweak.id.as_str()).copied(), language))
+        .map(|tweak| {
+            let status = states.get(tweak.id.as_str()).copied();
+            // An entry that is on says what it waits for in its note.
+            let needs = (!tweak.requires.is_empty() && !status.is_some_and(|s| s.enabled))
+                .then(|| snapshot.catalog.unmet_requirements(&enabled, &tweak.id))
+                .and_then(|unmet| needs_text(&unmet, language));
+            tweak_row(tweak, status, needs, language)
+        })
         .filter(|row| {
             needle.is_empty()
                 || [&row.title, &row.summary, &row.id]
@@ -4661,6 +4807,79 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     }
 
     #[test]
+    fn an_entry_that_is_off_says_what_it_needs_until_that_is_on() {
+        let mut snapshot = healthy_snapshot_for_requirements();
+        let needs = |snapshot: &Snapshot| {
+            tweak_rows(snapshot, Category::Other, ViewLevel::Advanced, "", Language::English)
+                .into_iter()
+                .find(|row| row.id == "other.widgets")
+                .unwrap()
+                .needs
+        };
+        assert_eq!(
+            needs(&snapshot).as_deref(),
+            Some("Needs \"Turn off transparency effects\"."),
+            "(widgets off, transparency off)"
+        );
+        for status in &mut snapshot.states {
+            if status.id == "other.transparency" {
+                status.enabled = true;
+            }
+        }
+        assert_eq!(needs(&snapshot), None, "(transparency on): expected nothing more needed");
+        assert_eq!(needs_text(&[], Language::French), None);
+    }
+
+    /// The healthy demo with `other.widgets` made to require
+    /// `other.transparency`, and both off.
+    fn healthy_snapshot_for_requirements() -> Snapshot {
+        use crate::backend::Backend as _;
+        use crate::demo::{DemoBackend, Scenario};
+        let mut snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
+        let catalog = std::sync::Arc::make_mut(&mut snapshot.catalog);
+        let widgets = catalog.tweaks.iter_mut().find(|tweak| tweak.id == "other.widgets");
+        widgets.unwrap().requires = vec!["other.transparency".into()];
+        for status in &mut snapshot.states {
+            if ["other.widgets", "other.transparency"].contains(&status.id.as_str()) {
+                status.enabled = false;
+            }
+        }
+        snapshot
+    }
+
+    #[test]
+    fn the_question_about_entries_changed_together_is_worded_in_each_language() {
+        assert_eq!(
+            together_question(true, "Top", "\"Base\"", 2, Language::English),
+            (
+                "Turn on what this needs too?".to_owned(),
+                "\"Top\" does nothing without \"Base\".\n\nThey are turned on together. You can turn them off again at any time, which puts the previous settings back.".to_owned(),
+                "Turn on both"
+            )
+        );
+        assert_eq!(
+            together_question(false, "Base", "\"Top\" and \"Mid\"", 3, Language::English),
+            (
+                "Turn off what needs this too?".to_owned(),
+                "\"Base\" is needed by \"Top\" and \"Mid\".\n\nThey are turned off together, which puts the previous settings back.".to_owned(),
+                "Turn off all"
+            )
+        );
+        let english = ["Turn", "needs", " the ", "together"];
+        for language in [Language::PortugueseBrazil, Language::Spanish, Language::French] {
+            for (on, count) in [(true, 2), (true, 3), (false, 2), (false, 3)] {
+                let (question, text, button) = together_question(on, "X", "Y", count, language);
+                for part in [question.as_str(), text.as_str(), button] {
+                    assert!(
+                        !part.is_empty() && !english.iter().any(|word| part.contains(word)),
+                        "({language:?}, on: {on}, {count} entries): expected no English | received: {part:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn unusual_states_are_explained_in_a_sentence() {
         let contested = status("a.b", true, ActionState::Contested { retry_in_secs: 125 });
         assert_eq!(
@@ -4677,6 +4896,13 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             "This needs Windows build 26100 or later. This PC has build 22631."
         );
         let waiting = Inapplicable::RequirementOff { id: "a.base".into(), title: "Base".into() };
+        let waits = status("a.b", true, ActionState::NotApplicable { reason: waiting.clone() });
+        let badge = entry_badge(&waits, false, Language::English).unwrap();
+        assert_eq!(
+            (badge.text, badge.tone),
+            ("Not applied yet", Tone::Caution),
+            "(on, its requirement off): expected the badge of a setting that isn't in place"
+        );
         for language in Language::ALL {
             let text = inapplicable_text(&waiting, language);
             assert!(
