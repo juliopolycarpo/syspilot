@@ -91,3 +91,32 @@ summary = "Verrouiller le PC affiche directement l'écran de connexion, sans l'i
 id = "other.game-bar-controller-button"
 title = "Empêcher le bouton de la manette d'ouvrir la Xbox Game Bar"
 summary = "Appuyer sur le bouton Xbox d'une manette de jeu n'ouvre plus la Xbox Game Bar."
+
+[[tweak]]
+id = "other.password-reveal"
+title = "Masquer le bouton d'affichage du mot de passe"
+summary = "Windows masque le bouton qui permet de voir le mot de passe pendant la saisie."
+
+[[tweak]]
+id = "other.clear-sign-in-background"
+title = "Supprimer le flou sur l'écran de connexion"
+summary = "L'image d'arrière-plan reste nette quand vous vous connectez."
+
+[[tweak]]
+id = "other.start-account-notifications"
+title = "Masquer les notifications de compte dans le menu Démarrer"
+summary = "Le menu Démarrer n'affiche plus de rappels sur l'image de votre compte."
+side-effects = "Vous risquez de manquer des rappels pour vous reconnecter, sauvegarder votre PC, gérer le stockage en ligne ou renouveler vos abonnements."
+
+[[tweak]]
+id = "other.screen-saver"
+title = "Désactiver l'écran de veille"
+summary = "L'écran de veille ne démarre plus quand le PC reste inactif."
+risk = "Si vous comptez sur l'écran de veille pour verrouiller le PC, quelqu'un d'autre pourrait s'en servir en votre absence."
+side-effects = "Vous ne pouvez plus modifier les options de l'écran de veille tant que ce réglage est actif."
+
+[[tweak]]
+id = "other.touch-input"
+title = "Désactiver la saisie tactile"
+summary = "Sur ce PC, les gestes et les appuis sur l'écran sont ignorés pour tous les utilisateurs."
+side-effects = "Prévoyez une souris ou un clavier pour réactiver la saisie tactile."

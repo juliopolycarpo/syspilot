@@ -219,3 +219,70 @@ source = "https://learn.microsoft.com/windows/apps/develop/settings/settings-win
 
 [[tweak.action]]
 registry = { scope = "user", key = 'Software\Microsoft\GameBar', name = "UseNexusForGameBarEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "other.password-reveal"
+title = "Hide the password reveal button"
+summary = "Windows hides the button that shows the password you're typing."
+detail = '''Sets HKLM\SOFTWARE\Policies\Microsoft\Windows\CredUI (DisablePasswordReveal) to 1 (REG_DWORD). This hides the button wherever Windows or an app uses the system password controls. Apps with their own password fields may still offer a way to show the password.'''
+level = "advanced"
+category = "other"
+direction = "hardens"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-credentialsui"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\CredUI', name = "DisablePasswordReveal", data = { dword = 1 } }
+
+[[tweak]]
+id = "other.clear-sign-in-background"
+title = "Remove the blur from the sign-in screen"
+summary = "The background picture stays sharp when you sign in."
+detail = '''Sets HKLM\SOFTWARE\Policies\Microsoft\Windows\System (DisableAcrylicBackgroundOnLogon) to 1 (REG_DWORD). The policy reference for Show clear logon background names the value but omits the data. A value of 1 turns the policy on. Applies to Windows 10 2004 and later with KB5005101 and Windows 11.'''
+level = "simple"
+category = "other"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-logon"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\System', name = "DisableAcrylicBackgroundOnLogon", data = { dword = 1 } }
+
+[[tweak]]
+id = "other.start-account-notifications"
+title = "Hide account notifications in Start"
+summary = "Your account picture in Start no longer shows reminders."
+detail = '''Sets HKCU\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\AccountNotifications (DisableAccountNotifications) to 1 (REG_DWORD). This hides account notifications for local and Microsoft accounts. It leaves the Recommended section unchanged. No restart required. Applies to Windows 11 24H2 and later on Pro, Enterprise, Education and IoT Enterprise.'''
+level = "simple"
+category = "other"
+min-build = 26100
+side-effects = "You may miss reminders to sign in again, back up your PC, manage cloud storage or renew subscriptions."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-notifications#disableaccountnotifications"
+
+[[tweak.action]]
+registry = { scope = "user", key = 'SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\AccountNotifications', name = "DisableAccountNotifications", data = { dword = 1 } }
+
+[[tweak]]
+id = "other.screen-saver"
+title = "Turn off the screen saver"
+summary = "The screen saver no longer starts when you leave the PC idle."
+detail = '''Sets HKCU\SOFTWARE\Policies\Microsoft\Windows\Control Panel\Desktop (ScreenSaveActive) to the string "0" (REG_SZ). ControlPanelDisplay.admx maps this to the off state. Password protection through the screen saver no longer works. Requiring a password on wake only protects the PC when it resumes from sleep.'''
+level = "advanced"
+category = "other"
+direction = "weakens"
+risk = "If you rely on the screen saver to lock your PC, someone else could use it while you're away."
+side-effects = "You can't change screen saver options while this is on."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-controlpaneldisplay"
+
+[[tweak.action]]
+registry = { scope = "user", key = 'SOFTWARE\Policies\Microsoft\Windows\Control Panel\Desktop', name = "ScreenSaveActive", data = { sz = "0" } }
+
+[[tweak]]
+id = "other.touch-input"
+title = "Turn off touch input"
+summary = "The screen stops responding to taps and touch gestures for everyone on this PC."
+detail = '''Sets HKLM\SOFTWARE\Policies\Microsoft\TabletPC (TurnOffTouchInput) to 1 (REG_DWORD). Turn off Tablet PC touch input blocks finger input and touch gestures for all users. The policy leaves the digitizer device installed. Applies to Windows 11 21H2 and later.'''
+level = "advanced"
+category = "other"
+side-effects = "Make sure you have a mouse or keyboard to turn touch input back on."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-touchinput"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\TabletPC', name = "TurnOffTouchInput", data = { dword = 1 } }

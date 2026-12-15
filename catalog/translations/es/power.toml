@@ -35,3 +35,8 @@ id = "power.ahci-lpm-ac"
 title = "Mantener activos los enlaces SATA con el PC conectado"
 summary = "Las unidades SATA conectadas por AHCI permanecen en estado de enlace activo mientras el PC está conectado en lugar de entrar en ahorro de energía del enlace."
 side-effects = "Las unidades SATA consumen más energía en reposo mientras el PC está conectado."
+
+[[tweak]]
+id = "power.require-password-on-wake"
+title = "Exigir contraseña al salir de la suspensión"
+summary = "Windows te pide que inicies sesión al salir de la suspensión, tanto con corriente como con batería."

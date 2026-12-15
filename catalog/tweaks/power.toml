@@ -79,3 +79,19 @@ source = "https://learn.microsoft.com/windows-hardware/customize/power-settings/
 
 [[tweak.action]]
 power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "0b2d69d7-a2a1-449c-9680-f91c70521c60", ac = 0 }
+
+[[tweak]]
+id = "power.require-password-on-wake"
+title = "Require a password on wake"
+summary = "Windows asks you to sign in when the PC wakes from sleep, both plugged in and on battery."
+detail = '''Sets HKLM\SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51 (ACSettingIndex and DCSettingIndex) to 1 (REG_DWORD). Power.admx maps 1 to requiring a password after sleep. ACSettingIndex applies while plugged in and DCSettingIndex while on battery. Applies to Windows 10 1703 and later and Windows 11.'''
+level = "advanced"
+category = "power"
+direction = "hardens"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-power"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51', name = "ACSettingIndex", data = { dword = 1 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51', name = "DCSettingIndex", data = { dword = 1 } }
