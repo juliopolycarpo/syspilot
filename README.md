@@ -85,7 +85,7 @@ history. *Show advanced settings*, in the title bar, switches between them.
 | ![Privacy settings as switches](docs/images/privacy.png) | ![Sensors with the last minute as a line](docs/images/sensors.png) |
 
 Besides the catalog's categories, the app has pages for power plans, sleep
-and battery; time zone, clock, languages and keyboards; the sensors; and, at
+and battery; time zone, clock, languages and keyboards; running processes and sensors; and, at
 the Advanced level, fans and graphics card tuning. The
 [user guide](docs/user-guide.md) describes each page.
 

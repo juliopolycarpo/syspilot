@@ -37,7 +37,7 @@
 [CmdletBinding()]
 param(
     [string[]] $Pages = @('home', 'performance', 'power', 'time-and-language', 'privacy',
-        'security', 'reliability', 'look-and-feel', 'edge', 'sensors', 'fans', 'tuning', 'system', 'custom-actions',
+        'security', 'reliability', 'look-and-feel', 'edge', 'processes', 'sensors', 'fans', 'tuning', 'system', 'custom-actions',
         'history', 'settings'),
     [string[]] $Levels = @('simple', 'advanced'),
     [string[]] $Themes = @('dark', 'light'),

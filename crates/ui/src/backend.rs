@@ -113,6 +113,10 @@ pub enum Change {
 
 /// The app's source of data and its way to change things.
 pub trait Backend: Send + Sync {
+    /// Captures the processes visible to this user.
+    fn processes(&self) -> Result<Vec<syspilot_proto::process::ProcessRow>, Failure> {
+        Ok(Vec::new())
+    }
     /// Reads everything the views show, in one request after the other.
     fn load(&self) -> Result<Snapshot, Failure>;
     /// Reads everything but the hardware answers (the status, the system
@@ -363,6 +367,7 @@ fn send_request<S: Read + Write>(
 /// The real service, reached over its pipe.
 #[derive(Debug)]
 pub struct ServiceBackend {
+    sampler: Mutex<syspilot_proto::process::Sampler>,
     instance: Instance,
     /// Shared with the listeners, which empty it when the service goes away.
     catalog: Arc<CatalogCache>,
@@ -371,7 +376,7 @@ pub struct ServiceBackend {
 impl ServiceBackend {
     /// A backend for the service running as `instance`.
     pub fn new(instance: Instance) -> Self {
-        Self { instance, catalog: Arc::default() }
+        Self { instance, catalog: Arc::default(), sampler: Mutex::default() }
     }
 
     /// A connection for a load. A service that can't be reached is not known
@@ -382,6 +387,14 @@ impl ServiceBackend {
 }
 
 impl Backend for ServiceBackend {
+    fn processes(&self) -> Result<Vec<syspilot_proto::process::ProcessRow>, Failure> {
+        self.sampler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sample()
+            .map_err(|error| Failure::Other(error.to_string()))
+    }
+
     fn load(&self) -> Result<Snapshot, Failure> {
         let mut client = self.connect_forgetting_catalog()?;
         Ok(load_snapshot(&mut client, &self.catalog)?)

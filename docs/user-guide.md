@@ -91,6 +91,10 @@ language; a reason Windows gave comes in Windows' display language.
   for administrators: sync, tracking prevention, Copilot and the sidebar,
   search, privacy, and what Edge does in the background. While one is on,
   Edge says it's managed by your organization and locks that setting.
+- **Processes** shows CPU use, memory, priority and Efficiency mode. Search
+  by name, full path or process ID. CPU use needs two readings. Windows
+  can restrict what you see for some processes. Efficiency mode combines
+  Low priority with EcoQoS, and the two columns show each setting separately.
 - **Sensors**: every reading, once a second, with the last minute as a line.
   Readings can be hidden, and written to CSV files from Settings.
 - **System**: what the PC is made of.
