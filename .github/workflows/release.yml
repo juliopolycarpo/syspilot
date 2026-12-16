@@ -62,7 +62,7 @@ jobs:
             throw "(tag): expected v$version, the version in Cargo.toml | received: $env:GITHUB_REF_NAME"
           }
 
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: git-cliff@2.14.2
 
@@ -94,7 +94,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "(git cliff): expected exit code 0 | received: $LASTEXITCODE" }
 
       # The version .config/nextest.toml requires.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest@0.9.152
 
