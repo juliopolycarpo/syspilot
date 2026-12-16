@@ -10,7 +10,7 @@ use std::path::Path;
 
 use syspilot_engine::enforcer::StateStore;
 use syspilot_proto::process::{ProcessId, ProcessRow, Settings};
-use syspilot_proto::process_policy::{Change, Original, Report, StoredRules};
+use syspilot_proto::process_policy::{Change, Original, Report, StoredRules, same_image};
 
 const STORE_NAME: &str = "process-rules.state";
 const HISTORY_LIMIT: usize = 64;
@@ -94,15 +94,18 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
     }
 
     pub(crate) fn report(&self) -> Report {
-        let mut pending = BTreeSet::new();
+        let mut pending: Vec<String> = Vec::new();
         for original in &self.state.originals {
-            if !self.state.rules.iter().any(|rule| rule.path == original.path) {
-                pending.insert(original.path.clone());
+            if !self.state.rules.iter().any(|rule| same_image(&rule.path, &original.path))
+                && !pending.iter().any(|path| same_image(path, &original.path))
+            {
+                pending.push(original.path.clone());
             }
         }
+        pending.sort_unstable();
         Report {
             rules: self.state.rules.clone(),
-            pending_restorations: pending.into_iter().collect(),
+            pending_restorations: pending,
             history: self.history.iter().cloned().collect(),
         }
     }
@@ -126,7 +129,7 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
             Change::Save(rule) => {
                 let path = rule.path.clone();
                 let mut next = self.state.clone();
-                next.rules.retain(|candidate| candidate.path != path);
+                next.rules.retain(|candidate| !same_image(&candidate.path, &path));
                 next.rules.push(rule);
                 validate_paths(&next)?;
                 self.save_state(next)?;
@@ -138,7 +141,7 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
             Change::Remove { path } => {
                 validate_path(&path)?;
                 let mut next = self.state.clone();
-                next.rules.retain(|rule| rule.path != path);
+                next.rules.retain(|rule| !same_image(&rule.path, &path));
                 self.save_state(next)?;
                 self.record(format!("Removed process rule for {path}"));
                 self.scan(Some(&path)).map_err(|error| {
@@ -147,12 +150,12 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
             }
             Change::RetryRestore { path } => {
                 validate_path(&path)?;
-                if self.state.rules.iter().any(|rule| rule.path == path) {
+                if self.state.rules.iter().any(|rule| same_image(&rule.path, &path)) {
                     return Err(format!(
                         "The rule for {path} was saved again. Remove it to restore the original settings."
                     ));
                 }
-                if self.state.originals.iter().any(|original| original.path == path) {
+                if self.state.originals.iter().any(|original| same_image(&original.path, &path)) {
                     self.scan(Some(&path))?;
                 }
                 Ok(())
@@ -209,7 +212,7 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
         let mut first_failure = None;
         for pid in pids {
             let tracked = self.state.originals.iter().any(|snapshot| {
-                snapshot.id.pid == pid && only.is_none_or(|path| path == snapshot.path)
+                snapshot.id.pid == pid && only.is_none_or(|path| same_image(path, &snapshot.path))
             });
             let row = match self.processes.inspect(pid) {
                 Ok(row) => row,
@@ -240,7 +243,7 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
             }
             if let Some(original) = self.state.originals.iter().find(|snapshot| {
                 snapshot.id.pid == pid
-                    && only.is_none_or(|path| path == snapshot.path)
+                    && only.is_none_or(|path| same_image(path, &snapshot.path))
                     && (row.id != Some(snapshot.id) || row.path.as_deref() != Some(&snapshot.path))
             }) {
                 let error = format!(
@@ -251,7 +254,8 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
                 first_failure.get_or_insert(error);
                 continue;
             }
-            if only.is_none_or(|path| row.path.as_deref() == Some(path))
+            if only
+                .is_none_or(|path| row.path.as_deref().is_some_and(|image| same_image(image, path)))
                 && let Err(error) = self.process(row)
             {
                 first_failure.get_or_insert(error);
@@ -262,7 +266,7 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
 
     fn process(&mut self, row: ProcessRow) -> Result<(), String> {
         let (Some(id), Some(path)) = (row.id, row.path) else { return Ok(()) };
-        let desired = self.state.rules.iter().find(|rule| rule.path == path);
+        let desired = self.state.rules.iter().find(|rule| same_image(&rule.path, &path));
         let original =
             self.state.originals.iter().find(|snapshot| snapshot.id == id && snapshot.path == path);
         if desired.is_none() && original.is_none() {
@@ -412,23 +416,26 @@ fn validate_settings(path: &str, settings: Settings) -> Result<(), String> {
 }
 
 fn validate_paths(state: &StoredRules) -> Result<(), String> {
+    // Keyed without case, as `same_image` compares, so one executable can't
+    // hold two rules.
     let mut paths = BTreeSet::new();
+    let mut bytes = 0;
     for rule in &state.rules {
         validate_settings(&rule.path, rule.settings)?;
-        if !paths.insert(rule.path.clone()) {
+        if !paths.insert(rule.path.to_lowercase()) {
             return Err(format!(
                 "(process rules): expected one rule per path | received: duplicate {:?}",
                 rule.path
             ));
         }
+        bytes += rule.path.len();
     }
     // The report includes distinct pending paths as well as active rules.
     for original in &state.originals {
-        if !paths.contains(&original.path) {
-            paths.insert(original.path.clone());
+        if paths.insert(original.path.to_lowercase()) {
+            bytes += original.path.len();
         }
     }
-    let bytes = paths.iter().map(|path| path.len()).sum::<usize>();
     if bytes > RULE_PATH_BYTES {
         return Err(format!(
             "(process rule paths): expected at most {RULE_PATH_BYTES} bytes | received: {bytes}"

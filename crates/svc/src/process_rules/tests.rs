@@ -94,6 +94,58 @@ fn launch_rule_applies_to_each_instance_of_the_exact_path() {
     );
 }
 
+/// Regression test: a rule for `C:\Apps\Example.exe` missed the program
+/// started as `c:\apps\example.exe`, and saving that spelling added a second
+/// rule for the same file.
+#[test]
+fn launch_rule_matches_the_path_in_any_case() {
+    let lower = APP.to_lowercase();
+    let mut rules = setup();
+    rules.change(launch_rule(EFFICIENT)).unwrap();
+    rules.processes.add(SECOND, &lower);
+    rules.started(SECOND);
+    assert_eq!(
+        rules.processes.writes,
+        [(FIRST, EFFICIENT), (SECOND, EFFICIENT)],
+        "(start as {lower}): expected the rule for {APP} applied"
+    );
+    rules.change(Change::Save(Rule { path: lower.clone(), settings: BASELINE })).unwrap();
+    assert_eq!(
+        rules.report().rules,
+        [Rule { path: lower.clone(), settings: BASELINE }],
+        "(save as {lower}): expected the rule for {APP} replaced"
+    );
+    rules.change(Change::Remove { path: APP.to_owned() }).unwrap();
+    let report = rules.report();
+    assert!(
+        report.rules.is_empty() && report.pending_restorations.is_empty(),
+        "(remove {APP}): expected no rule and nothing pending | received: {report:?}"
+    );
+    assert_eq!(
+        rules.processes.rows.values().map(|row| row.settings).collect::<Vec<_>>(),
+        [BASELINE, BASELINE],
+        "(remove {APP}): expected both instances restored"
+    );
+}
+
+#[test]
+fn stored_rules_that_differ_only_in_case_are_refused() {
+    let store = MemoryStateStore::default();
+    let state = StoredRules {
+        rules: vec![
+            Rule { path: APP.to_owned(), settings: EFFICIENT },
+            Rule { path: APP.to_uppercase(), settings: EFFICIENT },
+        ],
+        originals: Vec::new(),
+    };
+    store.save(STORE_NAME, &state.encode().unwrap()).unwrap();
+    let error = Rules::load(FakeProcesses::default(), store).err().unwrap_or_default();
+    assert!(
+        error.contains("expected one rule per path"),
+        "(rules differing in case): expected the duplicate rule error | received: {error:?}"
+    );
+}
+
 #[test]
 fn service_restart_preserves_originals_and_applies_rules_to_running_matches() {
     let mut first = setup();

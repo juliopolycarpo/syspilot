@@ -39,6 +39,15 @@ pub struct Rule {
     pub settings: Settings,
 }
 
+/// Whether two executable paths name the same file as far as a rule is
+/// concerned. Windows ignores case in paths, and an image path keeps the
+/// case the program was started with, so `C:\Apps\Editor.exe` and
+/// `c:\apps\editor.exe` are one rule. Other spellings of a path, such as a
+/// short `PROGRA~1` name, aren't matched; Windows reports full long paths.
+pub fn same_image(left: &str, right: &str) -> bool {
+    left.chars().flat_map(char::to_lowercase).eq(right.chars().flat_map(char::to_lowercase))
+}
+
 /// Saved process rules and the latest process changes, newest first.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
@@ -143,6 +152,23 @@ mod tests {
             state,
             "(process rules): expected the saved rules and original settings | received: {document}"
         );
+    }
+
+    #[test]
+    fn image_paths_match_regardless_of_case() {
+        for (left, right, same) in [
+            (r"C:\Apps\Editor.exe", r"c:\apps\editor.exe", true),
+            (r"C:\Apps\Ünïcode.exe", r"C:\APPS\ÜNÏCODE.EXE", true),
+            (r"C:\Apps\Editor.exe", r"C:\Apps\Editor2.exe", false),
+            (r"C:\Apps\Editor.exe", r"D:\Apps\Editor.exe", false),
+        ] {
+            assert_eq!(
+                same_image(left, right),
+                same,
+                "(same image {left:?} and {right:?}): expected {same} | received: {}",
+                !same
+            );
+        }
     }
 
     #[test]

@@ -3750,7 +3750,9 @@ can't require an Advanced one.
 
 The app reads its own process list. Only elevated callers can ask the
 service to change scheduling, read saved paths or see process history.
-A rule matches the exact full image path Windows returned. The service
+A rule matches the full image path Windows returned, without regard to
+case: a program keeps the case it was started with, and Windows treats
+`C:\Apps\Editor.exe` and `c:\apps\editor.exe` as one file. The service
 opens the target again and checks creation time, image path, session,
 owner and critical status before changing settings on that same handle.
 It skips system accounts and session zero. Two instances of the same
