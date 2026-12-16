@@ -491,6 +491,7 @@ mod tests {
     fn process_rule_report_round_trips() {
         let report = crate::process_policy::Report {
             rules: vec![],
+            paused: vec![crate::process::ProcessId { pid: 42, created: 123 }],
             pending_restorations: vec![r"C:\Apps\Editor.exe".into()],
             history: vec!["Started".into()],
         };

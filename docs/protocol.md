@@ -48,7 +48,8 @@ settings, status, requests and history notes; version 24 the
 `requires`, the IDs of the entries it does nothing without. Version 26
 added `SetTweaks`, the `Requires` and `RequiredBy` refusals and
 `Inapplicable::RequirementOff`. Version 27 adds `ProcessRules` and
-`ChangeProcess` and the `ProcessRules` reply.
+`ChangeProcess` and the `ProcessRules` reply. Version 28 adds `keep` to each saved
+rule and the paused process identities to the report.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first
@@ -121,10 +122,10 @@ none either: a subscription with nothing to report is quiet.
 | `ProcessRules`                  | `ProcessRules` | yes             |
 | `ChangeProcess(Change)`         | `Ok`          | yes             |
 
-`ProcessRules` returns saved launch rules, removed paths with pending
+`ProcessRules` returns saved launch rules, paused identities, removed paths with pending
 restorations, and the last 64 changes and failures since service start,
 newest first. `ChangeProcess` takes `Once` (PID, creation FILETIME, image
-path and settings), `Save` (path and settings), `Remove` (path) or
+path and settings), `Save` (`keep`, path and settings), `Remove` (path) or
 `RetryRestore` (removed path). A retry is refused when the path has an
 active rule. An omitted field in a one-time change is
 left alone. Saving replaces the whole rule. Removing a field from a rule

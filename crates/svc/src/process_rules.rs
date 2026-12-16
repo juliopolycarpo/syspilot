@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::io;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use syspilot_engine::enforcer::StateStore;
 use syspilot_proto::process::{ProcessId, ProcessRow, Settings};
@@ -16,6 +17,23 @@ const STORE_NAME: &str = "process-rules.state";
 const HISTORY_LIMIT: usize = 64;
 const RULE_PATH_BYTES: usize = 512 * 1024;
 const PATH_MAX: usize = 32_767;
+
+const MAX_READ_FAILURES: u8 = 4;
+const MAX_OVERRIDES: u8 = 4;
+const MIN_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+
+struct Match {
+    id: ProcessId,
+    path: String,
+    overrides: u8,
+    read_failures: u8,
+}
+
+impl Match {
+    fn paused(&self) -> bool {
+        self.overrides >= MAX_OVERRIDES || self.read_failures >= MAX_READ_FAILURES
+    }
+}
 
 pub(crate) trait Processes {
     fn pids(&mut self) -> io::Result<Vec<u32>>;
@@ -30,6 +48,9 @@ pub(crate) struct Rules<P, S> {
     store: S,
     state: StoredRules,
     history: VecDeque<String>,
+    active: Vec<Match>,
+    /// Earliest eligible process event. This never schedules a wake-up.
+    pub(crate) check_after: Option<Instant>,
 }
 
 /// Classifies the work for one setting. The saved original survives failed
@@ -86,7 +107,14 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
                 duplicate[0]
             ));
         }
-        Ok(Self { processes, store, state, history: VecDeque::new() })
+        Ok(Self {
+            processes,
+            store,
+            state,
+            history: VecDeque::new(),
+            active: Vec::new(),
+            check_after: None,
+        })
     }
 
     pub(crate) fn has_rules(&self) -> bool {
@@ -105,6 +133,7 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
         pending.sort_unstable();
         Report {
             rules: self.state.rules.clone(),
+            paused: self.active.iter().filter(|item| item.paused()).map(|item| item.id).collect(),
             pending_restorations: pending,
             history: self.history.iter().cloned().collect(),
         }
@@ -133,6 +162,7 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
                 next.rules.push(rule);
                 validate_paths(&next)?;
                 self.save_state(next)?;
+                self.forget_path(&path);
                 self.record(format!("Saved process rule for {path}"));
                 self.scan(Some(&path)).map_err(|error| {
                     format!("The rule was saved. Some settings couldn't be applied. {error}")
@@ -143,6 +173,7 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
                 let mut next = self.state.clone();
                 next.rules.retain(|rule| !same_image(&rule.path, &path));
                 self.save_state(next)?;
+                self.forget_path(&path);
                 self.record(format!("Removed process rule for {path}"));
                 self.scan(Some(&path)).map_err(|error| {
                     format!("The rule was removed. Some settings couldn't be restored. {error}")
@@ -169,6 +200,8 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
         let mut next = self.state.clone();
         next.rules.clear();
         self.save_state(next)?;
+        self.active.clear();
+        self.check_after = None;
         if !self.state.originals.is_empty() {
             self.scan(None)?;
         }
@@ -187,7 +220,85 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
         }
     }
 
+    fn forget_path(&mut self, path: &str) {
+        self.active.retain(|m| !same_image(&m.path, path));
+        if self.active.iter().all(Match::paused) {
+            self.check_after = None;
+        }
+    }
+
+    /// Only inspect known matches. A steady instance resets its consecutive
+    /// override count. A user can restart a contested rule by saving it again.
+    pub(crate) fn check(&mut self, now: Instant) {
+        if self.check_after.is_none_or(|due| due > now) {
+            return;
+        }
+        self.check_after = None;
+        let active = std::mem::take(&mut self.active);
+        for mut item in active {
+            if item.paused() {
+                self.active.push(item);
+                continue;
+            }
+            let Some(rule) =
+                self.state.rules.iter().find(|r| r.keep && same_image(&r.path, &item.path))
+            else {
+                continue;
+            };
+            let desired = rule.settings;
+            let observation = self.processes.inspect(item.id.pid).ok();
+            // Missing identity data is inconclusive. Only a known difference
+            // establishes that this is no longer the enrolled process.
+            if observation.as_ref().is_some_and(|row| {
+                row.id.is_some_and(|id| id != item.id)
+                    || row.path.as_ref().is_some_and(|path| path != &item.path)
+            }) {
+                continue;
+            }
+            let Some(row) = observation.filter(|row| {
+                row.id.is_some()
+                    && row.path.is_some()
+                    && (desired.priority.is_none() || row.settings.priority.is_some())
+                    && (desired.eco.is_none() || row.settings.eco.is_some())
+            }) else {
+                item.read_failures += 1;
+                let retry =
+                    if item.paused() { " Checks paused. Save the rule to try again." } else { "" };
+                self.record(format!("Can't check {} (PID {}).{retry}", item.path, item.id.pid));
+                self.active.push(item);
+                continue;
+            };
+            item.read_failures = 0;
+            if verify_settings(desired, row.settings).is_ok() {
+                item.overrides = 0;
+            } else {
+                item.overrides += 1;
+                if item.paused() {
+                    self.record(format!(
+                        "Contested: stopped correcting {} (PID {}). Save the rule to try again.",
+                        item.path, item.id.pid
+                    ));
+                    self.active.push(item);
+                    continue;
+                }
+                self.active.push(item);
+                let _ = self.process(row);
+                continue;
+            }
+            self.active.push(item);
+        }
+        self.check_after =
+            self.active.iter().any(|m| !m.paused()).then(|| now + MIN_CHECK_INTERVAL);
+    }
+
     pub(crate) fn exited(&mut self, id: ProcessId) {
+        self.active.retain(|m| m.id != id);
+        if self.active.iter().all(Match::paused) {
+            self.check_after = None;
+        }
+        if !self.state.originals.iter().any(|s| s.id == id) {
+            return;
+        }
         let mut next = self.state.clone();
         next.originals.retain(|snapshot| snapshot.id != id);
         if let Err(error) = self.save_state(next) {
@@ -206,6 +317,10 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
     #[inline(never)]
     fn scan(&mut self, only: Option<&str>) -> Result<(), String> {
         let pids = self.processes.pids().map_err(|error| format!("List processes: {error}"))?;
+        self.active.retain(|item| pids.contains(&item.id.pid));
+        if self.active.iter().all(Match::paused) {
+            self.check_after = None;
+        }
         let mut next = self.state.clone();
         next.originals.retain(|snapshot| pids.contains(&snapshot.id.pid));
         self.save_state(next)?;
@@ -272,8 +387,22 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
         if desired.is_none() && original.is_none() {
             return Ok(());
         }
+        if self.active.iter().any(|m| m.id == id && m.paused()) {
+            return Ok(());
+        }
+        let keep = desired.is_some_and(|r| r.keep);
+        if keep && !self.active.iter().any(|m| m.id == id) {
+            self.active.push(Match { id, path: path.clone(), overrides: 0, read_failures: 0 });
+            self.check_after.get_or_insert_with(|| Instant::now() + MIN_CHECK_INTERVAL);
+        }
         let desired_settings = desired.map_or_else(Settings::default, |rule| rule.settings);
-        let before = original.map_or_else(Settings::default, |original| original.settings);
+        let mut before = original.map_or_else(Settings::default, |original| original.settings);
+        // A matching value can drift later. Restore the value at enrollment.
+        if keep {
+            before.priority =
+                before.priority.or(desired_settings.priority.and(row.settings.priority));
+            before.eco = before.eco.or(desired_settings.eco.and(row.settings.eco));
+        }
         let priority =
             FieldPlan::new(desired_settings.priority, row.settings.priority, before.priority);
         let eco = FieldPlan::new(desired_settings.eco, row.settings.eco, before.eco);

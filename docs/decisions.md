@@ -3801,3 +3801,39 @@ from the resident executable. A local release build on the base of
 client. The installer signs and ships both. The tradeoff is another
 process launch per console query. Debug builds call the same client
 code directly so a single-package development run still works.
+
+## 98. Check running matches on process events
+
+Keep enforced uses the process start and exit events from decision 96.
+After handling an event, check known matches if at least five seconds
+have passed since the last check. This limits work during launch bursts.
+The timestamp never participates in the host wait. A quiet machine can
+leave a change undetected indefinitely. There is no continuous guarantee.
+
+Read only enrolled PIDs. Discard a confirmed identity mismatch. Pause
+after four consecutive incomplete reads or a fourth observed override
+after three corrections. Report the reason and let the administrator
+retry by saving the rule. Preserve initial values even when they already
+match so later drift cannot replace the baseline.
+
+The earlier timer prototype at f5bc967 measured 1,650,688 bytes private
+before saving and 1,699,840–1,740,800 with a live match in a release
+console test. Its thread activity included event traffic. Those numbers
+do not qualify this event-driven implementation or establish daily
+wake-ups. The host regression checks that the throttle leaves the wait
+unchanged and only a process event consumes an eligible check.
+
+## 99. Build serde_core for size in release
+
+The process restoration and event checks put the service over the
+1,572,864-byte limit. On Windows x64 with Rust 1.100.0, the locked
+standalone release build at `dd44392` measured 1,574,400 bytes.
+Setting only `serde_core` to `opt-level = "z"` reduced it to 1,565,696.
+Adding the same override for `serde`, `postcard`, `toml_writer` and
+`toml_datetime` together produced 1,561,088. The single override fits
+the budget and keeps those four packages at their defaults.
+
+This revisits decision 26 with the current compiler and dependencies.
+The package override affects all release binaries that use serde_core.
+Serialization throughput may change. These measurements cover executable
+size only.

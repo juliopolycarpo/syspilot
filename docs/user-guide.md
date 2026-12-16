@@ -99,11 +99,17 @@ language; a reason Windows gave comes in Windows' display language.
   As an administrator, choose **Edit** beside an instance. **Apply once**
   changes just that instance. **Apply on launch** replaces the rule for
   the full path and changes all matching instances now and on later starts.
-  A program can still change its own settings after launch. Removing a
-  rule restores the original settings for running instances. If a restoration
-  fails, choose **Retry restoration** beside the path. A retry leaves any
-  newly saved rule in place. Advanced
-  settings let you choose EcoQoS separately. Turning Efficiency mode off
+  **Keep enforced** checks for changes when any process starts or exits,
+  at most once every five seconds. If no further processes start or exit,
+  a change can persist indefinitely. Four consecutive failed reads pause
+  checks for that instance. If the same instance overrides three corrections in
+  a row, SysPilot pauses corrections for it and records the conflict in
+  History on the Processes page. Save the rule again to retry.
+
+  Removing a rule restores the original settings for running instances.
+  If a restoration fails, choose **Retry restoration** beside the path.
+  A retry leaves any newly saved rule in place. Advanced settings let
+  you choose EcoQoS separately. Turning Efficiency mode off
   selects Normal priority and lets Windows manage EcoQoS.
 
   **Show realtime process priority** in Settings reveals Realtime in the
