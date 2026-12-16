@@ -44,6 +44,9 @@ pub struct Rule {
 /// case the program was started with, so `C:\Apps\Editor.exe` and
 /// `c:\apps\editor.exe` are one rule. Other spellings of a path, such as a
 /// short `PROGRA~1` name, aren't matched; Windows reports full long paths.
+// One copy for every caller: inlined, it pushed the service over its size
+// budget (docs/architecture/overhead.md).
+#[inline(never)]
 pub fn same_image(left: &str, right: &str) -> bool {
     left.chars().flat_map(char::to_lowercase).eq(right.chars().flat_map(char::to_lowercase))
 }
