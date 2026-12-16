@@ -35,6 +35,7 @@ pub mod region;
 pub mod sensor;
 #[cfg(test)]
 mod test_pipe;
+pub mod time;
 pub mod tuning;
 pub mod update;
 pub mod win;

@@ -240,6 +240,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "syspilot-ctl"
+version = "0.6.0"
+dependencies = [
+ "syspilot-proto",
+ "syspilot-resource",
+]
+
+[[package]]
 name = "syspilot-engine"
 version = "0.6.0"
 dependencies = [
@@ -301,6 +309,7 @@ version = "0.6.0"
 dependencies = [
  "miniz_oxide",
  "postcard",
+ "syspilot-ctl",
  "syspilot-engine",
  "syspilot-hw",
  "syspilot-pawnio",

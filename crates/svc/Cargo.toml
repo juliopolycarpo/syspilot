@@ -23,6 +23,7 @@ fan-control = ["syspilot-hw/fan-control"]
 # The resident process is budgeted: adding a dependency here needs an entry
 # in docs/decisions.md with its size impact.
 [dependencies]
+syspilot-ctl.workspace = true
 syspilot-proto.workspace = true
 syspilot-engine.workspace = true
 syspilot-hw.workspace = true

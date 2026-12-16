@@ -69,12 +69,12 @@ cargo build --workspace
 
 ## Architecture
 
-Six executables, split by privilege. The two sides (unprivileged user apps vs. privileged service
-and workers) share only `crates/proto`.
+Seven executables, split by privilege. The service and console client share the command parser in `ctl`.
 
 | Executable (crate) | Runs as | Role |
 | --- | --- | --- |
 | `syspilot-svc` (`svc`) | LocalSystem, always | Applies and restores settings; also the command line |
+| `syspilot-ctl` (`ctl`) | caller of the release command line | Sends client requests and prints responses |
 | `syspilot-sensors` (`sensors`) | child of the service, while values are wanted | Reads hardware; follows fan curves with `fan-control` |
 | `syspilot-update` (`update`) | child of the service, one job | Finds a release, verifies its signature, starts Windows Installer |
 | `syspilot-tune` (`tune`) | child of the service, one job | Reads and sets tuning values through the vendor's driver |

@@ -11,6 +11,7 @@ authors = ["Julio Polycarpo"]
 repository = "https://github.com/juliopolycarpo/syspilot"
 
 [workspace.dependencies]
+syspilot-ctl = { path = "crates/ctl" }
 syspilot-proto = { path = "crates/proto" }
 syspilot-text = { path = "crates/text" }
 syspilot-engine = { path = "crates/engine" }

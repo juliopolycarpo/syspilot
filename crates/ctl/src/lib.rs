@@ -18,7 +18,27 @@ use syspilot_proto::tuning::{TuningState, TuningStatus};
 use syspilot_proto::win::ReadOnlySection;
 use syspilot_proto::{Client, ClientError, Instance, PRODUCT_NAME};
 
-use crate::logger::iso_timestamp;
+use syspilot_proto::time::iso_timestamp;
+
+/// Exit code for a command line that could not be understood.
+pub const EXIT_USAGE: u8 = 2;
+
+/// Writes a command result to the appropriate stream and returns its exit code.
+pub fn write_outcome(outcome: Result<String, String>) -> std::process::ExitCode {
+    match outcome {
+        Ok(text) => {
+            let text = text.trim_end();
+            if !text.is_empty() {
+                println!("{text}");
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        Err(problem) => {
+            eprintln!("{problem}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
 
 /// What the user asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
