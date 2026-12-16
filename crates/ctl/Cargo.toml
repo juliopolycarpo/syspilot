@@ -1,0 +1,22 @@
+[package]
+name = "syspilot-ctl"
+description = "SysPilot command-line client."
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+syspilot-proto.workspace = true
+
+[dev-dependencies]
+syspilot-resource.workspace = true
+
+[build-dependencies]
+syspilot-resource = { workspace = true, features = ["write"] }

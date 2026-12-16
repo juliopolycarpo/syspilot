@@ -3745,3 +3745,20 @@ was refused and now changes neither. A PC where Windows already has the
 required setting still gets the question once. A weakening entry can't have
 requirements, so that a click never asks two questions, and a Simple entry
 can't require an Advanced one.
+
+## 97. Keep client commands out of the resident service
+
+The package check on #554 measured 1,576,448 bytes for a limit of
+1,572,864. The command parser and output handling now live in the
+workspace crate `ctl`. The release service handles its own lifecycle,
+installation and version locally. For pipe client commands it starts
+`syspilot-ctl.exe` beside the running executable with the caller's
+arguments, token and standard streams, then returns its exit status.
+The service event loop never needs to start this client.
+
+This lets the linker discard client formatting and response decoding
+from the resident executable. A local release build on the base of
+#554 measured 1,526,784 bytes for the service and 1,041,408 for the new
+client. The installer signs and ships both. The tradeoff is another
+process launch per console query. Debug builds call the same client
+code directly so a single-package development run still works.

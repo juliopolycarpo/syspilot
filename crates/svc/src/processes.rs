@@ -53,9 +53,15 @@ use windows_sys::Win32::System::Threading::{
 
 /// The image file names of every program the package installs that can run
 /// on its own: the app, the service (a stopped service's process may outlive
-/// its stop by a moment), the sensor worker, the tuner and the updater.
-const INSTALLED_PROGRAMS: [&str; 5] =
-    ["syspilot.exe", "syspilot-svc.exe", WORKER_EXECUTABLE, TUNER_EXECUTABLE, UPDATER_EXECUTABLE];
+/// its stop by a moment), the command-line client, the sensor worker, the tuner and the updater.
+const INSTALLED_PROGRAMS: [&str; 6] = [
+    "syspilot.exe",
+    "syspilot-svc.exe",
+    crate::cli_helper::EXECUTABLE,
+    WORKER_EXECUTABLE,
+    TUNER_EXECUTABLE,
+    UPDATER_EXECUTABLE,
+];
 
 /// How long `uninstall --wait-for-processes` waits at most.
 ///
@@ -1225,8 +1231,9 @@ mod tests {
             .running(3, &image("syspilot-tune.exe"), 1)
             .running(4, &image("syspilot-update.exe"), 1)
             .running(5, &image("syspilot-svc.exe"), 1)
+            .running(6, &image("syspilot-ctl.exe"), 1)
             // A folder written in other case is the same folder.
-            .running(6, r"c:\program files\syspilot-test.msi\syspilot.exe", 1)
+            .running(7, r"c:\program files\syspilot-test.msi\syspilot.exe", 1)
             // Not counted: a folder beside this one with the same start...
             .running(10, &format!("{FOLDER}.old\\syspilot.exe"), 1)
             // ... one inside it ...
@@ -1252,9 +1259,10 @@ mod tests {
                 "syspilot-tune.exe (3)",
                 "syspilot-update.exe (4)",
                 "syspilot-svc.exe (5)",
-                "syspilot.exe (6)",
+                "syspilot-ctl.exe (6)",
+                "syspilot.exe (7)",
             ],
-            "(programs in {FOLDER}): expected the six listed names there"
+            "(programs in {FOLDER}): expected all seven matching processes there"
         );
     }
 
