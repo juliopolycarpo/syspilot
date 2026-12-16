@@ -1,12 +1,19 @@
 //! Sample on a background thread only while the process list is visible.
 
-use syspilot_proto::process::ProcessRow;
+use super::{Dialog, Request};
+use syspilot_proto::process::{Priority, ProcessId, ProcessRow, Settings};
+use syspilot_proto::process_policy::{Change, Report, rule_for};
 
 use super::{App, Background, Failure, Link, Message, Page, Work};
 use std::time::Duration;
 
 #[derive(Default)]
 pub struct Processes {
+    pub editing: Option<ProcessId>,
+    pub draft: Settings,
+    pub report: Option<Result<Report, Failure>>,
+    rule_read: RuleRead,
+    pub sending: bool,
     pub rows: Vec<ProcessRow>,
     pub page: usize,
     pub error: Option<Failure>,
@@ -15,20 +22,123 @@ pub struct Processes {
     pub loaded: bool,
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum RuleRead {
+    #[default]
+    Idle,
+    InFlight,
+    Invalidated,
+}
+
 impl App {
-    fn showing_processes(&self) -> bool {
+    pub(super) fn edit_process(&mut self, id: Option<ProcessId>) {
+        let report = self.processes.report.as_ref().and_then(|report| report.as_ref().ok());
+        if id.is_some() && report.is_none() {
+            return;
+        }
+        self.processes.editing = id;
+        self.processes.draft = id
+            .and_then(|id| self.processes.rows.iter().find(|row| row.id == Some(id)))
+            .and_then(|row| rule_for(&report?.rules, row.path.as_deref()))
+            .map_or_else(Settings::default, |rule| rule.settings);
+    }
+
+    pub(super) fn process_rules_loaded(&mut self, result: Result<Report, Failure>) {
+        let read = std::mem::take(&mut self.processes.rule_read);
+        if read == RuleRead::InFlight && self.showing_processes() && self.can_change() {
+            self.processes.report = Some(result);
+        }
+    }
+
+    pub(super) fn process_sent(&mut self, result: Result<(), Failure>) {
+        self.processes.sending = false;
+        self.clear_process_report();
+        if let Err(error) = result {
+            self.fail(crate::model::refusal::request_failure_text(&error, self.language));
+        } else {
+            self.processes.editing = None;
+        }
+    }
+
+    pub(super) fn process_due(&mut self, background: &impl Background) {
+        self.processes.waiting = false;
+        self.request_process_rules(background);
+    }
+
+    fn clear_process_report(&mut self) {
+        self.processes.report = None;
+        if self.processes.rule_read == RuleRead::InFlight {
+            // Wait for the old read to finish so refreshes never overlap.
+            self.processes.rule_read = RuleRead::Invalidated;
+        }
+    }
+
+    fn request_process_rules(&mut self, background: &impl Background) {
+        if self.showing_processes()
+            && self.can_change()
+            && !self.processes.sending
+            && self.processes.rule_read == RuleRead::Idle
+        {
+            self.processes.rule_read = RuleRead::InFlight;
+            let backend = self.backend.clone();
+            background.run(Work::Load, move || Message::RulesLoaded(backend.process_rules()));
+        }
+    }
+
+    pub(super) fn submit_process(&mut self, change: Change, background: &impl Background) {
+        if !self.can_change() || self.processes.sending || self.dialog.is_some() {
+            return;
+        }
+        let settings = match &change {
+            Change::Once { settings, .. } => *settings,
+            Change::Save(rule) => rule.settings,
+            Change::Remove { .. } | Change::RetryRestore { .. } => Settings::default(),
+        };
+        if settings.priority == Some(Priority::Realtime) && !self.preferences.show_realtime {
+            return;
+        }
+        if settings.priority == Some(Priority::Realtime)
+            || matches!(change, Change::Remove { .. } | Change::RetryRestore { .. })
+        {
+            self.dialog = Some(Dialog::Process(change));
+        } else {
+            self.answer_process(change, true, background);
+        }
+    }
+
+    pub(super) fn answer_process(
+        &mut self,
+        change: Change,
+        agreed: bool,
+        background: &impl Background,
+    ) {
+        if agreed && self.can_change() && !self.processes.sending {
+            self.processes.sending = true;
+            let backend = self.backend.clone();
+            background.run(Work::Send, move || {
+                Message::ProcessSent(backend.send(&Request::ChangeProcess(change)))
+            });
+        }
+    }
+
+    pub(super) fn showing_processes(&self) -> bool {
         self.page == Page::Processes && !self.unseen && self.link == Link::Ready
     }
 
     pub(super) fn sync_processes(&mut self, background: &impl Background) {
         if !self.showing_processes() {
             if self.page != Page::Processes || self.link != Link::Ready {
+                self.processes.editing = None;
+                self.clear_process_report();
                 self.processes.rows.clear();
                 self.processes.loaded = false;
                 self.processes.page = 0;
                 self.processes.error = None;
             }
             return;
+        }
+        if self.processes.report.is_none() {
+            self.request_process_rules(background);
         }
         if !self.processes.sampling && !self.processes.waiting {
             self.processes.sampling = true;
@@ -72,6 +182,172 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::tests::RecordingBackground;
+    use syspilot_proto::{process::Eco, process_policy::Rule};
+
+    fn take_report(background: &RecordingBackground) -> Result<Report, Failure> {
+        let messages = background.run_named("load");
+        let count = messages.len();
+        let Ok([Message::RulesLoaded(report)]) = <[Message; 1]>::try_from(messages) else {
+            panic!("(rules read): expected one rules response | received: {count} messages");
+        };
+        report
+    }
+
+    #[test]
+    fn retry_restoration_can_be_canceled_without_sending_a_request() {
+        let mut app = App::showing(Default::default());
+        let background = RecordingBackground::default();
+        let retry = Change::RetryRestore { path: r"C:\Apps\Editor.exe".into() };
+        app.submit_process(retry.clone(), &background);
+        assert!(matches!(app.dialog.take(), Some(Dialog::Process(change)) if change == retry));
+        app.answer_process(retry, false, &background);
+        assert!(background.run_named("send").is_empty());
+    }
+
+    #[test]
+    fn realtime_needs_opt_in_and_explicit_confirmation() {
+        use windows_reactor::ContentDialogButton;
+        let mut app = App::showing(Default::default());
+        let background = RecordingBackground::default();
+        let change = Change::Save(Rule {
+            path: r"C:\Apps\Editor.exe".into(),
+            settings: Settings { priority: Some(Priority::Realtime), eco: None },
+        });
+        app.submit_process(change.clone(), &background);
+        assert!(app.dialog.is_none());
+        app.preferences.show_realtime = true;
+        app.submit_process(change.clone(), &background);
+        assert_eq!(app.dialog.take().unwrap().default_button(), ContentDialogButton::Close);
+        app.answer_process(change, false, &background);
+        assert!(background.run_named("send").is_empty());
+    }
+
+    #[test]
+    fn editing_a_saved_rule_keeps_its_hidden_eco_setting() {
+        let mut app = App::showing(Default::default());
+        let background = RecordingBackground::default();
+        let row = app.backend.processes().unwrap()[0].clone();
+        let id = row.id.unwrap();
+        let settings = Settings { priority: Some(Priority::Low), eco: Some(Eco::On) };
+        let rule = Rule { path: row.path.clone().unwrap(), settings };
+        app.go(Page::Processes);
+        app.sampled_processes(Ok(vec![row]), &background);
+        app.processes.report = Some(Ok(Report { rules: vec![rule], ..Report::default() }));
+
+        app.edit_process(Some(id));
+
+        assert_eq!(app.level(), crate::model::ViewLevel::Simple);
+        assert_eq!(app.processes.editing, Some(id));
+        assert_eq!(
+            app.processes.draft, settings,
+            "(draft in Simple mode): expected the saved priority and EcoQoS | received: {:?}",
+            app.processes.draft
+        );
+    }
+
+    /// Regression test: the editor opened empty for a program started with
+    /// its path in another case than the saved rule.
+    #[test]
+    fn editing_starts_from_a_rule_saved_with_the_path_in_another_case() {
+        let mut app = App::showing(Default::default());
+        let background = RecordingBackground::default();
+        let row = app.backend.processes().unwrap()[0].clone();
+        let id = row.id.unwrap();
+        let settings = Settings { priority: Some(Priority::Low), eco: Some(Eco::On) };
+        let saved_path = row.path.clone().unwrap().to_uppercase();
+        let rule = Rule { path: saved_path.clone(), settings };
+        app.go(Page::Processes);
+        app.sampled_processes(Ok(vec![row]), &background);
+        app.processes.report = Some(Ok(Report { rules: vec![rule], ..Report::default() }));
+
+        app.edit_process(Some(id));
+
+        assert_eq!(
+            app.processes.draft, settings,
+            "(draft for a rule saved as {saved_path}): expected the saved settings | received: {:?}",
+            app.processes.draft
+        );
+    }
+
+    #[test]
+    fn stale_rule_report_cannot_hide_a_completed_save() {
+        let mut app = App::showing(Default::default());
+        let background = RecordingBackground::default();
+        let rule = Rule {
+            path: r"C:\Apps\Browser.exe".into(),
+            settings: Settings { priority: Some(Priority::Low), eco: None },
+        };
+        app.go(Page::Processes);
+        app.sync_processes(&background);
+        let stale = take_report(&background);
+        assert!(stale.as_ref().unwrap().rules.is_empty());
+
+        app.submit_process(Change::Save(rule.clone()), &background);
+        let [Message::ProcessSent(result)]: [Message; 1] =
+            background.run_named("send").try_into().unwrap_or_else(|messages: Vec<_>| {
+                panic!(
+                    "(save): expected one completed send | received: {} messages",
+                    messages.len()
+                )
+            })
+        else {
+            panic!("(save): expected a process change response");
+        };
+        assert_eq!(result, Ok(()));
+        app.process_sent(result);
+        app.sync_processes(&background);
+        assert!(background.run_named("load").is_empty());
+        app.process_rules_loaded(stale);
+        app.sync_processes(&background);
+
+        let report = take_report(&background).unwrap();
+        assert_eq!(
+            report.rules,
+            [rule],
+            "(after delayed report): expected the saved rule in the new read | received: {:?}",
+            report.rules
+        );
+    }
+
+    #[test]
+    fn visible_rules_refresh_even_after_read_failure_or_with_launch_only_rules() {
+        let mut app = App::showing(Default::default());
+        let background = RecordingBackground::default();
+        app.go(Page::Processes);
+        app.sync_processes(&background);
+        assert_eq!(background.run_named("load").len(), 1);
+        app.process_rules_loaded(Err(Failure::NotRunning));
+
+        let rule = Rule {
+            path: r"C:\Apps\Browser.exe".into(),
+            settings: Settings { priority: Some(Priority::Low), eco: None },
+        };
+        app.backend.send(&Request::ChangeProcess(Change::Save(rule.clone()))).unwrap();
+        app.process_due(&background);
+        app.sync_processes(&background);
+        let report = take_report(&background).unwrap();
+        assert_eq!(
+            report.rules,
+            std::slice::from_ref(&rule),
+            "(after report failure): expected the launch rule in the new report | received: {:?}",
+            report.rules
+        );
+        app.process_rules_loaded(Ok(report));
+
+        app.backend.send(&Request::ChangeProcess(Change::Remove { path: rule.path })).unwrap();
+        app.process_due(&background);
+        app.sync_processes(&background);
+        let report = take_report(&background).unwrap();
+        assert!(
+            report.rules.is_empty() && report.history.len() == 2,
+            "(external removal): expected no rules and two history entries | received: {report:?}"
+        );
+        app.process_rules_loaded(Ok(report));
+        app.set_unseen(true);
+        app.process_due(&background);
+        app.sync_processes(&background);
+        assert!(background.run_named("load").is_empty());
+    }
 
     #[test]
     fn sampling_stops_when_hidden_and_never_overlaps() {

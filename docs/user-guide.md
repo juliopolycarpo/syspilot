@@ -95,6 +95,21 @@ language; a reason Windows gave comes in Windows' display language.
   by name, full path or process ID. CPU use needs two readings. Windows
   can restrict what you see for some processes. Efficiency mode combines
   Low priority with EcoQoS, and the two columns show each setting separately.
+
+  As an administrator, choose **Edit** beside an instance. **Apply once**
+  changes just that instance. **Apply on launch** replaces the rule for
+  the full path and changes all matching instances now and on later starts.
+  A program can still change its own settings after launch. Removing a
+  rule restores the original settings for running instances. If a restoration
+  fails, choose **Retry restoration** beside the path. A retry leaves any
+  newly saved rule in place. Advanced
+  settings let you choose EcoQoS separately. Turning Efficiency mode off
+  selects Normal priority and lets Windows manage EcoQoS.
+
+  **Show realtime process priority** in Settings reveals Realtime in the
+  menu. Realtime can leave the mouse unresponsive and prevent Windows from
+  writing cached data to disk. The confirmation names the program and
+  opens on Cancel. Hiding the option leaves saved rules in effect.
 - **Sensors**: every reading, once a second, with the last minute as a line.
   Readings can be hidden, and written to CSV files from Settings.
 - **System**: what the PC is made of.
