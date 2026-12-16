@@ -3,6 +3,64 @@
 Every change to SysPilot, by release. This file is generated from the commit
 messages by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [0.7.0](https://github.com/juliopolycarpo/syspilot/compare/v0.6.0...v0.7.0) - 2026-12-16
+
+### Features
+
+- **catalog:** Add NVMe idle timeout and AHCI link power tweaks ([#516](https://github.com/juliopolycarpo/syspilot/pull/516))
+- **catalog:** Add NTFS, SMB throughput and Game Mode performance tweaks ([#515](https://github.com/juliopolycarpo/syspilot/pull/515))
+- **catalog:** Add update control, RegBack and ARSO reliability tweaks ([#517](https://github.com/juliopolycarpo/syspilot/pull/517))
+- **catalog:** Add six security hardening tweaks and five recipes ([#518](https://github.com/juliopolycarpo/syspilot/pull/518))
+- **catalog:** Add Click to Do, cloud search and metadata privacy tweaks ([#519](https://github.com/juliopolycarpo/syspilot/pull/519))
+- **engine:** Add Launcher::run_output for bounded stdout capture ([#522](https://github.com/juliopolycarpo/syspilot/pull/522))
+- **proto:** Add MMAgent configuration, status and protocol types ([#523](https://github.com/juliopolycarpo/syspilot/pull/523))
+- **svc:** Add MMAgent job runner and keeper state machine ([#524](https://github.com/juliopolycarpo/syspilot/pull/524))
+- **svc:** Wire MMAgent keeper into service loop and CLI ([#526](https://github.com/juliopolycarpo/syspilot/pull/526))
+- **text:** Add MMAgent wording and translations ([#527](https://github.com/juliopolycarpo/syspilot/pull/527))
+- **ui:** Add MMAgent controls to the Performance page ([#528](https://github.com/juliopolycarpo/syspilot/pull/528))
+- **proto:** Report MMAgent settings Windows won't change ([#537](https://github.com/juliopolycarpo/syspilot/pull/537))
+- **proto:** Let a catalog entry require another ([#542](https://github.com/juliopolycarpo/syspilot/pull/542))
+- **svc:** Keep an entry and what it requires in step ([#543](https://github.com/juliopolycarpo/syspilot/pull/543))
+- **ui:** Ask to change a tweak and what it needs together ([#544](https://github.com/juliopolycarpo/syspilot/pull/544))
+- **catalog:** Add a weekly Storage Sense cadence ([#546](https://github.com/juliopolycarpo/syspilot/pull/546))
+- **catalog:** Add six Windows sign-in, Start and input settings ([#552](https://github.com/juliopolycarpo/syspilot/pull/552))
+- **ui:** Show running processes and their scheduling settings ([#554](https://github.com/juliopolycarpo/syspilot/pull/554))
+- **svc:** Apply process scheduling settings on launch ([#555](https://github.com/juliopolycarpo/syspilot/pull/555))
+- **ui:** Edit process priority and Efficiency mode ([#558](https://github.com/juliopolycarpo/syspilot/pull/558))
+- **processes:** Correct priority and EcoQoS drift on process events ([#561](https://github.com/juliopolycarpo/syspilot/pull/561))
+
+### Fixes
+
+- **ui:** Title time and language and memory management history lines ([#532](https://github.com/juliopolycarpo/syspilot/pull/532))
+- **svc:** Watch the key MMAgent writes, not PrefetchParameters ([#535](https://github.com/juliopolycarpo/syspilot/pull/535))
+- **svc:** Say what MMAgent changed, and stop retrying what Windows refuses ([#538](https://github.com/juliopolycarpo/syspilot/pull/538))
+- **ui:** Disable MMAgent settings Windows won't change ([#539](https://github.com/juliopolycarpo/syspilot/pull/539))
+- **build:** Pin the WiX Util extension during packaging ([#560](https://github.com/juliopolycarpo/syspilot/pull/560))
+
+### Performance
+
+- **svc:** Embed the built-in catalog as deflated postcard ([#525](https://github.com/juliopolycarpo/syspilot/pull/525))
+- **svc:** Move console client commands out of the release service ([#557](https://github.com/juliopolycarpo/syspilot/pull/557))
+
+### Documentation
+
+- Document MMAgent decision, protocol and glossary ([#529](https://github.com/juliopolycarpo/syspilot/pull/529))
+- Record the Superfetch key as decision 93 ([#536](https://github.com/juliopolycarpo/syspilot/pull/536))
+- Record how refused MMAgent settings are handled ([#540](https://github.com/juliopolycarpo/syspilot/pull/540))
+- Add an "Always use energy saver" recipe ([#541](https://github.com/juliopolycarpo/syspilot/pull/541))
+- Record how required entries are kept as decision 95 ([#545](https://github.com/juliopolycarpo/syspilot/pull/545))
+- Add screen saver, Alt+Tab and taskbar clock recipes ([#551](https://github.com/juliopolycarpo/syspilot/pull/551))
+
+### Refactoring
+
+- **proto:** Name the MMAgent history ID in the contract ([#531](https://github.com/juliopolycarpo/syspilot/pull/531))
+
+### Tests
+
+- **proto:** Keep the proper noun list sorted and in use ([#521](https://github.com/juliopolycarpo/syspilot/pull/521))
+- **svc:** Cover the MMAgent runner and history, and free NoMmAgentRunner ([#533](https://github.com/juliopolycarpo/syspilot/pull/533))
+- **svc:** Isolate the uninstall wait fixture from MSI app closure ([#563](https://github.com/juliopolycarpo/syspilot/pull/563))
+
 ## [0.6.0](https://github.com/juliopolycarpo/syspilot/compare/v0.5.0...v0.6.0) - 2026-12-05
 
 ### Features

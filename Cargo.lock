@@ -228,7 +228,7 @@ dependencies = [
 
 [[package]]
 name = "syspilot-companion"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "syspilot-proto",
  "syspilot-resource",
@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "syspilot-ctl"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "syspilot-proto",
  "syspilot-resource",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "syspilot-engine"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "syspilot-proto",
@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "syspilot-hw"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "syspilot-pawnio",
@@ -270,14 +270,14 @@ dependencies = [
 
 [[package]]
 name = "syspilot-pawnio"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "syspilot-proto"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "postcard",
  "serde",
@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "syspilot-resource"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "embed-resource",
  "windows-sys 0.101.0",
@@ -295,7 +295,7 @@ dependencies = [
 
 [[package]]
 name = "syspilot-sensors"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "syspilot-hw",
  "syspilot-pawnio",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "syspilot-svc"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "miniz_oxide",
  "postcard",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "syspilot-text"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "syspilot-proto",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "syspilot-tune"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "syspilot-hw",
  "syspilot-proto",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "syspilot-ui"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "syspilot-engine",
@@ -354,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "syspilot-update"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ed25519-compact",
  "syspilot-proto",
@@ -649,4 +649,4 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.6.0"
+version = "0.7.0"
