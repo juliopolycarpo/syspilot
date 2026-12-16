@@ -351,3 +351,28 @@ fn restore_all_clears_saved_rules_and_keeps_failed_originals_until_retry() {
     assert_eq!(restarted.processes.rows[&SECOND.pid].settings, BASELINE);
     assert!(!restarted.has_rules());
 }
+
+#[test]
+fn stored_originals_refuse_a_duplicate_process_identity() {
+    let store = MemoryStateStore::default();
+    let state = StoredRules {
+        rules: vec![],
+        originals: vec![
+            Original { id: FIRST, path: APP.into(), settings: BASELINE },
+            Original { id: SECOND, path: APP.into(), settings: BASELINE },
+            Original { id: FIRST, path: OTHER_APP.into(), settings: BASELINE },
+        ],
+    };
+    store.save(STORE_NAME, &state.encode().unwrap()).unwrap();
+    let Err(error) = Rules::load(FakeProcesses::default(), store) else {
+        panic!(
+            "(stored originals): expected duplicate PID and creation time refused | received: loaded rules"
+        );
+    };
+    assert_eq!(
+        error,
+        format!(
+            "(process originals): expected one snapshot per instance | received: duplicate {FIRST:?}"
+        )
+    );
+}

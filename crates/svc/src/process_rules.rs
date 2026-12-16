@@ -67,21 +67,24 @@ impl<T: Copy + PartialEq> FieldPlan<T> {
 }
 
 impl<P: Processes, S: StateStore> Rules<P, S> {
+    #[inline(never)]
     pub(crate) fn load(processes: P, store: S) -> Result<Self, String> {
         let state = store.read(STORE_NAME)?.map_or_else(
             || Ok(StoredRules::default()),
             |text| StoredRules::decode(&text).map_err(|error| format!("{STORE_NAME}: {error}")),
         )?;
         validate_paths(&state)?;
-        let mut saved_ids = BTreeSet::new();
+        let mut saved_ids = Vec::with_capacity(state.originals.len());
         for original in &state.originals {
             validate_path(&original.path)?;
-            if !saved_ids.insert(original.id) {
-                return Err(format!(
-                    "(process originals): expected one snapshot per instance | received: duplicate {:?}",
-                    original.id
-                ));
-            }
+            saved_ids.push(original.id);
+        }
+        saved_ids.sort_unstable();
+        if let Some(duplicate) = saved_ids.windows(2).find(|ids| ids[0] == ids[1]) {
+            return Err(format!(
+                "(process originals): expected one snapshot per instance | received: duplicate {:?}",
+                duplicate[0]
+            ));
         }
         Ok(Self { processes, store, state, history: VecDeque::new() })
     }
@@ -91,21 +94,20 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
     }
 
     pub(crate) fn report(&self) -> Report {
-        let active: BTreeSet<&String> = self.state.rules.iter().map(|rule| &rule.path).collect();
-        let pending: BTreeSet<&String> = self
-            .state
-            .originals
-            .iter()
-            .map(|original| &original.path)
-            .filter(|path| !active.contains(path))
-            .collect();
+        let mut pending = BTreeSet::new();
+        for original in &self.state.originals {
+            if !self.state.rules.iter().any(|rule| rule.path == original.path) {
+                pending.insert(original.path.clone());
+            }
+        }
         Report {
             rules: self.state.rules.clone(),
-            pending_restorations: pending.into_iter().cloned().collect(),
+            pending_restorations: pending.into_iter().collect(),
             history: self.history.iter().cloned().collect(),
         }
     }
 
+    #[inline(never)]
     fn save_state(&mut self, state: StoredRules) -> Result<(), String> {
         if state != self.state {
             self.store.save(STORE_NAME, &state.encode()?)?;
@@ -198,11 +200,11 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
         }
     }
 
+    #[inline(never)]
     fn scan(&mut self, only: Option<&str>) -> Result<(), String> {
         let pids = self.processes.pids().map_err(|error| format!("List processes: {error}"))?;
-        let running: BTreeSet<_> = pids.iter().copied().collect();
         let mut next = self.state.clone();
-        next.originals.retain(|snapshot| running.contains(&snapshot.id.pid));
+        next.originals.retain(|snapshot| pids.contains(&snapshot.id.pid));
         self.save_state(next)?;
         let mut first_failure = None;
         for pid in pids {
@@ -413,7 +415,7 @@ fn validate_paths(state: &StoredRules) -> Result<(), String> {
     let mut paths = BTreeSet::new();
     for rule in &state.rules {
         validate_settings(&rule.path, rule.settings)?;
-        if !paths.insert(&rule.path) {
+        if !paths.insert(rule.path.clone()) {
             return Err(format!(
                 "(process rules): expected one rule per path | received: duplicate {:?}",
                 rule.path
@@ -421,7 +423,11 @@ fn validate_paths(state: &StoredRules) -> Result<(), String> {
         }
     }
     // The report includes distinct pending paths as well as active rules.
-    paths.extend(state.originals.iter().map(|original| &original.path));
+    for original in &state.originals {
+        if !paths.contains(&original.path) {
+            paths.insert(original.path.clone());
+        }
+    }
     let bytes = paths.iter().map(|path| path.len()).sum::<usize>();
     if bytes > RULE_PATH_BYTES {
         return Err(format!(
