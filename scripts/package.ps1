@@ -220,7 +220,7 @@ if (Test-Path -LiteralPath $package) {
 # takes seconds. A package for release is always built from scratch.
 $cabinetCache = if ($Instance -ne 'SysPilot') { '-cabcache', (Join-Path $repository 'target\wix-cabinet-cache') } else { @() }
 & $wix build (Join-Path $repository 'installer\syspilot.wxs') `
-    -arch x64 -ext WixToolset.Util.wixext -pdbtype none `
+    -arch x64 -ext "WixToolset.Util.wixext/$wixVersion" -pdbtype none `
     -d "Stage=$stage" -d "Version=$version" -d "Instance=$Instance" `
     @cabinetCache -o $package
 if ($LASTEXITCODE -ne 0) {

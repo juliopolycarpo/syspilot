@@ -70,4 +70,11 @@ try {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# A bare extension name can select a newer global installation even
+# when the command itself has the right version.
+$package = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'package.ps1')
+Assert-Equal 'build pins the Util extension to the tool version' $true (
+    $package.Contains('-ext "WixToolset.Util.wixext/$wixVersion"')
+)
+
 Complete-Assertion 'wix'
