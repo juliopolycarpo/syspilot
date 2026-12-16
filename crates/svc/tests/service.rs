@@ -978,7 +978,7 @@ fn a_start_that_fails_otherwise_shows_the_plain_error() {
     );
 }
 #[test]
-fn uninstall_keeps_unreadable_process_originals_for_retry() {
+fn uninstall_with_unreadable_process_originals_still_removes_the_service() {
     require_elevation();
     let instance = Instance::named("SysPilot-Test.process-uninstall").unwrap();
     succeed(&instance, &["uninstall", "--keep-tweaks"]);
@@ -989,14 +989,14 @@ fn uninstall_keeps_unreadable_process_originals_for_retry() {
     std::fs::write(&journal, "damaged process journal").unwrap();
 
     let output = run(&instance, &["uninstall"]);
-    let retained = std::fs::read_to_string(&journal).ok();
-    if retained.is_some() {
-        std::fs::remove_file(journal).unwrap();
+    if journal.exists() {
+        std::fs::remove_file(&journal).unwrap();
     }
-    let error = String::from_utf8_lossy(&output.stderr);
+    let said = String::from_utf8_lossy(&output.stdout);
     assert!(
-        !output.status.success() && error.contains("process-rules.state"),
-        "(uninstall with damaged process journal): expected the journal error | received: {output:?}"
+        output.status.success()
+            && said.contains("Some settings weren't put back")
+            && said.contains("process-rules.state"),
+        "(uninstall with damaged process journal): expected removal with a note on the journal | received: {output:?}"
     );
-    assert_eq!(retained.as_deref(), Some("damaged process journal"));
 }
