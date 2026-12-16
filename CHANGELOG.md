@@ -36,6 +36,7 @@ messages by [git-cliff](https://git-cliff.org); do not edit it by hand.
 - **svc:** Say what MMAgent changed, and stop retrying what Windows refuses ([#538](https://github.com/juliopolycarpo/syspilot/pull/538))
 - **ui:** Disable MMAgent settings Windows won't change ([#539](https://github.com/juliopolycarpo/syspilot/pull/539))
 - **build:** Pin the WiX Util extension during packaging ([#560](https://github.com/juliopolycarpo/syspilot/pull/560))
+- **ci:** Bump install-action in release workflow
 
 ### Performance
 
