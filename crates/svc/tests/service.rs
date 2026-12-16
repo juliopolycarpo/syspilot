@@ -387,8 +387,22 @@ fn data_dir(instance: &Instance) -> PathBuf {
         .join(instance.name())
 }
 
+// WiX closes the app by image name across install folders. Use another
+// program the uninstaller waits for so the MSI test cannot end this one.
+const WAIT_FIXTURE: &str = "syspilot-tune.exe";
+
+#[test]
+fn installer_does_not_close_the_uninstall_wait_fixture() {
+    let installer = include_str!("../../../installer/syspilot.wxs");
+    let target = format!("Target=\"{WAIT_FIXTURE}\"");
+    assert!(
+        !installer.contains(&target),
+        "(uninstall wait fixture): expected an image outside the installer close targets | received: {target}"
+    );
+}
+
 /// A folder under the temp directory that holds a copy of the executable
-/// and, as a stand-in for the app, a copy of `ping.exe` named `syspilot.exe`.
+/// and, as a stand-in for the app, a renamed copy of `ping.exe`.
 /// Removed on drop.
 struct InstalledFolder(PathBuf);
 
@@ -405,7 +419,7 @@ impl InstalledFolder {
         folder.0 = PathBuf::from(long.to_string_lossy().trim_start_matches(r"\\?\"));
         let system = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot is set"));
         std::fs::copy(EXECUTABLE, folder.0.join("syspilot-svc.exe")).expect("copy the executable");
-        std::fs::copy(system.join(r"System32\PING.EXE"), folder.0.join("syspilot.exe"))
+        std::fs::copy(system.join(r"System32\PING.EXE"), folder.0.join(WAIT_FIXTURE))
             .expect("copy ping.exe");
         folder
     }
@@ -414,7 +428,7 @@ impl InstalledFolder {
     /// the test ends it (or drops the returned run, which kills it).
     fn start_app(&self) -> ConsoleRun {
         use std::os::windows::process::CommandExt;
-        let child = Command::new(self.0.join("syspilot.exe"))
+        let child = Command::new(self.0.join(WAIT_FIXTURE))
             .args(["-t", "127.0.0.1"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
