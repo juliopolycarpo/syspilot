@@ -10,7 +10,7 @@ use std::path::Path;
 
 use syspilot_engine::enforcer::StateStore;
 use syspilot_proto::process::{ProcessId, ProcessRow, Settings};
-use syspilot_proto::process_policy::{Change, Original, Report, Rule, StoredRules};
+use syspilot_proto::process_policy::{Change, Original, Report, StoredRules};
 
 const STORE_NAME: &str = "process-rules.state";
 const HISTORY_LIMIT: usize = 64;
@@ -72,7 +72,7 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
             || Ok(StoredRules::default()),
             |text| StoredRules::decode(&text).map_err(|error| format!("{STORE_NAME}: {error}")),
         )?;
-        validate_rules(&state.rules)?;
+        validate_paths(&state)?;
         let mut saved_ids = BTreeSet::new();
         for original in &state.originals {
             validate_path(&original.path)?;
@@ -91,7 +91,19 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
     }
 
     pub(crate) fn report(&self) -> Report {
-        Report { rules: self.state.rules.clone(), history: self.history.iter().cloned().collect() }
+        let active: BTreeSet<&String> = self.state.rules.iter().map(|rule| &rule.path).collect();
+        let pending: BTreeSet<&String> = self
+            .state
+            .originals
+            .iter()
+            .map(|original| &original.path)
+            .filter(|path| !active.contains(path))
+            .collect();
+        Report {
+            rules: self.state.rules.clone(),
+            pending_restorations: pending.into_iter().cloned().collect(),
+            history: self.history.iter().cloned().collect(),
+        }
     }
 
     fn save_state(&mut self, state: StoredRules) -> Result<(), String> {
@@ -114,7 +126,7 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
                 let mut next = self.state.clone();
                 next.rules.retain(|candidate| candidate.path != path);
                 next.rules.push(rule);
-                validate_rules(&next.rules)?;
+                validate_paths(&next)?;
                 self.save_state(next)?;
                 self.record(format!("Saved process rule for {path}"));
                 self.scan(Some(&path)).map_err(|error| {
@@ -131,7 +143,31 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
                     format!("The rule was removed. Some settings couldn't be restored. {error}")
                 })
             }
+            Change::RetryRestore { path } => {
+                validate_path(&path)?;
+                if self.state.rules.iter().any(|rule| rule.path == path) {
+                    return Err(format!(
+                        "The rule for {path} was saved again. Remove it to restore the original settings."
+                    ));
+                }
+                if self.state.originals.iter().any(|original| original.path == path) {
+                    self.scan(Some(&path))?;
+                }
+                Ok(())
+            }
         }
+    }
+
+    /// Stops applying all rules before an uninstall and restores their originals.
+    /// If it fails, the saved snapshots remain available for another attempt.
+    pub(crate) fn restore_all(&mut self) -> Result<(), String> {
+        let mut next = self.state.clone();
+        next.rules.clear();
+        self.save_state(next)?;
+        if !self.state.originals.is_empty() {
+            self.scan(None)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn started(&mut self, id: ProcessId) {
@@ -200,9 +236,15 @@ impl<P: Processes, S: StateStore> Rules<P, S> {
                     continue;
                 }
             }
-            if tracked && (row.id.is_none() || row.path.is_none()) {
-                let error =
-                    format!("Couldn't verify the identity of process {pid} for restoration.");
+            if let Some(original) = self.state.originals.iter().find(|snapshot| {
+                snapshot.id.pid == pid
+                    && only.is_none_or(|path| path == snapshot.path)
+                    && (row.id != Some(snapshot.id) || row.path.as_deref() != Some(&snapshot.path))
+            }) {
+                let error = format!(
+                    "Couldn't verify the identity of process {pid} for restoration. Expected {:?} at {}. Read {:?} at {:?}.",
+                    original.id, original.path, row.id, row.path
+                );
                 self.record(error.clone());
                 first_failure.get_or_insert(error);
                 continue;
@@ -367,10 +409,9 @@ fn validate_settings(path: &str, settings: Settings) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_rules(rules: &[Rule]) -> Result<(), String> {
+fn validate_paths(state: &StoredRules) -> Result<(), String> {
     let mut paths = BTreeSet::new();
-    let mut bytes = 0;
-    for rule in rules {
+    for rule in &state.rules {
         validate_settings(&rule.path, rule.settings)?;
         if !paths.insert(&rule.path) {
             return Err(format!(
@@ -378,12 +419,14 @@ fn validate_rules(rules: &[Rule]) -> Result<(), String> {
                 rule.path
             ));
         }
-        bytes += rule.path.len();
-        if bytes > RULE_PATH_BYTES {
-            return Err(format!(
-                "(process rule paths): expected at most {RULE_PATH_BYTES} bytes | received: {bytes}"
-            ));
-        }
+    }
+    // The report includes distinct pending paths as well as active rules.
+    paths.extend(state.originals.iter().map(|original| &original.path));
+    let bytes = paths.iter().map(|path| path.len()).sum::<usize>();
+    if bytes > RULE_PATH_BYTES {
+        return Err(format!(
+            "(process rule paths): expected at most {RULE_PATH_BYTES} bytes | received: {bytes}"
+        ));
     }
     Ok(())
 }

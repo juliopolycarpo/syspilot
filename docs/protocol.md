@@ -121,10 +121,12 @@ none either: a subscription with nothing to report is quiet.
 | `ProcessRules`                  | `ProcessRules` | yes             |
 | `ChangeProcess(Change)`         | `Ok`          | yes             |
 
-`ProcessRules` returns saved launch rules and the last 64 changes and
-failures since service start, newest first. `ChangeProcess` takes `Once`
-(PID, creation FILETIME, image path and settings), `Save` (path and
-settings) or `Remove` (path). An omitted field in a one-time change is
+`ProcessRules` returns saved launch rules, removed paths with pending
+restorations, and the last 64 changes and failures since service start,
+newest first. `ChangeProcess` takes `Once` (PID, creation FILETIME, image
+path and settings), `Save` (path and settings), `Remove` (path) or
+`RetryRestore` (removed path). A retry is refused when the path has an
+active rule. An omitted field in a one-time change is
 left alone. Saving replaces the whole rule. Removing a field from a rule
 restores its original value on tracked instances. A refusal can describe a
 partial change, so read back the report and live settings after a failure.

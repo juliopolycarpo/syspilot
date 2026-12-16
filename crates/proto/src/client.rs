@@ -489,8 +489,11 @@ mod tests {
 
     #[test]
     fn process_rule_report_round_trips() {
-        let report =
-            crate::process_policy::Report { rules: vec![], history: vec!["Started".into()] };
+        let report = crate::process_policy::Report {
+            rules: vec![],
+            pending_restorations: vec![r"C:\Apps\Editor.exe".into()],
+            history: vec!["Started".into()],
+        };
         let mut client = Client::handshake(ScriptedTransport::replying(&[
             welcome(true),
             Response::ProcessRules(report.clone()),

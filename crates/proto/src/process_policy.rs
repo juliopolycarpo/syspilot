@@ -23,6 +23,11 @@ pub enum Change {
         /// Executable path of the rule.
         path: String,
     },
+    /// Retries restoration for a removed rule. Refused if the path has been saved again.
+    RetryRestore {
+        /// Executable path of the removed rule.
+        path: String,
+    },
 }
 
 /// Scheduling settings applied to each instance of an executable on launch.
@@ -39,6 +44,8 @@ pub struct Rule {
 pub struct Report {
     /// Launch rules.
     pub rules: Vec<Rule>,
+    /// Removed paths with running instances still awaiting restoration.
+    pub pending_restorations: Vec<String>,
     /// Process changes and failures since the service started.
     pub history: Vec<String>,
 }

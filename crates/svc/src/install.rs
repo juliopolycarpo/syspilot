@@ -37,6 +37,8 @@ use windows_sys::Win32::System::Services::{
 use crate::catalog;
 use crate::core::Core;
 use crate::privilege::is_process_elevated;
+use crate::process_native::NativeProcesses;
+use crate::process_rules::Rules;
 use crate::processes;
 use crate::region::{NoRegionRunner, RegionKeeper};
 use crate::runtime::NEEDS_ELEVATION;
@@ -320,6 +322,14 @@ fn revert_everything(
 ) -> Result<(usize, Option<TuneJob>), String> {
     let catalog = catalog::builtin().map_err(|error| format!("built-in catalog: {error}"))?;
     let store = FileStore::new(data.clone());
+    Rules::load(NativeProcesses, store.clone()).and_then(|mut rules| rules.restore_all()).map_err(
+        |error| {
+            format!(
+                "Restore process scheduling settings for {} before uninstalling: {error}",
+                instance.name()
+            )
+        },
+    )?;
     // The power settings are the user's own and stay as they are; only the
     // power options themselves are needed to stop keeping them.
     let power = Box::new(win::WinPowerOptions);

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use syspilot_engine::store::MemoryStateStore;
 use syspilot_proto::process::{Eco, Priority};
+use syspilot_proto::process_policy::Rule;
 
 use super::*;
 
@@ -277,4 +278,76 @@ fn partial_apply_keeps_saved_rule_and_original_for_restore() {
         [(FIRST, EFFICIENT), (FIRST, Settings { priority: BASELINE.priority, eco: None })],
         "(partial apply then remove): expected restoration to change priority only"
     );
+}
+#[test]
+fn failed_removal_remains_visible_across_restart_and_can_be_retried() {
+    let mut rules = setup();
+    rules.change(launch_rule(EFFICIENT)).unwrap();
+    rules.processes.rows.get_mut(&FIRST.pid).unwrap().path = None;
+    let error = rules.change(remove_rule()).unwrap_err();
+    assert!(
+        error.contains("Couldn't verify the identity"),
+        "(failed restoration): expected an identity verification error | received: {error}"
+    );
+
+    let mut restarted = Rules::load(rules.processes, rules.store).unwrap();
+    let report = restarted.report();
+    assert_eq!(
+        report.pending_restorations,
+        [APP],
+        "(process report after failed removal): expected {APP} available for retry | received: {:?}",
+        report.pending_restorations
+    );
+    assert!(report.rules.is_empty());
+    restarted.processes.add(SECOND, APP);
+    restarted.started(SECOND);
+    assert_eq!(restarted.processes.rows[&SECOND.pid].settings, BASELINE);
+    restarted.processes.rows.get_mut(&FIRST.pid).unwrap().path = Some(APP.into());
+    restarted.change(Change::RetryRestore { path: APP.into() }).unwrap();
+    assert_eq!(restarted.processes.rows[&FIRST.pid].settings, BASELINE);
+    assert!(restarted.report().pending_restorations.is_empty());
+}
+
+#[test]
+fn retry_cannot_remove_a_rule_saved_since_restoration_failed() {
+    let mut rules = setup();
+    rules.change(launch_rule(EFFICIENT)).unwrap();
+    rules.processes.deny = true;
+    rules.change(remove_rule()).unwrap_err();
+    rules.processes.deny = false;
+    rules.change(launch_rule(EFFICIENT)).unwrap();
+
+    let error = rules.change(Change::RetryRestore { path: APP.into() }).unwrap_err();
+    assert!(
+        error.contains("was saved again"),
+        "(restoration after resaving a rule): expected refusal because the rule is active | received: {error}"
+    );
+    assert_eq!(rules.report().rules[0].path, APP);
+    assert_eq!(rules.processes.rows[&FIRST.pid].settings, EFFICIENT);
+}
+
+#[test]
+fn restore_all_clears_saved_rules_and_keeps_failed_originals_until_retry() {
+    let mut rules = setup();
+    rules.processes.add(SECOND, OTHER_APP);
+    rules.change(launch_rule(EFFICIENT)).unwrap();
+    rules.change(Change::Save(Rule { path: OTHER_APP.into(), settings: EFFICIENT })).unwrap();
+    rules.processes.ignore_eco = true;
+
+    let error = rules.restore_all().unwrap_err();
+    assert!(
+        error.contains("eco: Some(System)") && error.contains("eco: Some(On)"),
+        "(uninstall with refused EcoQoS restoration): expected requested System and observed On | received: {error}"
+    );
+    let mut restarted = Rules::load(rules.processes, rules.store).unwrap();
+    assert!(restarted.report().rules.is_empty());
+    assert_eq!(restarted.report().pending_restorations, [APP, OTHER_APP]);
+    assert_eq!(restarted.processes.rows[&FIRST.pid].settings.priority, BASELINE.priority);
+    assert_eq!(restarted.processes.rows[&SECOND.pid].settings.priority, BASELINE.priority);
+
+    restarted.processes.ignore_eco = false;
+    restarted.restore_all().unwrap();
+    assert_eq!(restarted.processes.rows[&FIRST.pid].settings, BASELINE);
+    assert_eq!(restarted.processes.rows[&SECOND.pid].settings, BASELINE);
+    assert!(!restarted.has_rules());
 }

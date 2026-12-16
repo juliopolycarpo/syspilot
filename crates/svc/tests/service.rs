@@ -977,3 +977,26 @@ fn a_start_that_fails_otherwise_shows_the_plain_error() {
         "(start failure 2): expected the plain error without a mention of App Control | received: {message}"
     );
 }
+#[test]
+fn uninstall_keeps_unreadable_process_originals_for_retry() {
+    require_elevation();
+    let instance = Instance::named("SysPilot-Test.process-uninstall").unwrap();
+    succeed(&instance, &["uninstall", "--keep-tweaks"]);
+    let _uninstalled = Uninstalled(&instance);
+    succeed(&instance, &["install", "--no-start"]);
+    let journal = data_dir(&instance).join("state").join("process-rules.state");
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    std::fs::write(&journal, "damaged process journal").unwrap();
+
+    let output = run(&instance, &["uninstall"]);
+    let retained = std::fs::read_to_string(&journal).ok();
+    if retained.is_some() {
+        std::fs::remove_file(journal).unwrap();
+    }
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && error.contains("process-rules.state"),
+        "(uninstall with damaged process journal): expected the journal error | received: {output:?}"
+    );
+    assert_eq!(retained.as_deref(), Some("damaged process journal"));
+}
