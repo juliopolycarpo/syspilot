@@ -282,7 +282,8 @@ detail = '''Sets HKLM\SOFTWARE\Policies\Microsoft\TabletPC (TurnOffTouchInput) t
 level = "advanced"
 category = "other"
 side-effects = "Make sure you have a mouse or keyboard to turn touch input back on."
-source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-touchinput"
+reboot = "sign-out"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-touchinput#touchinputoff_2"
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\TabletPC', name = "TurnOffTouchInput", data = { dword = 1 } }
