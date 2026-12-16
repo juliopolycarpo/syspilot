@@ -625,7 +625,8 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         }
     }
 
-    fn watch_processes(&mut self) -> Result<(), String> {
+    /// Starts the watcher if it is off and reports whether it just started.
+    fn watch_processes(&mut self) -> Result<bool, String> {
         if self.process_watch.is_none() {
             self.trace_generation = self.trace_generation.wrapping_add(1);
             let generation = self.trace_generation;
@@ -647,30 +648,30 @@ impl<S: StateStore + Clone + 'static> Host<S> {
                 )
                 .map_err(|error| format!("Can't watch for process launches. {error}"))?,
             );
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     fn process_request(&mut self, change: Option<ProcessChange>) -> Result<Response, String> {
-        if self.process_rules.is_err() {
+        let reloaded = self.process_rules.is_err();
+        if reloaded {
             self.process_rules = Rules::load(NativeProcesses, self.core.store.clone());
-            if self.process_rules.as_ref().is_ok_and(Rules::has_rules) {
-                self.watch_processes()?;
-                if let Ok(rules) = &mut self.process_rules {
-                    rules.reconcile();
-                }
-            }
         }
         // Arm before the scan to cover starts between enumeration and subscription.
-        if matches!(change, Some(ProcessChange::Save(_))) && self.process_rules.is_ok() {
-            self.watch_processes()?;
-        }
+        let has_previous_rules = self.process_rules.as_ref().is_ok_and(Rules::has_rules);
+        let saving = matches!(change, Some(ProcessChange::Save(_))) && self.process_rules.is_ok();
+        let restarted = ((reloaded && has_previous_rules) || saving) && self.watch_processes()?;
         let rules = self.process_rules.as_mut().map_err(|error| error.clone())?;
-        if let Some(change) = change {
-            let result = rules.change(change);
-            if !rules.has_rules() {
-                self.process_watch = None;
-            }
+        let result = change.map(|change| rules.change(change));
+        if restarted && has_previous_rules {
+            // Launches for any saved path could have been missed while monitoring was off.
+            rules.reconcile();
+        }
+        if !rules.has_rules() {
+            self.process_watch = None;
+        }
+        if let Some(result) = result {
             result?;
             Ok(Response::Ok)
         } else {
@@ -2770,6 +2771,56 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             Response::Ok
         );
         assert!(host.process_watch.is_none());
+    }
+
+    #[test]
+    fn saving_after_monitoring_stopped_reconciles_other_paths() {
+        use syspilot_proto::process::{Priority, Settings, inspect};
+        use syspilot_proto::process_policy::{Original, Rule, StoredRules};
+
+        let process = inspect(std::process::id()).unwrap();
+        let (path, id) = (process.path.unwrap(), process.id.unwrap());
+        let other = format!(r"C:\SysPilot-Test-{}\unrelated.exe", id.pid);
+        // The process already has the original priority. Reconciliation
+        // should release its snapshot without writing any live settings.
+        let store = MemoryStateStore::default();
+        let state = StoredRules {
+            rules: vec![Rule {
+                path: path.clone(),
+                settings: Settings { priority: None, eco: process.settings.eco },
+            }],
+            originals: vec![Original {
+                id,
+                path,
+                settings: Settings {
+                    priority: Some(process.settings.priority.unwrap()),
+                    eco: None,
+                },
+            }],
+        };
+        store.save("process-rules.state", &state.encode().unwrap()).unwrap();
+        let mut stepped = SteppedHost::with_store(&FakeOs::default(), CATALOG, store.clone());
+        let host = &mut stepped.host;
+        host.watch_processes().unwrap();
+        host.handle(Event::ProcessTraceProblem {
+            generation: host.trace_generation,
+            stopped: true,
+        });
+        assert!(host.process_watch.is_none());
+
+        let save = Request::ChangeProcess(ProcessChange::Save(Rule {
+            path: other,
+            settings: Settings { priority: Some(Priority::BelowNormal), eco: None },
+        }));
+        assert_eq!(host.respond(save, true, None).0, Response::Ok);
+        assert!(host.process_watch.is_some());
+        let saved =
+            StoredRules::decode(&store.read("process-rules.state").unwrap().unwrap()).unwrap();
+        assert!(
+            saved.originals.is_empty(),
+            "(restarted watcher): expected reconciliation of the previously saved path | received: {:?}",
+            saved.originals
+        );
     }
 
     /// Turns logging on at `interval_secs`.
