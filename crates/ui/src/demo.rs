@@ -1687,6 +1687,29 @@ fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Resu
 }
 
 impl Backend for DemoBackend {
+    fn processes(&self) -> Result<Vec<syspilot_proto::process::ProcessRow>, Failure> {
+        use syspilot_proto::process::{Eco, Priority, ProcessId, ProcessRow, Settings};
+        Ok([
+            ("Browser.exe", 4380, 4.2, 812u64, Priority::Normal, Eco::System),
+            ("Browser.exe", 8312, 0.4, 134, Priority::Low, Eco::On),
+            ("Editor.exe", 1376, 2.7, 246, Priority::AboveNormal, Eco::Off),
+            ("Indexer.exe", 6572, 1.1, 64, Priority::BelowNormal, Eco::On),
+            ("Media player.exe", 7052, 6.5, 310, Priority::Normal, Eco::System),
+            ("Recorder.exe", 2660, 0.8, 52, Priority::Realtime, Eco::Off),
+        ]
+        .into_iter()
+        .map(|(name, pid, cpu, mb, priority, eco)| ProcessRow {
+            name: name.into(),
+            path: Some(format!(r"C:\Apps\{name}")),
+            pid,
+            id: Some(ProcessId { pid, created: 1 }),
+            cpu: Some(cpu),
+            memory: Some(mb * 1024 * 1024),
+            settings: Settings { priority: Some(priority), eco: Some(eco) },
+        })
+        .collect())
+    }
+
     fn load(&self) -> Result<Snapshot, Failure> {
         if self.scenario == Scenario::Stopped {
             return Err(Failure::NotRunning);

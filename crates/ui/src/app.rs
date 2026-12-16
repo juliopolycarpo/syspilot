@@ -33,6 +33,8 @@ mod logging;
 mod mmagent;
 mod power;
 mod press;
+mod processes;
+pub use processes::Processes;
 mod region;
 mod settling;
 
@@ -79,6 +81,8 @@ pub enum Page {
     Home,
     /// Memory management (`MMAgent`) settings and the performance tweaks.
     Performance,
+    /// Live processes and their scheduling settings.
+    Processes,
     /// The tweaks of one category. The performance, power and region
     /// categories have pages of their own, which [`Page::for_category`]
     /// sends them to.
@@ -109,7 +113,7 @@ pub enum Page {
 
 impl Page {
     /// Every page, in pane order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Home,
         Self::Performance,
         Self::Power,
@@ -119,6 +123,7 @@ impl Page {
         Self::Tweaks(Category::Reliability),
         Self::Tweaks(Category::Other),
         Self::Tweaks(Category::Edge),
+        Self::Processes,
         Self::Sensors,
         Self::Fans,
         Self::Tuning,
@@ -132,6 +137,7 @@ impl Page {
     pub fn tag(self) -> &'static str {
         match self {
             Self::Home => "home",
+            Self::Processes => "processes",
             Self::Performance | Self::Tweaks(Category::Performance) => "performance",
             Self::Power | Self::Tweaks(Category::Power) => "power",
             Self::Region | Self::Tweaks(Category::Region) => "time-and-language",
@@ -171,6 +177,12 @@ impl Page {
             Self::Home => {
                 language.pick(Text { en: "Home", pt_br: "Início", es: "Inicio", fr: "Accueil" })
             }
+            Self::Processes => language.pick(Text {
+                en: "Processes",
+                pt_br: "Processos",
+                es: "Procesos",
+                fr: "Processus",
+            }),
             Self::Performance => model::category_name(Category::Performance, language),
             Self::Power => model::category_name(Category::Power, language),
             Self::Region => model::category_name(Category::Region, language),
@@ -222,6 +234,7 @@ impl Page {
         match self {
             Self::Home => glyph::HOME,
             Self::Performance | Self::Tweaks(Category::Performance) => glyph::PERFORMANCE,
+            Self::Processes => glyph::PROCESSES,
             Self::Power | Self::Tweaks(Category::Power) => glyph::POWER,
             Self::Region | Self::Tweaks(Category::Region) => glyph::TIME_AND_LANGUAGE,
             Self::Tweaks(Category::Privacy) => glyph::PRIVACY,
@@ -467,6 +480,12 @@ fn tuning_save(
 /// Everything that can happen to the app.
 #[derive(Clone)]
 pub enum Message {
+    /// Next process sample due.
+    ProcessDue,
+    /// One sample taken in the user's session.
+    SampledProcesses(Result<Vec<syspilot_proto::process::ProcessRow>, Failure>),
+    /// Group of matching processes to show.
+    ProcessPage(usize),
     /// A load finished, or the part of it that doesn't wait for the service's
     /// sensor worker: see [`Message::HardwareLoaded`].
     Loaded(Result<Box<Snapshot>, Failure>),
@@ -640,7 +659,9 @@ pub struct App {
     pub preferences: Preferences,
     /// Active display language, resolved from CLI override, preference or Windows.
     pub language: Language,
-    /// Text in the tweak filter box.
+    /// Processes page state.
+    pub processes: Processes,
+    /// Text in the page filter box.
     pub filter: String,
     /// Switch positions the user chose that the service has not confirmed.
     pub pending: HashMap<String, bool>,
@@ -707,6 +728,8 @@ fn settle_wait(since: Duration) -> Option<Duration> {
 /// fake of the tests tells them apart by it.
 #[derive(Debug, Clone, Copy)]
 enum Work {
+    ProcessSample,
+    ProcessDelay,
     /// Loading the snapshot, or all of it but the hardware answers.
     Load,
     /// Loading the hardware answers, beside [`Work::Load`].
@@ -1314,6 +1337,7 @@ impl App {
             page: Page::Home,
             preferences,
             language,
+            processes: Processes::default(),
             filter: String::new(),
             pending: HashMap::new(),
             dialog: None,
@@ -1737,7 +1761,13 @@ impl Component for App {
                 self.window_width = size.width;
             }
             Message::Unseen(unseen) => self.set_unseen(unseen),
-            Message::Filter(text) => self.filter = text,
+            Message::ProcessDue => self.processes.waiting = false,
+            Message::SampledProcesses(result) => self.sampled_processes(result, context),
+            Message::ProcessPage(page) => self.processes.page = page,
+            Message::Filter(text) => {
+                self.processes.page = 0;
+                self.filter = text;
+            }
             Message::Toggle(id, on) => self.toggle_tweak(id, on, context),
             Message::ToggleCustom(id, on) => self.toggle_custom(id, on, context),
             Message::Reapply(id) => {
@@ -1965,6 +1995,7 @@ impl Component for App {
             Message::MmAgent(input) => self.mmagent_input(input, context),
             Message::RegionChoicesLoaded(result) => self.region_choices_loaded(result),
         }
+        self.sync_processes(context);
     }
 
     fn view(&self, _launch: &Launch, context: &mut ViewContext<Self>) -> View {
@@ -2131,6 +2162,7 @@ impl App {
                 pages::offline::loading_hardware(self.language)
             }
             Page::Home => pages::home::view(self, context),
+            Page::Processes => pages::processes::view(self, context),
             Page::Performance => pages::performance::view(self, context),
             Page::Tweaks(category) => pages::tweaks::view(self, category, context),
             Page::Power => pages::power::view(self, context),
@@ -2846,6 +2878,8 @@ mod tests {
     impl Background for RecordingBackground {
         fn run(&self, work: Work, task: impl FnOnce() -> Message + Send + 'static) {
             let name = match work {
+                Work::ProcessSample => "process sample",
+                Work::ProcessDelay => "process delay",
                 Work::Load => "load",
                 Work::Hardware => "hardware",
                 Work::Listen => "listen",

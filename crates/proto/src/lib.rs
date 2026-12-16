@@ -29,6 +29,7 @@ pub mod invalid;
 pub mod message;
 pub mod mmagent;
 pub mod power;
+pub mod process;
 pub mod product;
 pub mod profile;
 pub mod region;

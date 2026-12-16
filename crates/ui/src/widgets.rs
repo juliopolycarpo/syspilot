@@ -76,6 +76,8 @@ pub mod glyph {
     pub const HOME: &str = "\u{E80F}";
     /// A speedometer.
     pub const PERFORMANCE: &str = "\u{EC4A}";
+    /// Task list.
+    pub const PROCESSES: &str = "\u{E9D5}";
     /// A power button.
     pub const POWER: &str = "\u{E7E8}";
     /// A clock beside a letter, Windows' own sign for time and language.

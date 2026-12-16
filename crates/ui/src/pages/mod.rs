@@ -8,6 +8,7 @@ pub mod home;
 pub mod offline;
 pub mod performance;
 pub mod power;
+pub mod processes;
 pub mod region;
 pub mod sensors;
 pub mod settings;

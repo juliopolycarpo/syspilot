@@ -2191,7 +2191,7 @@ pub fn failure_text(failure: &Failure, language: Language) -> String {
 }
 
 /// `value` with `places` decimals and the regional decimal separator.
-fn decimal(value: f64, places: usize) -> String {
+pub(crate) fn decimal(value: f64, places: usize) -> String {
     with_separator(&format!("{value:.places$}"), DECIMAL_SEPARATOR.get().copied().unwrap_or('.'))
 }
 
