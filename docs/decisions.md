@@ -3746,6 +3746,45 @@ required setting still gets the question once. A weakening entry can't have
 requirements, so that a click never asks two questions, and a Simple entry
 can't require an Advanced one.
 
+## 96. Run process rules on launch and identify instances by creation time
+
+The app reads its own process list. Only elevated callers can ask the
+service to change scheduling, read saved paths or see process history.
+A rule matches the full image path Windows returned, without regard to
+case: a program keeps the case it was started with, and Windows treats
+`C:\Apps\Editor.exe` and `c:\apps\editor.exe` as one file. The service
+opens the target again and checks creation time, image path, session,
+owner and critical status before changing settings on that same handle.
+It skips system accounts and session zero. Two instances of the same
+image can have different original settings. The service saves those by
+PID and creation time before writing, in a versioned postcard document
+encoded as hex in `process-rules.state`, using the same atomic store as
+the profile. It releases each original only after restoration or exit.
+
+With saved rules, the service starts a per-instance real-time ETW session
+before scanning running processes. The kernel process provider reports
+starts and stops with the target PID and creation time. Delivery can lag
+behind launch and a short-lived process can exit first. A reported lost
+buffer triggers a scan. A stopped trace is reported to administrators.
+Without rules or pending restorations the service closes the session.
+
+### Why launch rules stop there
+
+[Windows describes Efficiency mode](https://devblogs.microsoft.com/performance-diagnostics/reduce-process-interference-with-task-manager-efficiency-mode/)
+as low priority plus EcoQoS. The process provider's thread priority events
+don't cover changes to both settings. A scheduler trace on the development
+PC recorded 992,188 context switches in about 24 seconds. Its thread QoS
+describes scheduler state, not the explicit process power throttling mask.
+[Job objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+can constrain priority but membership lasts for the process lifetime.
+Neither approach supports reversible, continuous enforcement of both
+fields. Keep the launch semantics explicit and add no verification timer.
+
+In an isolated debug test, watching added one thread and 76–80 KiB of
+private memory. During parallel builds the consumer switched in 16 times
+in 17 seconds and used 2.6 ms of CPU in about 18 seconds. This measures
+event traffic. It doesn't establish idle cost for the release service.
+
 ## 97. Keep client commands out of the resident service
 
 The package check on #554 measured 1,576,448 bytes for a limit of

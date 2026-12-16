@@ -357,3 +357,12 @@ with an administrator's rights must not trust the path:
 ## Reporting a vulnerability
 
 See [SECURITY.md](../SECURITY.md).
+
+## Process rules
+
+The Processes page enumerates processes as the caller. Only elevated
+administrators can read rules and history or change scheduling. A rule
+selects by full image path, so a replacement executable at that path
+inherits the rule. Review who can write to that directory before raising
+priority. The service treats process events as hints and checks the open
+handle before writing ([decision 96](decisions.md#96-run-process-rules-on-launch-and-identify-instances-by-creation-time)).

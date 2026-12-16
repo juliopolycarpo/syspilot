@@ -137,6 +137,10 @@ pub enum Request {
         /// Desired enforcement state of each.
         enabled: bool,
     },
+    /// Reads administrator-only process rules and their history.
+    ProcessRules,
+    /// Applies process settings or edits a launch rule.
+    ChangeProcess(crate::process_policy::Change),
 }
 
 impl Request {
@@ -176,7 +180,9 @@ impl Request {
             | Self::ApplyRegion
             | Self::ChangeMmAgent(_)
             | Self::ApplyMmAgent
-            | Self::SetTweaks { .. } => true,
+            | Self::SetTweaks { .. }
+            | Self::ProcessRules
+            | Self::ChangeProcess(_) => true,
         }
     }
 }
@@ -213,6 +219,8 @@ pub enum Response {
     Event(Event),
     /// The request was refused, with why as data.
     Refused(Refusal),
+    /// Answer to [`Request::ProcessRules`].
+    ProcessRules(crate::process_policy::Report),
 }
 
 /// Handshake result.

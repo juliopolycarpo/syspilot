@@ -37,6 +37,8 @@ use windows_sys::Win32::System::Services::{
 use crate::catalog;
 use crate::core::Core;
 use crate::privilege::is_process_elevated;
+use crate::process_native::NativeProcesses;
+use crate::process_rules::Rules;
 use crate::processes;
 use crate::region::{NoRegionRunner, RegionKeeper};
 use crate::runtime::NEEDS_ELEVATION;
@@ -311,15 +313,32 @@ pub(crate) fn console_run_is_active(instance: &Instance) -> bool {
         .is_ok_and(|status| status.console)
 }
 
+/// The note for process scheduling settings that couldn't be put back, if
+/// any. A failure doesn't stop the uninstall: priority and Efficiency mode
+/// end with each program, while an error here would block every removal for
+/// as long as one saved state stays unreadable.
+fn process_restore_note(restored: Result<(), String>) -> Option<String> {
+    restored.err().map(|problem| {
+        format!(
+            "Priority and Efficiency mode weren't put back for some programs ({problem}). \
+             They last until those programs close."
+        )
+    })
+}
+
 /// Puts back everything the service changed. Returns how many settings
-/// could not be restored now, and the job that puts tuned devices back to
-/// their defaults, which is the caller's to run.
+/// could not be restored now, the note for process settings that couldn't
+/// be, and the job that puts tuned devices back to their defaults, which is
+/// the caller's to run.
 fn revert_everything(
     instance: &Instance,
     data: &DataDir,
-) -> Result<(usize, Option<TuneJob>), String> {
+) -> Result<(usize, Option<String>, Option<TuneJob>), String> {
     let catalog = catalog::builtin().map_err(|error| format!("built-in catalog: {error}"))?;
     let store = FileStore::new(data.clone());
+    let processes = process_restore_note(
+        Rules::load(NativeProcesses, store.clone()).and_then(|mut rules| rules.restore_all()),
+    );
     // The power settings are the user's own and stay as they are; only the
     // power options themselves are needed to stop keeping them.
     let power = Box::new(win::WinPowerOptions);
@@ -328,7 +347,7 @@ fn revert_everything(
     let mut core = Core::new(win::os(), power, region, store, catalog, os_build(), false);
     let tuning = crate::tuning::reset_job(&core.profile().tuning);
     match core.handle(Request::SetProfile(Profile::default()), true).0 {
-        Response::Ok => Ok((core.enforcer().pending_reverts(), tuning)),
+        Response::Ok => Ok((core.enforcer().pending_reverts(), processes, tuning)),
         Response::Refused(error) => {
             Err(format!("restore the settings of {}: {error}", instance.name()))
         }
@@ -488,7 +507,8 @@ pub fn uninstall(
         // Only act on state from a directory nobody else could have written.
         match data.secure() {
             Ok(()) => {
-                let (pending, tuning) = revert_everything(instance, &data)?;
+                let (pending, processes, tuning) = revert_everything(instance, &data)?;
+                notes.extend(processes);
                 // The values would otherwise stay until the next restart of
                 // the machine or the driver.
                 if let Some(Err(problem)) = tuning.map(crate::tuning::run_and_wait) {
@@ -587,6 +607,19 @@ mod tests {
         assert!(
             three.starts_with("3 settings couldn't") && three.contains("they belong"),
             "{three}"
+        );
+    }
+
+    /// Regression test: a process restoration that failed stopped the
+    /// uninstall, and an unreadable saved state stopped every later one too.
+    #[test]
+    fn a_failed_process_restoration_is_a_note() {
+        assert_eq!(process_restore_note(Ok(())), None);
+        let note = process_restore_note(Err("process-rules.state: damaged".into()));
+        assert!(
+            note.as_deref().is_some_and(|note| note.contains("process-rules.state: damaged")
+                && note.contains("until those programs close")),
+            "(process restoration note): expected the problem and when it ends | received: {note:?}"
         );
     }
     use crate::testing::make_junction;
