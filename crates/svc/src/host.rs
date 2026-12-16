@@ -307,6 +307,8 @@ impl<S: StateStore + Clone + 'static> Host<S> {
                     } else {
                         rules.exited(id);
                     }
+                    // Piggyback on process traffic. Never wake an idle host to check drift.
+                    rules.check(Instant::now());
                     if !rules.has_rules() {
                         self.process_watch = None;
                     }
@@ -2781,6 +2783,24 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     }
 
     #[test]
+    fn process_check_throttle_never_shortens_the_host_wait() {
+        let mut stepped = SteppedHost::new(&FakeOs::default(), CATALOG);
+        let host = &mut stepped.host;
+        let now = Instant::now();
+        let wait = host.time_until_next_wake(now);
+        host.process_rules.as_mut().unwrap().check_after = Some(now);
+        assert_eq!(host.time_until_next_wake(now), wait);
+        host.run_due(now);
+        assert_eq!(host.process_rules.as_ref().unwrap().check_after, Some(now));
+        host.handle(Event::Process {
+            generation: host.trace_generation,
+            id: syspilot_proto::process::ProcessId { pid: 101, created: 1000 },
+            started: true,
+        });
+        assert_eq!(host.process_rules.as_ref().unwrap().check_after, None);
+    }
+
+    #[test]
     fn process_rules_are_private_and_only_watch_while_needed() {
         use syspilot_proto::process::{Priority, Settings};
         use syspilot_proto::process_policy::Rule;
@@ -2788,6 +2808,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let host = &mut stepped.host;
         let path = format!(r"C:\{}\test.exe", host.parts.instance);
         let save = Request::ChangeProcess(ProcessChange::Save(Rule {
+            keep: false,
             path: path.clone(),
             settings: Settings { priority: Some(Priority::BelowNormal), eco: None },
         }));
@@ -2825,6 +2846,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let store = MemoryStateStore::default();
         let state = StoredRules {
             rules: vec![Rule {
+                keep: false,
                 path: path.clone(),
                 settings: Settings { priority: None, eco: process.settings.eco },
             }],
@@ -2848,6 +2870,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         assert!(host.process_watch.is_none());
 
         let save = Request::ChangeProcess(ProcessChange::Save(Rule {
+            keep: false,
             path: other,
             settings: Settings { priority: Some(Priority::BelowNormal), eco: None },
         }));

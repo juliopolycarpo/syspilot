@@ -1750,21 +1750,24 @@ impl DemoState {
                 continue;
             }
             found = true;
+            let keep = matches!(change, Change::Save(rule) if rule.keep);
             let mut values = settings.unwrap_or_default();
             if id.is_none()
                 && let Some(row_id) = row.id
             {
                 let original = self.originals.remove(&row_id).unwrap_or_default();
-                let managed = Settings {
-                    priority: values.priority.and(original.priority.or(
-                        row.settings.priority.filter(|_| values.priority != row.settings.priority),
-                    )),
-                    eco: values.eco.and(
-                        original
-                            .eco
-                            .or(row.settings.eco.filter(|_| values.eco != row.settings.eco)),
-                    ),
-                };
+                let managed =
+                    Settings {
+                        priority: values.priority.and(
+                            original.priority.or(row
+                                .settings
+                                .priority
+                                .filter(|_| keep || values.priority != row.settings.priority)),
+                        ),
+                        eco: values.eco.and(original.eco.or(
+                            row.settings.eco.filter(|_| keep || values.eco != row.settings.eco),
+                        )),
+                    };
                 if managed != Settings::default() {
                     self.originals.insert(row_id, managed);
                 }
@@ -1902,6 +1905,7 @@ mod tests {
         let before = demo.processes().unwrap();
         let path = before[0].path.clone().unwrap();
         let rule = Rule {
+            keep: false,
             path: path.clone(),
             settings: Settings { priority: Some(Priority::High), eco: None },
         };
@@ -1927,27 +1931,31 @@ mod tests {
     }
 
     #[test]
-    fn launch_rule_does_not_restore_a_field_it_never_changed() {
+    fn only_a_kept_rule_restores_an_initially_matching_field() {
         use syspilot_proto::{
             process::{Priority, Settings},
             process_policy::{Change, Rule},
         };
-        let demo = DemoBackend::new(Scenario::Healthy);
-        let row = demo.processes().unwrap().remove(0);
-        let path = row.path.unwrap();
-        let rule = Rule {
-            path: path.clone(),
-            settings: Settings { priority: row.settings.priority, eco: None },
-        };
-        demo.send(&Request::ChangeProcess(Change::Save(rule))).unwrap();
-        demo.send(&Request::ChangeProcess(Change::Once {
-            path: path.clone(),
-            id: row.id.unwrap(),
-            settings: Settings { priority: Some(Priority::High), eco: None },
-        }))
-        .unwrap();
-        demo.send(&Request::ChangeProcess(Change::Remove { path })).unwrap();
-        assert_eq!(demo.processes().unwrap()[0].settings.priority, Some(Priority::High));
+        for keep in [false, true] {
+            let demo = DemoBackend::new(Scenario::Healthy);
+            let row = demo.processes().unwrap().remove(0);
+            let path = row.path.unwrap();
+            let rule = Rule {
+                keep,
+                path: path.clone(),
+                settings: Settings { priority: row.settings.priority, eco: None },
+            };
+            demo.send(&Request::ChangeProcess(Change::Save(rule))).unwrap();
+            demo.send(&Request::ChangeProcess(Change::Once {
+                path: path.clone(),
+                id: row.id.unwrap(),
+                settings: Settings { priority: Some(Priority::High), eco: None },
+            }))
+            .unwrap();
+            demo.send(&Request::ChangeProcess(Change::Remove { path })).unwrap();
+            let expected = if keep { row.settings.priority } else { Some(Priority::High) };
+            assert_eq!(demo.processes().unwrap()[0].settings.priority, expected, "keep={keep}");
+        }
     }
 
     #[test]
@@ -1960,6 +1968,7 @@ mod tests {
         let before = demo.processes().unwrap();
         let path = before[0].path.clone().unwrap();
         let rule = Rule {
+            keep: false,
             path: path.clone(),
             settings: Settings { priority: Some(Priority::High), eco: None },
         };
@@ -1994,8 +2003,12 @@ mod tests {
             Settings { priority: Some(Priority::Low), eco: Some(Eco::On) },
             Settings { priority: None, eco: Some(Eco::Off) },
         ] {
-            demo.send(&Request::ChangeProcess(Change::Save(Rule { path: path.clone(), settings })))
-                .unwrap();
+            demo.send(&Request::ChangeProcess(Change::Save(Rule {
+                keep: false,
+                path: path.clone(),
+                settings,
+            })))
+            .unwrap();
         }
         let after = demo.processes().unwrap();
         let expected = Settings { eco: Some(Eco::Off), ..before[0].settings };

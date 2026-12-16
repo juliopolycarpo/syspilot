@@ -10,6 +10,15 @@ use crate::{keys, model, widgets};
 
 use syspilot_proto::process_policy::{Change, rule_for};
 
+fn keep_label(l: Language) -> &'static str {
+    l.pick(Text {
+        en: "Keep enforced",
+        pt_br: "Manter aplicado",
+        es: "Mantener aplicado",
+        fr: "Maintenir le réglage",
+    })
+}
+
 pub fn warning(language: Language) -> &'static str {
     language.pick(Text{
         en:"Realtime priority can prevent Windows from finishing important tasks. Your mouse may stop responding, and Windows may be unable to write cached data to disk.",
@@ -21,6 +30,16 @@ pub fn warning(language: Language) -> &'static str {
 
 pub fn question(change: &Change, l: Language) -> (String, String, &'static str) {
     let (path, title, action) = match change {
+        Change::Save(rule) if rule.keep => (
+            &rule.path,
+            l.pick(Text {
+                en: "Keep Realtime enforced now and on future launches?",
+                pt_br: "Manter a prioridade em tempo real agora e nas próximas execuções?",
+                es: "¿Mantener la prioridad en tiempo real ahora y en futuros inicios?",
+                fr: "Maintenir la priorité temps réel maintenant et aux prochains lancements ?",
+            }),
+            keep_label(l),
+        ),
         Change::Save(rule) => (
             &rule.path,
             l.pick(Text {
@@ -164,7 +183,8 @@ fn editor(app: &App, row: &ProcessRow, context: &ViewContext<App>) -> View {
         && (draft.priority != Some(Priority::Realtime) || app.preferences.show_realtime);
     let can_save = enabled && app.processes.report.as_ref().is_some_and(Result::is_ok);
     let once = Change::Once { id, path: path.clone(), settings: draft };
-    let save = Change::Save(Rule { path, settings: draft });
+    let keep = Change::Save(Rule { keep: true, path: path.clone(), settings: draft });
+    let save = Change::Save(Rule { keep: false, path, settings: draft });
     let actions = StackPanel::new()
         .orientation(if app.narrow() { Orientation::Vertical } else { Orientation::Horizontal })
         .spacing(GAP_SMALL)
@@ -188,6 +208,10 @@ fn editor(app: &App, row: &ProcessRow, context: &ViewContext<App>) -> View {
                 .is_enabled(can_save)
                 .on_click(context.message(Message::SubmitProcess(save))),
             Button::new()
+                .content(keep_label(l))
+                .is_enabled(can_save)
+                .on_click(context.message(Message::SubmitProcess(keep))),
+            Button::new()
                 .content(l.pick(Text {
                     en: "Cancel",
                     pt_br: "Cancelar",
@@ -196,6 +220,12 @@ fn editor(app: &App, row: &ProcessRow, context: &ViewContext<App>) -> View {
                 }))
                 .on_click(context.message(Message::EditProcess(None))),
         ));
+    items.push(KeyedView::new("scope",widgets::caption(l.pick(Text{
+        en:"Keep enforced checks when processes start or exit, at most once every 5 seconds. Changes can last until another process event. Repeated changes pause checks.",
+        pt_br:"Manter aplicado verifica quando processos iniciam ou terminam, no máximo a cada 5 segundos. Alterações podem durar até outro evento de processo. Alterações repetidas pausam as verificações.",
+        es:"Mantener aplicado comprueba los ajustes al iniciarse o terminar procesos, como máximo cada 5 segundos. Los cambios pueden durar hasta otro evento de proceso. Los cambios repetidos pausan las comprobaciones.",
+        fr:"Les réglages sont vérifiés au démarrage ou à la fin de processus, au plus une fois toutes les 5 secondes. Les changements peuvent durer jusqu’au prochain événement. Des changements répétés suspendent les vérifications."
+    }))));
     items.push(KeyedView::new(
         "unmanaged-help",
         widgets::caption(l.pick(Text {
@@ -448,8 +478,22 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             let key = format!("{}-{:?}", row.pid, row.id);
             let line = process_line(row, language, app.narrow());
             let report = state.report.as_ref().and_then(|r| r.as_ref().ok());
-            let saved = report.is_some_and(|r| rule_for(&r.rules, row.path.as_deref()).is_some());
-            let label = if saved {
+            let saved = report.and_then(|r| rule_for(&r.rules, row.path.as_deref()));
+            let label = if row.id.is_some_and(|id| report.is_some_and(|r| r.paused.contains(&id))) {
+                language.pick(Text {
+                    en: "Paused",
+                    pt_br: "Pausada",
+                    es: "En pausa",
+                    fr: "En pause",
+                })
+            } else if saved.is_some_and(|r| r.keep) {
+                language.pick(Text {
+                    en: "Enforced",
+                    pt_br: "Aplicada",
+                    es: "Aplicada",
+                    fr: "Appliquée",
+                })
+            } else if saved.is_some() {
                 language.pick(Text {
                     en: "On launch",
                     pt_br: "Ao iniciar",
@@ -501,15 +545,25 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                     content.push(KeyedView::new(
                         "rules",
                         widgets::heading(language.pick(Text {
-                            en: "Launch rules",
-                            pt_br: "Regras de inicialização",
-                            es: "Reglas de inicio",
-                            fr: "Règles de lancement",
+                            en: "Saved rules",
+                            pt_br: "Regras salvas",
+                            es: "Reglas guardadas",
+                            fr: "Règles enregistrées",
                         })),
                     ));
                 }
                 for rule in &report.rules {
                     let path = rule.path.clone();
+                    let scope = if rule.keep {
+                        keep_label(language)
+                    } else {
+                        language.pick(Text {
+                            en: "On launch",
+                            pt_br: "Ao iniciar",
+                            es: "Al iniciar",
+                            fr: "Au lancement",
+                        })
+                    };
                     let priority =
                         rule.settings.priority.map_or("—", |v| priority_label(v, language));
                     let eco = rule.settings.eco.map_or("—", |v| eco_label(v, language));
@@ -524,7 +578,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                         format!("rule-{path}"),
                         widgets::beside(
                             widgets::body(format!(
-                                "{path}\n{} · {priority}    EcoQoS · {eco}",
+                                "{path}\n{scope}    {} · {priority}    EcoQoS · {eco}",
                                 headers(language)[3]
                             )),
                             button,
@@ -576,8 +630,11 @@ mod tests {
     fn confirmation_names_the_executable_and_the_scope() {
         let path = r"C:\Apps\Editor.exe".to_owned();
         let settings = Settings { priority: Some(Priority::Realtime), eco: None };
-        let save =
-            Change::Save(syspilot_proto::process_policy::Rule { path: path.clone(), settings });
+        let save = Change::Save(syspilot_proto::process_policy::Rule {
+            keep: false,
+            path: path.clone(),
+            settings,
+        });
         let retry = Change::RetryRestore { path: path.clone() };
         let (title, body, action) = question(&retry, Language::English);
         assert!(title.contains("original process settings"));
@@ -585,6 +642,15 @@ mod tests {
         assert_eq!(action, "Retry restoration");
         let (title, body, _) = question(&save, Language::English);
         assert!(title.contains("future launches"));
+        assert!(body.contains(&path) && body.contains("cached data"));
+        let keep = Change::Save(syspilot_proto::process_policy::Rule {
+            keep: true,
+            path: path.clone(),
+            settings,
+        });
+        let (title, body, action) = question(&keep, Language::English);
+        assert!(title.contains("future launches") && title.contains("enforced"));
+        assert_eq!(action, "Keep enforced");
         assert!(body.contains(&path) && body.contains("cached data"));
         let once = Change::Once {
             id: syspilot_proto::process::ProcessId { pid: 5, created: 1 },

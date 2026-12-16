@@ -91,5 +91,8 @@ opt-level = "z"
 [profile.release.package.winnow]
 opt-level = "z"
 
+[profile.release.package.serde_core]
+opt-level = "z"
+
 [profile.dev]
 debug = "line-tables-only"

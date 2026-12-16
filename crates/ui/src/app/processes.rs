@@ -210,6 +210,7 @@ mod tests {
         let mut app = App::showing(Default::default());
         let background = RecordingBackground::default();
         let change = Change::Save(Rule {
+            keep: false,
             path: r"C:\Apps\Editor.exe".into(),
             settings: Settings { priority: Some(Priority::Realtime), eco: None },
         });
@@ -229,7 +230,7 @@ mod tests {
         let row = app.backend.processes().unwrap()[0].clone();
         let id = row.id.unwrap();
         let settings = Settings { priority: Some(Priority::Low), eco: Some(Eco::On) };
-        let rule = Rule { path: row.path.clone().unwrap(), settings };
+        let rule = Rule { keep: false, path: row.path.clone().unwrap(), settings };
         app.go(Page::Processes);
         app.sampled_processes(Ok(vec![row]), &background);
         app.processes.report = Some(Ok(Report { rules: vec![rule], ..Report::default() }));
@@ -255,7 +256,7 @@ mod tests {
         let id = row.id.unwrap();
         let settings = Settings { priority: Some(Priority::Low), eco: Some(Eco::On) };
         let saved_path = row.path.clone().unwrap().to_uppercase();
-        let rule = Rule { path: saved_path.clone(), settings };
+        let rule = Rule { keep: false, path: saved_path.clone(), settings };
         app.go(Page::Processes);
         app.sampled_processes(Ok(vec![row]), &background);
         app.processes.report = Some(Ok(Report { rules: vec![rule], ..Report::default() }));
@@ -274,6 +275,7 @@ mod tests {
         let mut app = App::showing(Default::default());
         let background = RecordingBackground::default();
         let rule = Rule {
+            keep: false,
             path: r"C:\Apps\Browser.exe".into(),
             settings: Settings { priority: Some(Priority::Low), eco: None },
         };
@@ -319,6 +321,7 @@ mod tests {
         app.process_rules_loaded(Err(Failure::NotRunning));
 
         let rule = Rule {
+            keep: false,
             path: r"C:\Apps\Browser.exe".into(),
             settings: Settings { priority: Some(Priority::Low), eco: None },
         };

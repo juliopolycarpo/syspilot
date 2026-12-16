@@ -33,6 +33,8 @@ pub enum Change {
 /// Scheduling settings applied to each instance of an executable on launch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
+    /// Recheck matched instances after launch.
+    pub keep: bool,
     /// Full executable path as observed by Windows.
     pub path: String,
     /// Settings to apply.
@@ -61,6 +63,8 @@ pub fn rule_for<'a>(rules: &'a [Rule], path: Option<&str>) -> Option<&'a Rule> {
 /// Saved process rules and the latest process changes, newest first.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
+    /// Instances paused after repeated mismatches or inspection failures.
+    pub paused: Vec<ProcessId>,
     /// Launch rules.
     pub rules: Vec<Rule>,
     /// Removed paths with running instances still awaiting restoration.
@@ -93,8 +97,8 @@ impl StoredRules {
     /// Decodes the service's versioned hex-encoded postcard document.
     pub fn decode(text: &str) -> Result<Self, String> {
         let (version, hex) = text.split_once('\n').unwrap_or((text, ""));
-        if version != "1" {
-            return Err(format!("(process rules schema): expected 1 | received: {version:?}"));
+        if version != "2" {
+            return Err(format!("(process rules schema): expected 2 | received: {version:?}"));
         }
         if hex.len() % 2 != 0 {
             return Err("(process rules data): expected hex pairs | received: odd length".into());
@@ -128,7 +132,7 @@ impl StoredRules {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";
         let bytes = postcard::to_stdvec(self).map_err(|error| error.to_string())?;
         let mut text = String::with_capacity(2 + 2 * bytes.len());
-        text.push_str("1\n");
+        text.push_str("2\n");
         for byte in bytes {
             text.push(char::from(DIGITS[usize::from(byte >> 4)]));
             text.push(char::from(DIGITS[usize::from(byte & 15)]));
@@ -147,6 +151,7 @@ mod tests {
         let path = r"C:\Users\User\App.exe".to_owned();
         let state = StoredRules {
             rules: vec![Rule {
+                keep: true,
                 path: path.clone(),
                 settings: Settings { priority: Some(Priority::Low), eco: None },
             }],
@@ -183,7 +188,11 @@ mod tests {
 
     #[test]
     fn a_rule_is_found_for_its_path_in_any_case() {
-        let rules = [Rule { path: r"C:\Apps\Editor.exe".into(), settings: Settings::default() }];
+        let rules = [Rule {
+            keep: false,
+            path: r"C:\Apps\Editor.exe".into(),
+            settings: Settings::default(),
+        }];
         for (path, found) in [
             (Some(r"c:\apps\EDITOR.exe"), true),
             (Some(r"C:\Apps\Other.exe"), false),
@@ -200,19 +209,19 @@ mod tests {
 
     #[test]
     fn process_rules_reject_an_unknown_schema() {
-        let error = StoredRules::decode("2\n0000").unwrap_err();
+        let error = StoredRules::decode("1\n0000").unwrap_err();
         assert_eq!(
-            error, "(process rules schema): expected 1 | received: \"2\"",
-            "(process rules schema 2): expected the unsupported schema error | received: {error}"
+            error, "(process rules schema): expected 2 | received: \"1\"",
+            "(process rules schema 1): expected the unsupported schema error | received: {error}"
         );
     }
 
     #[test]
     fn process_rules_reject_invalid_or_trailing_bytes() {
         for (text, expected) in [
-            ("1\n0", "odd length"),
-            ("1\n\u{e9}", "invalid encoding"),
-            ("1\n000000", "expected no trailing bytes"),
+            ("2\n0", "odd length"),
+            ("2\n\u{e9}", "invalid encoding"),
+            ("2\n000000", "expected no trailing bytes"),
         ] {
             let error = StoredRules::decode(text).unwrap_err();
             assert!(

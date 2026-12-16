@@ -70,7 +70,7 @@ fn setup() -> Rules<FakeProcesses, MemoryStateStore> {
 }
 
 fn launch_rule(settings: Settings) -> Change {
-    Change::Save(Rule { path: APP.to_owned(), settings })
+    Change::Save(Rule { keep: false, path: APP.to_owned(), settings })
 }
 
 fn remove_rule() -> Change {
@@ -89,7 +89,7 @@ fn launch_rule_applies_to_each_instance_of_the_exact_path() {
     assert!(rules.has_rules());
     assert_eq!(
         rules.report().rules,
-        [Rule { path: APP.into(), settings: EFFICIENT }],
+        [Rule { keep: false, path: APP.into(), settings: EFFICIENT }],
         "(rules after launch): expected one active launch rule, including settings"
     );
 }
@@ -109,10 +109,12 @@ fn launch_rule_matches_the_path_in_any_case() {
         [(FIRST, EFFICIENT), (SECOND, EFFICIENT)],
         "(start as {lower}): expected the rule for {APP} applied"
     );
-    rules.change(Change::Save(Rule { path: lower.clone(), settings: BASELINE })).unwrap();
+    rules
+        .change(Change::Save(Rule { keep: false, path: lower.clone(), settings: BASELINE }))
+        .unwrap();
     assert_eq!(
         rules.report().rules,
-        [Rule { path: lower.clone(), settings: BASELINE }],
+        [Rule { keep: false, path: lower.clone(), settings: BASELINE }],
         "(save as {lower}): expected the rule for {APP} replaced"
     );
     rules.change(Change::Remove { path: APP.to_owned() }).unwrap();
@@ -133,8 +135,8 @@ fn stored_rules_that_differ_only_in_case_are_refused() {
     let store = MemoryStateStore::default();
     let state = StoredRules {
         rules: vec![
-            Rule { path: APP.to_owned(), settings: EFFICIENT },
-            Rule { path: APP.to_uppercase(), settings: EFFICIENT },
+            Rule { keep: false, path: APP.to_owned(), settings: EFFICIENT },
+            Rule { keep: false, path: APP.to_uppercase(), settings: EFFICIENT },
         ],
         originals: Vec::new(),
     };
@@ -302,7 +304,7 @@ fn unreadable_rules_are_never_treated_as_empty() {
 #[test]
 fn invalid_or_empty_rules_fail_before_save() {
     let mut rules = setup();
-    let invalid = Rule { path: "Example.exe".to_owned(), settings: EFFICIENT };
+    let invalid = Rule { keep: false, path: "Example.exe".to_owned(), settings: EFFICIENT };
     let error = rules.change(Change::Save(invalid)).unwrap_err();
     assert_eq!(error, "(process path): expected a full path | received: \"Example.exe\"");
     let error = rules.change(launch_rule(Settings::default())).unwrap_err();
@@ -331,6 +333,159 @@ fn partial_apply_keeps_saved_rule_and_original_for_restore() {
         "(partial apply then remove): expected restoration to change priority only"
     );
 }
+
+fn keep_rule(settings: Settings) -> Change {
+    Change::Save(Rule { keep: true, path: APP.to_owned(), settings })
+}
+
+#[test]
+fn only_running_kept_matches_enable_event_checks() {
+    let mut rules = setup();
+    rules.change(launch_rule(EFFICIENT)).unwrap();
+    assert_eq!(rules.check_after, None);
+    rules.processes.rows.clear();
+    rules.change(keep_rule(EFFICIENT)).unwrap();
+    assert_eq!(rules.check_after, None);
+    rules.processes.add(SECOND, APP);
+    rules.started(SECOND);
+    let due = rules.check_after.unwrap();
+    rules.check(due - Duration::from_millis(1));
+    assert_eq!(rules.check_after, Some(due));
+    rules.check(due);
+    assert_eq!(rules.check_after, Some(due + MIN_CHECK_INTERVAL));
+    assert_eq!(rules.processes.writes, [(FIRST, EFFICIENT), (SECOND, EFFICIENT)]);
+    rules.exited(SECOND);
+    assert_eq!(rules.check_after, None);
+}
+
+/// Regression test: a kept rule stopped correcting drift on an instance
+/// started with the path in another case, and removing the rule left that
+/// instance checked.
+#[test]
+fn kept_rule_checks_an_instance_started_with_the_path_in_another_case() {
+    let lower = APP.to_lowercase();
+    let mut rules = setup();
+    rules.processes.rows.clear();
+    rules.change(keep_rule(EFFICIENT)).unwrap();
+    rules.processes.add(SECOND, &lower);
+    rules.started(SECOND);
+    rules.processes.rows.get_mut(&SECOND.pid).unwrap().settings = BASELINE;
+    rules.check(rules.check_after.unwrap());
+    assert_eq!(
+        rules.processes.writes,
+        [(SECOND, EFFICIENT), (SECOND, EFFICIENT)],
+        "(drift on {lower}): expected the kept rule for {APP} applied again"
+    );
+    rules.change(remove_rule()).unwrap();
+    assert_eq!(rules.check_after, None, "(remove {APP}): expected no check left for {lower}");
+}
+
+#[test]
+fn checks_correct_drift_without_replacing_initial_values_or_touching_unmanaged_fields() {
+    let mut rules = setup();
+    let managed = Settings { eco: BASELINE.eco, priority: None };
+    rules.change(keep_rule(managed)).unwrap();
+    assert!(rules.processes.writes.is_empty());
+    rules.processes.rows.get_mut(&FIRST.pid).unwrap().settings = EFFICIENT;
+    rules.check(rules.check_after.unwrap());
+    assert_eq!(rules.processes.writes, [(FIRST, managed)]);
+    rules.change(remove_rule()).unwrap();
+    assert_eq!(rules.check_after, None);
+    assert_eq!(
+        rules.processes.rows[&FIRST.pid].settings,
+        Settings { priority: EFFICIENT.priority, eco: BASELINE.eco }
+    );
+}
+
+#[test]
+fn repeated_overrides_pause_only_the_contested_instance_until_resaved() {
+    let mut rules = setup();
+    rules.processes.add(SECOND, APP);
+    rules.change(keep_rule(EFFICIENT)).unwrap();
+    for _ in 0..4 {
+        rules.processes.rows.get_mut(&FIRST.pid).unwrap().settings = BASELINE;
+        rules.check(rules.check_after.unwrap());
+    }
+    assert!(rules.report().history[0].contains("Contested"));
+    assert_eq!(rules.report().paused, [FIRST]);
+    rules.started(FIRST);
+    rules.reconcile();
+    assert_eq!(rules.processes.writes.len(), 5);
+    rules.exited(SECOND);
+    assert_eq!(rules.check_after, None);
+    rules.change(keep_rule(EFFICIENT)).unwrap();
+    assert!(rules.report().paused.is_empty());
+    assert_eq!(rules.processes.rows[&FIRST.pid].settings, EFFICIENT);
+    rules.change(remove_rule()).unwrap();
+    assert_eq!(rules.processes.rows[&FIRST.pid].settings, BASELINE);
+}
+
+#[test]
+fn event_check_does_not_follow_reused_pid() {
+    let mut rules = setup();
+    rules.change(keep_rule(EFFICIENT)).unwrap();
+    rules.processes.add(REUSED, APP);
+    rules.check(rules.check_after.unwrap());
+    assert_eq!(rules.check_after, None);
+    assert_eq!(rules.processes.writes, [(FIRST, EFFICIENT)]);
+}
+
+#[test]
+fn incomplete_process_observations_recover_without_spending_corrections() {
+    let mut rules = setup();
+    rules.change(keep_rule(EFFICIENT)).unwrap();
+    let mut row = rules.processes.rows.remove(&FIRST.pid).unwrap();
+    rules.check(rules.check_after.unwrap());
+    row.settings = BASELINE;
+    for (id, path) in [(None, Some(APP.to_owned())), (Some(FIRST), None)] {
+        row.id = id;
+        row.path = path;
+        rules.processes.rows.insert(FIRST.pid, row.clone());
+        rules.check(rules.check_after.unwrap());
+        assert!(
+            rules.check_after.is_some(),
+            "missing identity must keep the instance eligible for checks"
+        );
+    }
+    assert_eq!(rules.processes.writes, [(FIRST, EFFICIENT)]);
+    rules.processes.add(FIRST, APP);
+    rules.check(rules.check_after.unwrap());
+    assert_eq!(rules.processes.writes, [(FIRST, EFFICIENT), (FIRST, EFFICIENT)]);
+    assert!(rules.report().paused.is_empty());
+}
+
+#[test]
+fn read_errors_pause_with_recovery_instructions_and_a_separate_budget() {
+    let mut rules = setup();
+    rules.change(keep_rule(EFFICIENT)).unwrap();
+    rules.processes.rows.clear();
+    for _ in 0..3 {
+        rules.check(rules.check_after.unwrap());
+    }
+    rules.processes.add(FIRST, APP);
+    rules.check(rules.check_after.unwrap());
+    assert_eq!(
+        rules.processes.writes.len(),
+        2,
+        "expected a correction after three failed inspections"
+    );
+    for _ in 0..4 {
+        rules.processes.rows.get_mut(&FIRST.pid).unwrap().settings.eco = None;
+        rules.check(rules.check_after.unwrap());
+    }
+    let report = rules.report();
+    assert_eq!(report.paused, [FIRST]);
+    assert!(
+        report.history[0].contains("Can't check") && report.history[0].contains("Save the rule"),
+        "(read failure): expected retry instructions | received: {:?}",
+        report.history
+    );
+    assert_eq!(rules.check_after, None);
+    rules.processes.add(FIRST, APP);
+    rules.change(keep_rule(EFFICIENT)).unwrap();
+    assert!(rules.report().paused.is_empty());
+}
+
 #[test]
 fn failed_removal_remains_visible_across_restart_and_can_be_retried() {
     let mut rules = setup();
@@ -382,8 +537,10 @@ fn retry_cannot_remove_a_rule_saved_since_restoration_failed() {
 fn restore_all_clears_saved_rules_and_keeps_failed_originals_until_retry() {
     let mut rules = setup();
     rules.processes.add(SECOND, OTHER_APP);
-    rules.change(launch_rule(EFFICIENT)).unwrap();
-    rules.change(Change::Save(Rule { path: OTHER_APP.into(), settings: EFFICIENT })).unwrap();
+    rules.change(keep_rule(EFFICIENT)).unwrap();
+    rules
+        .change(Change::Save(Rule { keep: false, path: OTHER_APP.into(), settings: EFFICIENT }))
+        .unwrap();
     rules.processes.ignore_eco = true;
 
     let error = rules.restore_all().unwrap_err();
