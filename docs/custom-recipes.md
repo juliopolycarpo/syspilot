@@ -322,3 +322,115 @@ Microsoft does document a policy for this, *Enable Energy Saver to Always Be
 On* ([`EnableEnergySaver`](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-power#enableenergysaver)),
 but lists it only for Windows Insider builds. Where it applies, it takes
 effect without a restart and locks the switch in Settings.
+
+## Choose a screen saver and timeout
+
+You can set the program and timeout separately. Pick a trusted screen saver
+already installed on the PC and change the path if Windows is on another
+drive. This example uses the blank screen saver.
+
+```toml
+[[custom]]
+id = "custom.screen-saver-program"
+title = "Use the blank screen saver"
+action = { registry = { scope = "user", key = 'Software\Policies\Microsoft\Windows\Control Panel\Desktop', name = "SCRNSAVE.EXE", data = { sz = 'C:\Windows\System32\scrnsave.scr' } } }
+```
+
+To start it after ten minutes of inactivity, set the timeout in seconds.
+Replace `"600"` with a positive number up to `"599940"`, keeping the quotes.
+
+```toml
+[[custom]]
+id = "custom.screen-saver-timeout"
+title = "Start the screen saver after ten minutes"
+action = { registry = { scope = "user", key = 'Software\Policies\Microsoft\Windows\Control Panel\Desktop', name = "ScreenSaveTimeOut", data = { sz = "600" } } }
+```
+
+[Microsoft's display policies](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-controlpaneldisplay)
+describe the two settings. The value names and string types come from
+`ControlPanelDisplay.admx`. Each policy takes over the corresponding control
+in Screen Saver Settings. Neither starts a screen saver if you've turned
+screen savers off.
+
+To require a password on return, first check that the chosen screen saver
+runs and the timeout is nonzero. The same Microsoft page names
+`ScreenSaverIsSecure`. The template stores the on state as the string `"1"`.
+This alone won't lock an idle PC.
+
+```toml
+[[custom]]
+id = "custom.screen-saver-password"
+title = "Require a password after the screen saver"
+action = { registry = { scope = "user", key = 'Software\Policies\Microsoft\Windows\Control Panel\Desktop', name = "ScreenSaverIsSecure", data = { sz = "1" } } }
+```
+
+## Show only open windows in Alt+Tab
+
+For testing only. [Microsoft's Multitasking policy](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-multitasking)
+is in preview. It controls whether individual browser tabs appear in Alt+Tab.
+Microsoft names the policy `BrowserAltTabBlowout` and gives the key.
+The dropdown in `Multitasking.admx` gives the value name and maps 4 to
+open windows only. The policy only covers Alt+Tab.
+
+```toml
+[[custom]]
+id = "custom.alt-tab-windows"
+title = "Show only open windows in Alt+Tab"
+action = { registry = { scope = "user", key = 'Software\Policies\Microsoft\Windows\Explorer', name = "MultiTaskingAltTabFilter", data = { dword = 4 } } }
+```
+
+## Show the full date and time on the taskbar
+
+For testing on Windows Insider Preview. [Taskbar policies](https://learn.microsoft.com/windows/configuration/taskbar/policy-settings)
+describe the longer format with the year and AM/PM marker. Restart the PC
+to see the change. The [Start policy reference](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-start#turnoffabbreviateddatetimeformat)
+gives the key and data but lists only preview builds.
+
+```toml
+[[custom]]
+id = "custom.full-taskbar-date-time"
+title = "Show the full date and time on the taskbar"
+action = { registry = { scope = "user", key = 'Software\Policies\Microsoft\Windows\Explorer', name = "TurnOffAbbreviatedDateTimeFormat", data = { dword = 1 } } }
+```
+
+## Settings that still need testing
+
+The policy templates above were checked on Windows build 26300. None of
+the following candidates has been tested on a running system for this
+guide. They are left out of the examples until their effects are verified.
+
+- **Lock screen widgets**. The [preview policy](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-newsandinterests#disablewidgetsonlockscreen)
+  says turning the policy on hides widgets. Its table and
+  `NewsAndInterests.admx` map the enabled state to 0 and disabled to 1.
+  Check `HKLM\SOFTWARE\Policies\Microsoft\Dsh\DisableWidgetsOnLockScreen`
+  with the value absent, 0 and 1 on a test PC. Leave both the lock screen
+  and widgets available and record which state hides widgets on that build.
+- **Sign-in picture**. [Windows Backup](https://learn.microsoft.com/windows/configuration/windows-backup/catalog)
+  lists the switch for showing the lock screen picture at sign-in.
+  It gives no mapping to the proposed machine value
+  `HKLM\SOFTWARE\Policies\Microsoft\Windows\System\DisableLogonBackgroundImage`.
+  Check whether 1 hides the picture and whether restoring the old value
+  restores the user's choice. Leave background blur unchanged.
+- **Run dialog**. [Advanced settings](https://learn.microsoft.com/windows/advanced-settings/)
+  documents End task. The proposed value for a new Win+R dialog,
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings\Run`
+  set to 1, is unofficial. Check whether the dialog changes on the target
+  build without any feature flags.
+- **Edge startup and search**. Microsoft limits [startup behavior](https://learn.microsoft.com/deployedge/microsoft-edge-policies/restoreonstartup)
+  and [default search](https://learn.microsoft.com/deployedge/microsoft-edge-policies/defaultsearchproviderenabled)
+  to managed or domain-joined Windows PCs. On an unmanaged test PC, check
+  `edge://policy` for ignored or rejected policies under
+  `HKLM\SOFTWARE\Policies\Microsoft\Edge`. Verify that `RestoreOnStartup`
+  set to 5 actually opens a new tab after restarting Edge. A startup list
+  (`RestoreOnStartupURLs`), Home button (`HomepageLocation`), new tab
+  (`NewTabPageLocation`) and search provider (`DefaultSearchProvider*`)
+  each need separate checks. Pair `DefaultSearchProviderEnabled` with a
+  [search URL](https://learn.microsoft.com/deployedge/microsoft-edge-policies/defaultsearchprovidersearchurl)
+  containing `{searchTerms}`.
+- **Tablet behavior**. Since Windows 11 22H2, [Windows can override the device type](https://learn.microsoft.com/windows-hardware/customize/desktop/settings-for-better-tablet-experiences)
+  with `HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl\ConvertibilityEnabled`.
+  A DWORD of 0 marks the PC as nonconvertible and any nonzero value marks
+  it as convertible. This overrides enclosure and DeviceForm detection.
+  It doesn't directly switch tablet mode. Leave `ConvertibleSlateMode` to
+  the hardware. On a convertible, check keyboard attachment and removal,
+  then restore the original value or its absence and check again.
