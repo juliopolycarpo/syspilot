@@ -255,15 +255,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// Applies the profile, then serves events until told to stop.
     pub fn run(&mut self) {
         self.core.boot();
-        if self.process_rules.as_ref().is_ok_and(Rules::has_rules) {
-            let watch = self.watch_processes();
-            if let Ok(rules) = &mut self.process_rules {
-                if let Err(error) = watch {
-                    rules.record(error);
-                }
-                rules.reconcile();
-            }
-        }
+        self.start_process_rules();
         self.parts.logger.configure(self.core.profile().logging.clone());
         self.settle();
         loop {
@@ -479,6 +471,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// Lets the settings kept per user reach the user `sid`, who signed in,
     /// and watches their keys.
     fn user_logged_on(&mut self, sid: String) {
+        self.retry_process_rules();
         self.trigger(&TriggerEvent::Logon { sid: sid.clone() });
         self.region_trigger(&RegionTrigger::Logon(sid));
         self.sync_watches();
@@ -622,6 +615,31 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         match asked {
             Ok(()) => Response::Ok,
             Err(reason) => Response::Refused(Refusal::new(ErrorCode::Unsupported, reason)),
+        }
+    }
+
+    /// Watches for launches and applies saved rules to what already runs,
+    /// when there are rules or restorations to finish.
+    fn start_process_rules(&mut self) {
+        if self.process_rules.as_ref().is_ok_and(Rules::has_rules) {
+            let watch = self.watch_processes();
+            if let Ok(rules) = &mut self.process_rules {
+                if let Err(error) = watch {
+                    rules.record(error);
+                }
+                rules.reconcile();
+            }
+        }
+    }
+
+    /// Reads process rules that couldn't be read before, on a sign-in, the
+    /// same trigger that retries a profile that couldn't be read. Without
+    /// this, rules unreadable at start stay unapplied until an administrator
+    /// happens to open the Processes page.
+    fn retry_process_rules(&mut self) {
+        if self.process_rules.is_err() {
+            self.process_rules = Rules::load(NativeProcesses, self.core.store.clone());
+            self.start_process_rules();
         }
     }
 
@@ -2739,6 +2757,27 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.log_dir);
         }
+    }
+
+    /// Regression test: process rules that couldn't be read at start stayed
+    /// unapplied until an administrator opened the Processes page.
+    #[test]
+    fn process_rules_unreadable_at_start_are_read_again_on_sign_in() {
+        let store = MemoryStateStore::default();
+        store.make_unreadable("process-rules.state", true);
+        let mut stepped = SteppedHost::with_store(&FakeOs::default(), CATALOG, store.clone());
+        let host = &mut stepped.host;
+        assert!(
+            host.process_rules.is_err(),
+            "(process rules at start): expected a read error | received: loaded rules"
+        );
+        store.make_unreadable("process-rules.state", false);
+        host.user_logged_on("S-1-5-21-1-2-3-1001".into());
+        assert!(
+            host.process_rules.is_ok(),
+            "(process rules after sign-in): expected loaded rules | received: {:?}",
+            host.process_rules.as_ref().err()
+        );
     }
 
     #[test]
