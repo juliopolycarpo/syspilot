@@ -51,6 +51,13 @@ pub fn same_image(left: &str, right: &str) -> bool {
     left.chars().flat_map(char::to_lowercase).eq(right.chars().flat_map(char::to_lowercase))
 }
 
+/// The rule among `rules` for the executable at `path`, matched as
+/// [`same_image`] does.
+pub fn rule_for<'a>(rules: &'a [Rule], path: Option<&str>) -> Option<&'a Rule> {
+    let path = path?;
+    rules.iter().find(|rule| same_image(&rule.path, path))
+}
+
 /// Saved process rules and the latest process changes, newest first.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
@@ -170,6 +177,23 @@ mod tests {
                 same,
                 "(same image {left:?} and {right:?}): expected {same} | received: {}",
                 !same
+            );
+        }
+    }
+
+    #[test]
+    fn a_rule_is_found_for_its_path_in_any_case() {
+        let rules = [Rule { path: r"C:\Apps\Editor.exe".into(), settings: Settings::default() }];
+        for (path, found) in [
+            (Some(r"c:\apps\EDITOR.exe"), true),
+            (Some(r"C:\Apps\Other.exe"), false),
+            (None, false),
+        ] {
+            assert_eq!(
+                rule_for(&rules, path).is_some(),
+                found,
+                "(rule for {path:?}): expected found: {found} | received: {}",
+                !found
             );
         }
     }

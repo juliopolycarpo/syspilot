@@ -268,6 +268,12 @@ fn waves_for(scenario: Scenario) -> Vec<&'static Wave> {
 
 /// Mutable part of the demo.
 struct DemoState {
+    processes: Vec<syspilot_proto::process::ProcessRow>,
+    rules: syspilot_proto::process_policy::Report,
+    originals: std::collections::BTreeMap<
+        syspilot_proto::process::ProcessId,
+        syspilot_proto::process::Settings,
+    >,
     snapshot: Snapshot,
     /// One sender per open listener, to announce data changes.
     listeners: Vec<mpsc::Sender<()>>,
@@ -1421,7 +1427,13 @@ impl DemoState {
             catalog: Arc::new(catalog),
             states,
         };
-        Self { snapshot, listeners: Vec::new() }
+        Self {
+            snapshot,
+            listeners: Vec::new(),
+            processes: demo_processes(),
+            rules: Default::default(),
+            originals: Default::default(),
+        }
     }
 }
 
@@ -1686,28 +1698,106 @@ fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Resu
     Ok(())
 }
 
+fn demo_processes() -> Vec<syspilot_proto::process::ProcessRow> {
+    use syspilot_proto::process::{Eco, Priority, ProcessId, ProcessRow, Settings};
+    [
+        ("Browser.exe", 4380, 4.2, 812u64, Priority::Normal, Eco::System),
+        ("Browser.exe", 8312, 0.4, 134, Priority::Low, Eco::On),
+        ("Editor.exe", 1376, 2.7, 246, Priority::AboveNormal, Eco::Off),
+        ("Indexer.exe", 6572, 1.1, 64, Priority::BelowNormal, Eco::On),
+        ("Media player.exe", 7052, 6.5, 310, Priority::Normal, Eco::System),
+        ("Recorder.exe", 2660, 0.8, 52, Priority::Realtime, Eco::Off),
+    ]
+    .into_iter()
+    .map(|(name, pid, cpu, mb, priority, eco)| ProcessRow {
+        name: name.into(),
+        path: Some(format!(r"C:\Apps\{name}")),
+        pid,
+        id: Some(ProcessId { pid, created: 1 }),
+        cpu: Some(cpu),
+        memory: Some(mb * 1024 * 1024),
+        settings: Settings { priority: Some(priority), eco: Some(eco) },
+    })
+    .collect()
+}
+
+impl DemoState {
+    fn change_process(
+        &mut self,
+        change: &syspilot_proto::process_policy::Change,
+    ) -> Result<(), Failure> {
+        use syspilot_proto::{
+            process::Settings,
+            process_policy::{Change, same_image},
+        };
+        let (path, id, settings) = match change {
+            Change::Once { path, id, settings } => (path, Some(*id), Some(*settings)),
+            Change::Save(rule) => (&rule.path, None, Some(rule.settings)),
+            Change::RetryRestore { path } => {
+                if self.rules.rules.iter().any(|rule| same_image(&rule.path, path)) {
+                    return Err(Failure::Other("A rule for this app is active again.".into()));
+                }
+                self.rules.pending_restorations.retain(|pending| !same_image(pending, path));
+                (path, None, None)
+            }
+            Change::Remove { path } => (path, None, None),
+        };
+        let mut found = false;
+        for row in &mut self.processes {
+            if !row.path.as_deref().is_some_and(|image| same_image(image, path))
+                || id.is_some() && id != row.id
+            {
+                continue;
+            }
+            found = true;
+            let mut values = settings.unwrap_or_default();
+            if id.is_none()
+                && let Some(row_id) = row.id
+            {
+                let original = self.originals.remove(&row_id).unwrap_or_default();
+                let managed = Settings {
+                    priority: values.priority.and(original.priority.or(
+                        row.settings.priority.filter(|_| values.priority != row.settings.priority),
+                    )),
+                    eco: values.eco.and(
+                        original
+                            .eco
+                            .or(row.settings.eco.filter(|_| values.eco != row.settings.eco)),
+                    ),
+                };
+                if managed != Settings::default() {
+                    self.originals.insert(row_id, managed);
+                }
+                values.priority = values.priority.or(original.priority);
+                values.eco = values.eco.or(original.eco);
+            }
+            row.settings.priority = values.priority.or(row.settings.priority);
+            row.settings.eco = values.eco.or(row.settings.eco);
+        }
+        if id.is_some() && !found {
+            return Err(Failure::Other("The process has exited.".into()));
+        }
+        if id.is_none() {
+            self.rules.rules.retain(|rule| !same_image(&rule.path, path));
+        }
+        if let Change::Save(rule) = change {
+            self.rules.rules.push(rule.clone());
+        }
+        self.rules.history.insert(0, path.clone());
+        Ok(())
+    }
+}
+
 impl Backend for DemoBackend {
     fn processes(&self) -> Result<Vec<syspilot_proto::process::ProcessRow>, Failure> {
-        use syspilot_proto::process::{Eco, Priority, ProcessId, ProcessRow, Settings};
-        Ok([
-            ("Browser.exe", 4380, 4.2, 812u64, Priority::Normal, Eco::System),
-            ("Browser.exe", 8312, 0.4, 134, Priority::Low, Eco::On),
-            ("Editor.exe", 1376, 2.7, 246, Priority::AboveNormal, Eco::Off),
-            ("Indexer.exe", 6572, 1.1, 64, Priority::BelowNormal, Eco::On),
-            ("Media player.exe", 7052, 6.5, 310, Priority::Normal, Eco::System),
-            ("Recorder.exe", 2660, 0.8, 52, Priority::Realtime, Eco::Off),
-        ]
-        .into_iter()
-        .map(|(name, pid, cpu, mb, priority, eco)| ProcessRow {
-            name: name.into(),
-            path: Some(format!(r"C:\Apps\{name}")),
-            pid,
-            id: Some(ProcessId { pid, created: 1 }),
-            cpu: Some(cpu),
-            memory: Some(mb * 1024 * 1024),
-            settings: Settings { priority: Some(priority), eco: Some(eco) },
-        })
-        .collect())
+        Ok(self.state().processes.clone())
+    }
+    fn process_rules(&self) -> Result<syspilot_proto::process_policy::Report, Failure> {
+        let state = self.state();
+        if !state.snapshot.elevated {
+            return Err(administrator_required());
+        }
+        Ok(state.rules.clone())
     }
 
     fn load(&self) -> Result<Snapshot, Failure> {
@@ -1734,6 +1824,9 @@ impl Backend for DemoBackend {
         let mut state = self.state();
         if !state.snapshot.elevated {
             return Err(administrator_required());
+        }
+        if let Request::ChangeProcess(change) = request {
+            return state.change_process(change);
         }
         apply(self.scenario, &mut state.snapshot, request)?;
         // A new look at the tuning devices or the memory management settings
@@ -1798,6 +1891,122 @@ mod tests {
     use crate::model::{self, ViewLevel};
     use syspilot_proto::message::tuning_history_device;
     use syspilot_proto::mmagent::{MmAgentChange, MmAgentConfig, MmAgentSettings, MmAgentStatus};
+
+    #[test]
+    fn a_demo_rule_restores_every_instance() {
+        use syspilot_proto::{
+            process::{Priority, Settings},
+            process_policy::{Change, Rule},
+        };
+        let demo = DemoBackend::new(Scenario::Healthy);
+        let before = demo.processes().unwrap();
+        let path = before[0].path.clone().unwrap();
+        let rule = Rule {
+            path: path.clone(),
+            settings: Settings { priority: Some(Priority::High), eco: None },
+        };
+        demo.send(&Request::ChangeProcess(Change::Save(rule.clone()))).unwrap();
+        let retry = Request::ChangeProcess(Change::RetryRestore { path: path.clone() });
+        assert!(
+            matches!(demo.send(&retry), Err(Failure::Other(reason)) if reason.contains("active again"))
+        );
+        assert_eq!(demo.process_rules().unwrap().rules, std::slice::from_ref(&rule));
+        assert_eq!(demo.processes().unwrap()[1].settings.priority, Some(Priority::High));
+        demo.send(&Request::ChangeProcess(Change::Remove { path: path.clone() })).unwrap();
+        assert_eq!(demo.processes().unwrap(), before);
+        demo.send(&Request::ChangeProcess(Change::Save(rule))).unwrap();
+        // A failed removal leaves its per-instance originals available for retry.
+        {
+            let mut state = demo.state();
+            state.rules.rules.clear();
+            state.rules.pending_restorations.push(path);
+        }
+        demo.send(&retry).unwrap();
+        assert!(demo.process_rules().unwrap().pending_restorations.is_empty());
+        assert_eq!(demo.processes().unwrap(), before);
+    }
+
+    #[test]
+    fn launch_rule_does_not_restore_a_field_it_never_changed() {
+        use syspilot_proto::{
+            process::{Priority, Settings},
+            process_policy::{Change, Rule},
+        };
+        let demo = DemoBackend::new(Scenario::Healthy);
+        let row = demo.processes().unwrap().remove(0);
+        let path = row.path.unwrap();
+        let rule = Rule {
+            path: path.clone(),
+            settings: Settings { priority: row.settings.priority, eco: None },
+        };
+        demo.send(&Request::ChangeProcess(Change::Save(rule))).unwrap();
+        demo.send(&Request::ChangeProcess(Change::Once {
+            path: path.clone(),
+            id: row.id.unwrap(),
+            settings: Settings { priority: Some(Priority::High), eco: None },
+        }))
+        .unwrap();
+        demo.send(&Request::ChangeProcess(Change::Remove { path })).unwrap();
+        assert_eq!(demo.processes().unwrap()[0].settings.priority, Some(Priority::High));
+    }
+
+    #[test]
+    fn demo_rule_removal_preserves_a_one_time_change_to_an_unmanaged_field() {
+        use syspilot_proto::{
+            process::{Eco, Priority, Settings},
+            process_policy::{Change, Rule},
+        };
+        let demo = DemoBackend::new(Scenario::Healthy);
+        let before = demo.processes().unwrap();
+        let path = before[0].path.clone().unwrap();
+        let rule = Rule {
+            path: path.clone(),
+            settings: Settings { priority: Some(Priority::High), eco: None },
+        };
+        demo.send(&Request::ChangeProcess(Change::Save(rule))).unwrap();
+        demo.send(&Request::ChangeProcess(Change::Once {
+            id: before[0].id.unwrap(),
+            path: path.clone(),
+            settings: Settings { priority: None, eco: Some(Eco::On) },
+        }))
+        .unwrap();
+        demo.send(&Request::ChangeProcess(Change::Remove { path })).unwrap();
+        let after = demo.processes().unwrap();
+        let expected = Settings { eco: Some(Eco::On), ..before[0].settings };
+        assert_eq!(
+            after[0].settings, expected,
+            "(demo rule removed): expected the original priority and the one-time EcoQoS | received: {:?}",
+            after[0].settings
+        );
+        assert_eq!(after[1], before[1]);
+    }
+
+    #[test]
+    fn replacing_a_demo_rule_restores_fields_it_no_longer_manages() {
+        use syspilot_proto::{
+            process::{Eco, Priority, Settings},
+            process_policy::{Change, Rule},
+        };
+        let demo = DemoBackend::new(Scenario::Healthy);
+        let before = demo.processes().unwrap();
+        let path = before[0].path.clone().unwrap();
+        for settings in [
+            Settings { priority: Some(Priority::Low), eco: Some(Eco::On) },
+            Settings { priority: None, eco: Some(Eco::Off) },
+        ] {
+            demo.send(&Request::ChangeProcess(Change::Save(Rule { path: path.clone(), settings })))
+                .unwrap();
+        }
+        let after = demo.processes().unwrap();
+        let expected = Settings { eco: Some(Eco::Off), ..before[0].settings };
+        assert_eq!(
+            after[0].settings, expected,
+            "(demo rule replaced): expected the restored priority and the new EcoQoS | received: {:?}",
+            after[0].settings
+        );
+        demo.send(&Request::ChangeProcess(Change::Remove { path })).unwrap();
+        assert_eq!(demo.processes().unwrap(), before);
+    }
 
     #[test]
     fn a_demo_builds_its_data_on_the_first_load_not_when_it_is_made() {

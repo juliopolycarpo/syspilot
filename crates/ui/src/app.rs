@@ -303,6 +303,7 @@ impl Page {
 /// A question the app is asking before it acts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dialog {
+    Process(syspilot_proto::process_policy::Change),
     /// Turning on a tweak that lowers security or reliability.
     Weakens {
         /// Tweak ID.
@@ -406,7 +407,8 @@ impl Dialog {
             Self::Tuning { action: TuningAction::Switch { device, .. }, .. } => {
                 Some(tuning_switch(device))
             }
-            Self::Tuning { .. }
+            Self::Process(_)
+            | Self::Tuning { .. }
             | Self::AdvancedLevel
             | Self::RemoveCustom { .. }
             | Self::ClearHistory
@@ -427,7 +429,7 @@ impl Dialog {
     /// button, off opens on Cancel.
     fn default_button(&self) -> ContentDialogButton {
         match self {
-            Self::RemoveCustom { .. }
+            Self::Process(_) | Self::RemoveCustom { .. }
             | Self::ClearHistory
             | Self::RemovePlan { .. }
             | Self::Weakens { .. }
@@ -480,6 +482,12 @@ fn tuning_save(
 /// Everything that can happen to the app.
 #[derive(Clone)]
 pub enum Message {
+    ShowRealtime(bool),
+    EditProcess(Option<syspilot_proto::process::ProcessId>),
+    ProcessDraft(syspilot_proto::process::Settings),
+    SubmitProcess(syspilot_proto::process_policy::Change),
+    ProcessSent(Result<(), Failure>),
+    RulesLoaded(Result<syspilot_proto::process_policy::Report, Failure>),
     /// Next process sample due.
     ProcessDue,
     /// One sample taken in the user's session.
@@ -1477,6 +1485,7 @@ impl App {
         let Some(dialog) = self.dialog.take() else { return };
         let agreed = result == ContentDialogResult::Primary;
         match dialog {
+            Dialog::Process(change) => self.answer_process(change, agreed, context),
             Dialog::Weakens { id, .. } if agreed => {
                 self.send(Some(id.clone()), Request::SetTweak { id, enabled: true }, context);
             }
@@ -1761,7 +1770,16 @@ impl Component for App {
                 self.window_width = size.width;
             }
             Message::Unseen(unseen) => self.set_unseen(unseen),
-            Message::ProcessDue => self.processes.waiting = false,
+            Message::ShowRealtime(on) => {
+                self.preferences.show_realtime = on;
+                self.save_preferences();
+            }
+            Message::EditProcess(id) => self.edit_process(id),
+            Message::ProcessDraft(settings) => self.processes.draft = settings,
+            Message::SubmitProcess(change) => self.submit_process(change, context),
+            Message::RulesLoaded(result) => self.process_rules_loaded(result),
+            Message::ProcessSent(result) => self.process_sent(result),
+            Message::ProcessDue => self.process_due(context),
             Message::SampledProcesses(result) => self.sampled_processes(result, context),
             Message::ProcessPage(page) => self.processes.page = page,
             Message::Filter(text) => {
@@ -2205,6 +2223,7 @@ impl App {
     fn dialog_view(&self, context: &ViewContext<Self>) -> ContentDialog {
         let language = self.language;
         let (title, text, agree) = match &self.dialog {
+            Some(Dialog::Process(change))=>pages::processes::question(change,language),
             Some(Dialog::Weakens { title, risk, .. }) => {
                 let (question, text) = model::weakens_question(title, risk, language);
                 (question, text, language.pick(Text {

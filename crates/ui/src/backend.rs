@@ -113,6 +113,9 @@ pub enum Change {
 
 /// The app's source of data and its way to change things.
 pub trait Backend: Send + Sync {
+    fn process_rules(&self) -> Result<syspilot_proto::process_policy::Report, Failure> {
+        Ok(Default::default())
+    }
     /// Captures the processes visible to this user.
     fn processes(&self) -> Result<Vec<syspilot_proto::process::ProcessRow>, Failure> {
         Ok(Vec::new())
@@ -387,6 +390,9 @@ impl ServiceBackend {
 }
 
 impl Backend for ServiceBackend {
+    fn process_rules(&self) -> Result<syspilot_proto::process_policy::Report, Failure> {
+        Ok(Client::connect(&self.instance)?.process_rules()?)
+    }
     fn processes(&self) -> Result<Vec<syspilot_proto::process::ProcessRow>, Failure> {
         self.sampler
             .lock()

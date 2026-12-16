@@ -378,6 +378,12 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             ),
         ),
         KeyedView::new(
+            "realtime", {
+                let title=language.pick(Text{en:"Show realtime process priority",pt_br:"Mostrar prioridade de processo em tempo real",es:"Mostrar prioridad de proceso en tiempo real",fr:"Afficher la priorité de processus en temps réel"});
+                setting(title,super::processes::warning(language),super::tweaks::switch(title,app.preferences.show_realtime,true,language,context.callback(Message::ShowRealtime)))
+            }
+        ),
+        KeyedView::new(
             "theme",
             setting_with_wide_control(
                 app.narrow(),

@@ -8,6 +8,207 @@ use crate::app::{App, Message, Page};
 use crate::widgets::{GAP_SMALL, GAP_TIGHT};
 use crate::{keys, model, widgets};
 
+use syspilot_proto::process_policy::{Change, rule_for};
+
+pub fn warning(language: Language) -> &'static str {
+    language.pick(Text{
+        en:"Realtime priority can prevent Windows from finishing important tasks. Your mouse may stop responding, and Windows may be unable to write cached data to disk.",
+        pt_br:"A prioridade em tempo real pode impedir o Windows de concluir tarefas importantes. O mouse pode parar de responder e o Windows pode não conseguir gravar dados em cache no disco.",
+        es:"La prioridad en tiempo real puede impedir que Windows termine tareas importantes. El mouse puede dejar de responder y Windows podría no guardar los datos en caché en el disco.",
+        fr:"La priorité en temps réel peut empêcher Windows de terminer des tâches importantes. La souris peut cesser de répondre et Windows peut ne pas écrire les données en cache sur le disque.",
+    })
+}
+
+pub fn question(change: &Change, l: Language) -> (String, String, &'static str) {
+    let (path, title, action) = match change {
+        Change::Save(rule) => (
+            &rule.path,
+            l.pick(Text {
+                en: "Use Realtime now and on future launches?",
+                pt_br: "Usar tempo real agora e nas próximas execuções?",
+                es: "¿Usar tiempo real ahora y al iniciar en el futuro?",
+                fr: "Utiliser la priorité temps réel maintenant et aux prochains lancements ?",
+            }),
+            l.pick(Text {
+                en: "Save rule",
+                pt_br: "Salvar regra",
+                es: "Guardar regla",
+                fr: "Enregistrer la règle",
+            }),
+        ),
+        Change::Once { path, .. } => (
+            path,
+            l.pick(Text {
+                en: "Use Realtime once for this process?",
+                pt_br: "Usar tempo real só desta vez?",
+                es: "¿Usar tiempo real solo esta vez?",
+                fr: "Utiliser la priorité temps réel cette fois ?",
+            }),
+            l.pick(Text {
+                en: "Apply once",
+                pt_br: "Aplicar uma vez",
+                es: "Aplicar una vez",
+                fr: "Appliquer une fois",
+            }),
+        ),
+        Change::RetryRestore { path } => (
+            path,
+            l.pick(Text {
+                en: "Try restoring the original process settings again?",
+                pt_br: "Tentar restaurar as configurações originais do processo novamente?",
+                es: "¿Volver a intentar restaurar los ajustes originales del proceso?",
+                fr: "Réessayer de restaurer les réglages d’origine du processus ?",
+            }),
+            l.pick(Text {
+                en: "Retry restoration",
+                pt_br: "Tentar restaurar novamente",
+                es: "Reintentar restauración",
+                fr: "Réessayer la restauration",
+            }),
+        ),
+        Change::Remove { path } => (
+            path,
+            l.pick(Text {
+                en: "Remove the rule and restore original settings?",
+                pt_br: "Remover a regra e restaurar as configurações originais?",
+                es: "¿Quitar la regla y restaurar los ajustes originales?",
+                fr: "Supprimer la règle et restaurer les paramètres initiaux ?",
+            }),
+            l.pick(Text { en: "Remove", pt_br: "Remover", es: "Quitar", fr: "Supprimer" }),
+        ),
+    };
+    let body = if matches!(change, Change::Remove { .. } | Change::RetryRestore { .. }) {
+        path.clone()
+    } else {
+        format!("{path}\n\n{}", warning(l))
+    };
+    (title.into(), body, action)
+}
+
+fn editor(app: &App, row: &ProcessRow, context: &ViewContext<App>) -> View {
+    use syspilot_proto::process_policy::Rule;
+    let l = app.language;
+    let (Some(id), Some(path)) = (row.id, row.path.clone()) else {
+        return widgets::dim("—").into();
+    };
+    let draft = app.processes.draft;
+    let unmanaged = l.pick(Text {
+        en: "Unmanaged",
+        pt_br: "Sem gerenciamento",
+        es: "Sin administrar",
+        fr: "Non géré",
+    });
+    let mut priorities = vec![
+        None,
+        Some(Priority::Low),
+        Some(Priority::BelowNormal),
+        Some(Priority::Normal),
+        Some(Priority::AboveNormal),
+        Some(Priority::High),
+    ];
+    if app.preferences.show_realtime {
+        priorities.push(Some(Priority::Realtime));
+    }
+    let priority = ComboBox::new()
+        .automation_name(headers(l)[3])
+        .items_source(
+            priorities
+                .iter()
+                .map(|v| v.map_or(unmanaged, |p| priority_label(p, l)))
+                .collect::<Vec<_>>(),
+        )
+        .selected_index(priorities.iter().position(|v| *v == draft.priority))
+        .on_selection_changed(context.callback(move |i: Option<usize>| {
+            Message::ProcessDraft(Settings {
+                priority: i.and_then(|n| priorities.get(n).copied()).unwrap_or(draft.priority),
+                ..draft
+            })
+        }));
+    let mut items = vec![
+        KeyedView::new("path", widgets::strong(format!("{path} · PID {}", row.pid))),
+        KeyedView::new("priority", widgets::beside(widgets::body(headers(l)[3]), priority)),
+    ];
+    if app.level() == model::ViewLevel::Advanced {
+        let options = [None, Some(Eco::System), Some(Eco::On), Some(Eco::Off)];
+        let eco = ComboBox::new()
+            .automation_name("EcoQoS")
+            .items_source(options.map(|v| v.map_or(unmanaged, |e| eco_label(e, l))))
+            .selected_index(options.iter().position(|v| *v == draft.eco))
+            .on_selection_changed(context.callback(move |i: Option<usize>| {
+                Message::ProcessDraft(Settings {
+                    eco: i.and_then(|n| options.get(n).copied()).unwrap_or(draft.eco),
+                    ..draft
+                })
+            }));
+        items.push(KeyedView::new("eco", widgets::beside(widgets::body("EcoQoS"), eco)));
+    }
+    let preset = Settings { priority: Some(Priority::Low), eco: Some(Eco::On) };
+    let reset = Settings { priority: Some(Priority::Normal), eco: Some(Eco::System) };
+    items.push(KeyedView::new(
+        "preset",
+        widgets::beside_or_below(
+            app.narrow(),
+            widgets::body(headers(l)[4]),
+            StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_SMALL).children((
+                Button::new()
+                    .content(eco_label(Eco::On, l))
+                    .on_click(context.message(Message::ProcessDraft(preset))),
+                Button::new()
+                    .content(eco_label(Eco::Off, l))
+                    .on_click(context.message(Message::ProcessDraft(reset))),
+            )),
+        ),
+    ));
+    let enabled = draft != Settings::default()
+        && !app.processes.sending
+        && (draft.priority != Some(Priority::Realtime) || app.preferences.show_realtime);
+    let can_save = enabled && app.processes.report.as_ref().is_some_and(Result::is_ok);
+    let once = Change::Once { id, path: path.clone(), settings: draft };
+    let save = Change::Save(Rule { path, settings: draft });
+    let actions = StackPanel::new()
+        .orientation(if app.narrow() { Orientation::Vertical } else { Orientation::Horizontal })
+        .spacing(GAP_SMALL)
+        .children((
+            Button::new()
+                .content(l.pick(Text {
+                    en: "Apply once",
+                    pt_br: "Aplicar uma vez",
+                    es: "Aplicar una vez",
+                    fr: "Appliquer une fois",
+                }))
+                .is_enabled(enabled)
+                .on_click(context.message(Message::SubmitProcess(once))),
+            Button::new()
+                .content(l.pick(Text {
+                    en: "Apply on launch",
+                    pt_br: "Aplicar ao iniciar",
+                    es: "Aplicar al iniciar",
+                    fr: "Appliquer au lancement",
+                }))
+                .is_enabled(can_save)
+                .on_click(context.message(Message::SubmitProcess(save))),
+            Button::new()
+                .content(l.pick(Text {
+                    en: "Cancel",
+                    pt_br: "Cancelar",
+                    es: "Cancelar",
+                    fr: "Annuler",
+                }))
+                .on_click(context.message(Message::EditProcess(None))),
+        ));
+    items.push(KeyedView::new(
+        "unmanaged-help",
+        widgets::caption(l.pick(Text {
+            en: "Apply once skips unmanaged settings. Saving a rule restores the original values for settings you stop managing.",
+            pt_br: "Aplicar uma vez ignora configurações sem gerenciamento. Salvar uma regra restaura os valores originais das configurações que você deixar de gerenciar.",
+            es: "Aplicar una vez omite los ajustes sin administrar. Al guardar una regla se restauran los valores originales de los ajustes que dejes de administrar.",
+            fr: "Appliquer une fois ignore les paramètres non gérés. Enregistrer une règle rétablit les valeurs initiales des paramètres que vous cessez de gérer.",
+        })),
+    ));
+    items.push(KeyedView::new("actions", actions));
+    widgets::card().content(StackPanel::new().spacing(GAP_SMALL).keyed_children(items)).into()
+}
+
 const PER_PAGE: usize = 20;
 
 fn priority_label(value: Priority, language: Language) -> &'static str {
@@ -235,17 +436,125 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         }
         let mut lines = Vec::new();
         if !app.narrow() {
-            lines.push(KeyedView::new("labels", columns(headers(language), true)));
+            let labels = columns(headers(language), true);
+            let labels = if app.can_change() {
+                widgets::beside(labels, Border::new().width(widgets::NUMBER_BOX_WIDTH))
+            } else {
+                labels
+            };
+            lines.push(KeyedView::new("labels", labels));
         }
         for row in matches.into_iter().skip(first).take(PER_PAGE) {
             let key = format!("{}-{:?}", row.pid, row.id);
-            lines.push(KeyedView::new(key, process_line(row, language, app.narrow())));
+            let line = process_line(row, language, app.narrow());
+            let report = state.report.as_ref().and_then(|r| r.as_ref().ok());
+            let saved = report.is_some_and(|r| rule_for(&r.rules, row.path.as_deref()).is_some());
+            let label = if saved {
+                language.pick(Text {
+                    en: "On launch",
+                    pt_br: "Ao iniciar",
+                    es: "Al iniciar",
+                    fr: "Au lancement",
+                })
+            } else {
+                language.pick(Text { en: "Edit", pt_br: "Editar", es: "Editar", fr: "Modifier" })
+            };
+            if app.can_change() && row.id.is_some() && row.path.is_some() {
+                let edit = Button::new()
+                    .content(label)
+                    .automation_name(format!("{label} {} · {}", row.name, row.pid))
+                    .is_enabled(!state.sending && report.is_some())
+                    .on_click(context.message(Message::EditProcess(row.id)));
+                lines.push(KeyedView::new(
+                    key.clone(),
+                    widgets::beside(
+                        line,
+                        Border::new().width(widgets::NUMBER_BOX_WIDTH).content(edit),
+                    ),
+                ));
+                if state.editing == row.id {
+                    lines.push(KeyedView::new(format!("edit-{key}"), editor(app, row, context)));
+                }
+            } else {
+                let line = if app.can_change() {
+                    widgets::beside(line, Border::new().width(widgets::NUMBER_BOX_WIDTH))
+                } else {
+                    line
+                };
+                lines.push(KeyedView::new(key, line));
+            }
         }
         content.push(KeyedView::new(
             "list",
             widgets::card()
                 .content(StackPanel::new().spacing(widgets::GAP_MEDIUM).keyed_children(lines)),
         ));
+    }
+    if let Some(report) = &state.report {
+        match report {
+            Err(e) => content.push(KeyedView::new(
+                "report-error",
+                widgets::dim(model::refusal::request_failure_text(e, language)),
+            )),
+            Ok(report) => {
+                if !report.rules.is_empty() {
+                    content.push(KeyedView::new(
+                        "rules",
+                        widgets::heading(language.pick(Text {
+                            en: "Launch rules",
+                            pt_br: "Regras de inicialização",
+                            es: "Reglas de inicio",
+                            fr: "Règles de lancement",
+                        })),
+                    ));
+                }
+                for rule in &report.rules {
+                    let path = rule.path.clone();
+                    let priority =
+                        rule.settings.priority.map_or("—", |v| priority_label(v, language));
+                    let eco = rule.settings.eco.map_or("—", |v| eco_label(v, language));
+                    let change = Change::Remove { path: path.clone() };
+                    let remove = question(&change, language).2;
+                    let button = Button::new()
+                        .content(remove)
+                        .automation_name(format!("{remove} {path}"))
+                        .is_enabled(!state.sending)
+                        .on_click(context.message(Message::SubmitProcess(change)));
+                    content.push(KeyedView::new(
+                        format!("rule-{path}"),
+                        widgets::beside(
+                            widgets::body(format!(
+                                "{path}\n{} · {priority}    EcoQoS · {eco}",
+                                headers(language)[3]
+                            )),
+                            button,
+                        ),
+                    ));
+                }
+                for path in &report.pending_restorations {
+                    let change = Change::RetryRestore { path: path.clone() };
+                    let retry = question(&change, language).2;
+                    let button = Button::new()
+                        .content(retry)
+                        .automation_name(format!("{retry} {path}"))
+                        .is_enabled(!state.sending)
+                        .on_click(context.message(Message::SubmitProcess(change)));
+                    content.push(KeyedView::new(
+                        format!("retry-{path}"),
+                        widgets::beside(widgets::body(path.clone()), button),
+                    ));
+                }
+                if !report.history.is_empty() {
+                    content.push(KeyedView::new(
+                        "history",
+                        widgets::heading(Page::History.label(language)),
+                    ));
+                    for (i, event) in report.history.iter().enumerate() {
+                        content.push(KeyedView::new(format!("log-{i}"), widgets::dim(event)));
+                    }
+                }
+            }
+        }
     }
     widgets::page(Page::Processes.label(language),language.pick(Text {
         en:"CPU and memory usage by process. A dash means a reading isn’t available yet.",
@@ -262,6 +571,28 @@ mod tests {
         backend::Backend,
         demo::{DemoBackend, Scenario},
     };
+
+    #[test]
+    fn confirmation_names_the_executable_and_the_scope() {
+        let path = r"C:\Apps\Editor.exe".to_owned();
+        let settings = Settings { priority: Some(Priority::Realtime), eco: None };
+        let save =
+            Change::Save(syspilot_proto::process_policy::Rule { path: path.clone(), settings });
+        let retry = Change::RetryRestore { path: path.clone() };
+        let (title, body, action) = question(&retry, Language::English);
+        assert!(title.contains("original process settings"));
+        assert_eq!(body, path);
+        assert_eq!(action, "Retry restoration");
+        let (title, body, _) = question(&save, Language::English);
+        assert!(title.contains("future launches"));
+        assert!(body.contains(&path) && body.contains("cached data"));
+        let once = Change::Once {
+            id: syspilot_proto::process::ProcessId { pid: 5, created: 1 },
+            path,
+            settings,
+        };
+        assert!(question(&once, Language::English).0.contains("once"));
+    }
 
     #[test]
     fn search_and_render_preserve_distinct_instances_and_partial_settings() {

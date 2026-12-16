@@ -77,6 +77,8 @@ pub struct Preferences {
     /// Whether the user has read the note shown before the Advanced level
     /// is used for the first time.
     pub advanced_acknowledged: bool,
+    /// Offer Realtime in the process priority menu.
+    pub show_realtime: bool,
     /// Colours.
     pub theme: Theme,
     /// Display language choice (`system` follows Windows).
@@ -91,6 +93,7 @@ impl Default for Preferences {
         Self {
             level: ViewLevel::Simple,
             advanced_acknowledged: false,
+            show_realtime: false,
             theme: Theme::System,
             language: LanguageChoice::System,
             hidden_sensors: BTreeSet::new(),
@@ -256,6 +259,7 @@ fn parse(text: &str) -> Preferences {
     let defaults = Preferences::default();
     Preferences {
         level: field(&table, "level").unwrap_or(defaults.level),
+        show_realtime: field(&table, "show-realtime").unwrap_or_default(),
         advanced_acknowledged: field(&table, "advanced-acknowledged")
             .unwrap_or(defaults.advanced_acknowledged),
         theme: field(&table, "theme").unwrap_or(defaults.theme),
@@ -670,7 +674,7 @@ mod tests {
         let text = fs::read_to_string(&file).unwrap();
         assert_eq!(
             text,
-            "level = \"advanced\"\nadvanced-acknowledged = true\ntheme = \"dark\"\n\
+            "level = \"advanced\"\nadvanced-acknowledged = true\nshow-realtime = false\ntheme = \"dark\"\n\
              language = \"pt-br\"\nhidden-sensors = [\"board.temp.auxtin1\"]\n",
             "(saved file): expected every key, in kebab-case"
         );
@@ -747,10 +751,18 @@ mod tests {
         Preferences {
             level: ViewLevel::Advanced,
             advanced_acknowledged: true,
+            show_realtime: false,
             theme: Theme::Dark,
             language: LanguageChoice::PortugueseBrazil,
             hidden_sensors: BTreeSet::from(["board.temp.auxtin1".to_owned()]),
         }
+    }
+
+    #[test]
+    fn realtime_is_opt_in_and_survives_restart() {
+        assert!(!parse("").show_realtime);
+        let saved = Preferences { show_realtime: true, ..Default::default() };
+        assert_eq!(parse(&to_text(&saved).unwrap()), saved);
     }
 
     #[test]
