@@ -35,3 +35,8 @@ id = "power.ahci-lpm-ac"
 title = "Garder les liens SATA actifs sur secteur"
 summary = "Les disques SATA connectés en AHCI restent dans l'état de lien actif quand le PC est sur secteur au lieu d'entrer en économie d'énergie du lien."
 side-effects = "Les disques SATA consomment davantage au repos quand le PC est sur secteur."
+
+[[tweak]]
+id = "power.require-password-on-wake"
+title = "Exiger un mot de passe à la sortie de veille"
+summary = "Windows vous demande de vous connecter à la sortie de veille, sur secteur comme sur batterie."

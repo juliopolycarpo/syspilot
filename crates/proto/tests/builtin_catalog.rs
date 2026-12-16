@@ -15,7 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use syspilot_proto::action::{Action, Scope};
-use syspilot_proto::catalog::{Catalog, Category, Direction, Level, Tweak};
+use syspilot_proto::catalog::{Catalog, Category, Direction, Level, Reboot, Tweak};
 
 /// Hosts a `source` URL may point to: primary Microsoft documentation only.
 const ALLOWED_SOURCE_HOSTS: [&str; 7] = [
@@ -672,6 +672,17 @@ fn sources_are_locale_free_microsoft_documentation() {
         .filter_map(|tweak| source_problem(&tweak.id, &tweak.source))
         .collect();
     assert_clean("sources", &problems);
+}
+
+#[test]
+fn touch_input_policy_requires_sign_out() {
+    let catalog = load_catalog();
+    let reboot = catalog.get("other.touch-input").map(|tweak| tweak.reboot);
+    assert_eq!(
+        reboot,
+        Some(Reboot::SignOut),
+        "(other.touch-input): expected sign-out | received: {reboot:?}"
+    );
 }
 
 #[test]

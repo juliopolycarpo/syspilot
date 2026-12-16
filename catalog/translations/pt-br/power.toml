@@ -35,3 +35,8 @@ id = "power.ahci-lpm-ac"
 title = "Manter links SATA ativos na tomada"
 summary = "Unidades SATA conectadas por AHCI permanecem no estado de link ativo enquanto o PC está na tomada em vez de entrar em economia de energia do link."
 side-effects = "Unidades SATA consomem mais energia em repouso enquanto o PC está na tomada."
+
+[[tweak]]
+id = "power.require-password-on-wake"
+title = "Exigir senha ao sair da suspensão"
+summary = "O Windows pede que você entre ao sair da suspensão, tanto na tomada quanto na bateria."

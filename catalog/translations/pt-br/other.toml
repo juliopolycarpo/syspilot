@@ -91,3 +91,32 @@ summary = "Bloquear o PC leva direto à tela de entrada, sem a imagem da tela de
 id = "other.game-bar-controller-button"
 title = "Impedir que o botão do controle abra a Barra de Jogos"
 summary = "Pressionar o botão Xbox em um controle de jogo deixa de abrir a Barra de Jogos."
+
+[[tweak]]
+id = "other.password-reveal"
+title = "Ocultar o botão de revelar senha"
+summary = "O Windows oculta o botão que mostra a senha que você está digitando."
+
+[[tweak]]
+id = "other.clear-sign-in-background"
+title = "Remover o desfoque da tela de entrada"
+summary = "A imagem de fundo fica nítida quando você entra no Windows."
+
+[[tweak]]
+id = "other.start-account-notifications"
+title = "Ocultar notificações da conta no menu Iniciar"
+summary = "O menu Iniciar deixa de mostrar lembretes na imagem da sua conta."
+side-effects = "Você pode perder lembretes para entrar de novo, fazer backup do PC, gerenciar o armazenamento na nuvem ou gerenciar uma assinatura do Microsoft 365 ou do Xbox."
+
+[[tweak]]
+id = "other.screen-saver"
+title = "Desativar a proteção de tela"
+summary = "A proteção de tela não inicia mais quando o PC fica ocioso."
+risk = "Se você depende da proteção de tela para bloquear o PC, outra pessoa pode usá-lo na sua ausência."
+side-effects = "Você não pode alterar as opções da proteção de tela enquanto este ajuste estiver ativo."
+
+[[tweak]]
+id = "other.touch-input"
+title = "Desativar a entrada por toque"
+summary = "A tela deixa de responder a toques e gestos para todos os usuários deste PC."
+side-effects = "Confira se você tem um mouse ou teclado para reativar a entrada por toque."

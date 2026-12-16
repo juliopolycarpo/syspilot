@@ -91,3 +91,32 @@ summary = "Al bloquear el PC se muestra directamente la pantalla de inicio de se
 id = "other.game-bar-controller-button"
 title = "Impedir que el botón del control abra Game Bar"
 summary = "Presionar el botón Xbox de un control ya no abre Game Bar."
+
+[[tweak]]
+id = "other.password-reveal"
+title = "Ocultar el botón para mostrar la contraseña"
+summary = "Windows oculta el botón que muestra la contraseña que estás escribiendo."
+
+[[tweak]]
+id = "other.clear-sign-in-background"
+title = "Quitar el desenfoque de la pantalla de inicio de sesión"
+summary = "La imagen de fondo se ve nítida al iniciar sesión."
+
+[[tweak]]
+id = "other.start-account-notifications"
+title = "Ocultar las notificaciones de cuenta en Inicio"
+summary = "Inicio deja de mostrar avisos en la imagen de tu cuenta."
+side-effects = "Podrías perderte avisos para volver a iniciar sesión, hacer una copia de seguridad del PC, gestionar el almacenamiento en la nube o gestionar una suscripción de Microsoft 365 o Xbox."
+
+[[tweak]]
+id = "other.screen-saver"
+title = "Desactivar el protector de pantalla"
+summary = "El protector de pantalla ya no se inicia cuando dejas el PC inactivo."
+risk = "Si dependes del protector de pantalla para bloquear el PC, otra persona podría usarlo en tu ausencia."
+side-effects = "No puedes cambiar las opciones del protector de pantalla mientras este ajuste esté activo."
+
+[[tweak]]
+id = "other.touch-input"
+title = "Desactivar la entrada táctil"
+summary = "La pantalla deja de responder a toques y gestos para todos los usuarios del PC."
+side-effects = "Asegúrate de tener un ratón o un teclado para volver a activar la entrada táctil."
