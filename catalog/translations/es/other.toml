@@ -106,7 +106,7 @@ summary = "La imagen de fondo se ve nítida al iniciar sesión."
 id = "other.start-account-notifications"
 title = "Ocultar las notificaciones de cuenta en Inicio"
 summary = "Inicio deja de mostrar avisos en la imagen de tu cuenta."
-side-effects = "Podrías perderte avisos para volver a iniciar sesión, hacer una copia de seguridad del PC, gestionar el almacenamiento en la nube o renovar suscripciones."
+side-effects = "Podrías perderte avisos para volver a iniciar sesión, hacer una copia de seguridad del PC, gestionar el almacenamiento en la nube o gestionar una suscripción de Microsoft 365 o Xbox."
 
 [[tweak]]
 id = "other.screen-saver"

@@ -106,7 +106,7 @@ summary = "L'image d'arrière-plan reste nette quand vous vous connectez."
 id = "other.start-account-notifications"
 title = "Masquer les notifications de compte dans le menu Démarrer"
 summary = "Le menu Démarrer n'affiche plus de rappels sur l'image de votre compte."
-side-effects = "Vous risquez de manquer des rappels pour vous reconnecter, sauvegarder votre PC, gérer le stockage en ligne ou renouveler vos abonnements."
+side-effects = "Vous risquez de manquer des rappels pour vous reconnecter, sauvegarder votre PC, gérer le stockage en ligne ou gérer un abonnement Microsoft 365 ou Xbox."
 
 [[tweak]]
 id = "other.screen-saver"

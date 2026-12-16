@@ -106,7 +106,7 @@ summary = "A imagem de fundo fica nítida quando você entra no Windows."
 id = "other.start-account-notifications"
 title = "Ocultar notificações da conta no menu Iniciar"
 summary = "O menu Iniciar deixa de mostrar lembretes na imagem da sua conta."
-side-effects = "Você pode perder lembretes para entrar de novo, fazer backup do PC, gerenciar o armazenamento na nuvem ou renovar assinaturas."
+side-effects = "Você pode perder lembretes para entrar de novo, fazer backup do PC, gerenciar o armazenamento na nuvem ou gerenciar uma assinatura do Microsoft 365 ou do Xbox."
 
 [[tweak]]
 id = "other.screen-saver"
