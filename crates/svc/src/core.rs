@@ -69,7 +69,7 @@ pub struct Core<S> {
     power: PowerKeeper,
     region: RegionKeeper,
     mmagent: MmAgentKeeper,
-    store: S,
+    pub(crate) store: S,
     os_build: u32,
     console: bool,
     fan_control: bool,
@@ -814,6 +814,8 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             | Request::CheckForUpdate
             | Request::InstallUpdate
             | Request::ApplyTuning
+            | Request::ProcessRules
+            | Request::ChangeProcess(_)
             | Request::RefreshTuning => {
                 let message = "(request): not valid at this point of the connection";
                 error(ErrorCode::Invalid, RefusalReason::Invalid(message.into()))

@@ -30,6 +30,7 @@ pub mod message;
 pub mod mmagent;
 pub mod power;
 pub mod process;
+pub mod process_policy;
 pub mod product;
 pub mod profile;
 pub mod region;

@@ -385,6 +385,8 @@ macro_rules! typed_requests {
 }
 
 typed_requests! {
+    /// Saved process rules and recent changes for an administrator.
+    process_rules() => Request::ProcessRules, ProcessRules -> crate::process_policy::Report;
     /// The tweak catalog.
     catalog() => Request::Catalog, Catalog -> crate::catalog::Catalog;
     /// State of every tweak and custom action.
@@ -483,6 +485,19 @@ mod tests {
 
     fn service_error(code: ErrorCode) -> Response {
         Response::Error(ServiceError { code, message: "refused".into() })
+    }
+
+    #[test]
+    fn process_rule_report_round_trips() {
+        let report =
+            crate::process_policy::Report { rules: vec![], history: vec!["Started".into()] };
+        let mut client = Client::handshake(ScriptedTransport::replying(&[
+            welcome(true),
+            Response::ProcessRules(report.clone()),
+        ]))
+        .unwrap();
+        assert_eq!(client.process_rules().unwrap(), report);
+        assert_eq!(client.stream.sent_requests().last(), Some(&Request::ProcessRules));
     }
 
     #[test]

@@ -32,10 +32,15 @@ use crate::hardware::{DRIVER_URL, Hardware};
 use crate::logger::SensorLogger;
 use crate::mmagent::MmAgentTrigger;
 use crate::power::PowerTrigger;
+use crate::process_native::NativeProcesses;
+use crate::process_rules::Rules;
+use crate::process_watch::ProcessWatch;
 use crate::region::RegionTrigger;
 use crate::tuning::{ApplyMark, Tuner, Tuning};
 use crate::updates::{Updater, Updates};
 use crate::watch::WatchSet;
+use syspilot_proto::process::ProcessId;
+use syspilot_proto::process_policy::Change as ProcessChange;
 
 /// The sensor section: writable by the service, readable by local users.
 /// The owner is explicit for the reason given at the pipe's descriptor.
@@ -120,6 +125,9 @@ pub struct Host<S> {
     parts: HostParts,
     queue: Arc<EventQueue>,
     core: Core<S>,
+    process_rules: Result<Rules<NativeProcesses, S>, String>,
+    process_watch: Option<ProcessWatch>,
+    trace_generation: u64,
     watches: WatchSet,
     section: MappedSection,
     subscribers: Vec<Subscriber>,
@@ -214,6 +222,9 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             watches: WatchSet::new(queue.clone()),
             parts,
             queue,
+            process_rules: Rules::load(NativeProcesses, core.store.clone()),
+            process_watch: None,
+            trace_generation: 0,
             core,
             section,
             subscribers: Vec::new(),
@@ -244,6 +255,15 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// Applies the profile, then serves events until told to stop.
     pub fn run(&mut self) {
         self.core.boot();
+        if self.process_rules.as_ref().is_ok_and(Rules::has_rules) {
+            let watch = self.watch_processes();
+            if let Ok(rules) = &mut self.process_rules {
+                if let Err(error) = watch {
+                    rules.record(error);
+                }
+                rules.reconcile();
+            }
+        }
         self.parts.logger.configure(self.core.profile().logging.clone());
         self.settle();
         loop {
@@ -286,6 +306,37 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     fn handle(&mut self, event: Event) -> Flow {
         match event {
             Event::Stop => return Flow::Stop,
+            Event::Process { generation, id, started } => {
+                if generation == self.trace_generation
+                    && let Ok(rules) = &mut self.process_rules
+                {
+                    if started {
+                        rules.started(id);
+                    } else {
+                        rules.exited(id);
+                    }
+                    if !rules.has_rules() {
+                        self.process_watch = None;
+                    }
+                }
+            }
+            Event::ProcessTraceProblem { generation, stopped } => {
+                if generation == self.trace_generation
+                    && let Ok(rules) = &mut self.process_rules
+                {
+                    if stopped {
+                        self.process_watch = None;
+                        rules
+                            .record("Process monitoring stopped. Save a rule to try again.".into());
+                    } else {
+                        rules.record(
+                            "Windows dropped process events. Checking running processes again."
+                                .into(),
+                        );
+                        rules.reconcile();
+                    }
+                }
+            }
             Event::Request { request, elevated, sid, reply } => {
                 return self.answer_or_park(*request, elevated, sid, reply);
             }
@@ -574,6 +625,65 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         }
     }
 
+    fn watch_processes(&mut self) -> Result<(), String> {
+        if self.process_watch.is_none() {
+            self.trace_generation = self.trace_generation.wrapping_add(1);
+            let generation = self.trace_generation;
+            let queue = self.queue.clone();
+            let errors = self.queue.clone();
+            self.process_watch = Some(
+                ProcessWatch::start(
+                    &self.parts.instance,
+                    Arc::new(move |pid, created, started| {
+                        queue.push(Event::Process {
+                            generation,
+                            id: ProcessId { pid, created },
+                            started,
+                        })
+                    }),
+                    Arc::new(move |stopped| {
+                        errors.push(Event::ProcessTraceProblem { generation, stopped })
+                    }),
+                )
+                .map_err(|error| format!("Can't watch for process launches. {error}"))?,
+            );
+        }
+        Ok(())
+    }
+
+    fn process_request(&mut self, change: Option<ProcessChange>) -> Result<Response, String> {
+        if self.process_rules.is_err() {
+            self.process_rules = Rules::load(NativeProcesses, self.core.store.clone());
+            if self.process_rules.as_ref().is_ok_and(Rules::has_rules) {
+                self.watch_processes()?;
+                if let Ok(rules) = &mut self.process_rules {
+                    rules.reconcile();
+                }
+            }
+        }
+        // Arm before the scan to cover starts between enumeration and subscription.
+        if matches!(change, Some(ProcessChange::Save(_))) && self.process_rules.is_ok() {
+            self.watch_processes()?;
+        }
+        let rules = self.process_rules.as_mut().map_err(|error| error.clone())?;
+        if let Some(change) = change {
+            let result = rules.change(change);
+            if !rules.has_rules() {
+                self.process_watch = None;
+            }
+            result?;
+            Ok(Response::Ok)
+        } else {
+            let mut report = rules.report();
+            if rules.has_rules() && self.process_watch.is_none() {
+                report
+                    .history
+                    .insert(0, "Process monitoring is off. Save a rule to try again.".into());
+            }
+            Ok(Response::ProcessRules(report))
+        }
+    }
+
     fn respond(
         &mut self,
         request: Request,
@@ -595,6 +705,13 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             return (refused, Effects::default());
         }
         let response = match request {
+            Request::ProcessRules | Request::ChangeProcess(_) => {
+                let change =
+                    if let Request::ChangeProcess(change) = request { Some(change) } else { None };
+                self.process_request(change).unwrap_or_else(|error| {
+                    Response::Refused(Refusal::new(ErrorCode::Failed, RefusalReason::Stated(error)))
+                })
+            }
             Request::CheckForUpdate => self.update_on_request(false),
             Request::InstallUpdate => self.update_on_request(true),
             Request::ApplyTuning => {
@@ -2621,6 +2738,38 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.log_dir);
         }
+    }
+
+    #[test]
+    fn process_rules_are_private_and_only_watch_while_needed() {
+        use syspilot_proto::process::{Priority, Settings};
+        use syspilot_proto::process_policy::Rule;
+        let mut stepped = SteppedHost::new(&FakeOs::default(), CATALOG);
+        let host = &mut stepped.host;
+        let path = format!(r"C:\{}\test.exe", host.parts.instance);
+        let save = Request::ChangeProcess(ProcessChange::Save(Rule {
+            path: path.clone(),
+            settings: Settings { priority: Some(Priority::BelowNormal), eco: None },
+        }));
+        for request in [Request::ProcessRules, save.clone()] {
+            assert!(matches!(
+                host.respond(request, false, None).0,
+                Response::Refused(Refusal { code: ErrorCode::AccessDenied, .. })
+            ));
+        }
+        assert!(host.process_watch.is_none());
+        assert_eq!(host.respond(save, true, None).0, Response::Ok);
+        assert!(host.process_watch.is_some());
+        let Response::ProcessRules(report) = host.respond(Request::ProcessRules, true, None).0
+        else {
+            panic!("(process rules): expected a report for the administrator")
+        };
+        assert_eq!(report.rules[0].path, path);
+        assert_eq!(
+            host.respond(Request::ChangeProcess(ProcessChange::Remove { path }), true, None).0,
+            Response::Ok
+        );
+        assert!(host.process_watch.is_none());
     }
 
     /// Turns logging on at `interval_secs`.

@@ -44,6 +44,10 @@ pub enum Event {
     Unsubscribed(u64),
     /// A watched registry key changed.
     RegistryChanged(u64),
+    /// A lifecycle hint from the active process trace.
+    Process { generation: u64, id: syspilot_proto::process::ProcessId, started: bool },
+    /// A lost buffer or a terminated consumer.
+    ProcessTraceProblem { generation: u64, stopped: bool },
     /// A user logged on to the given session.
     SessionLogon(u32),
     /// A user logged off the given session. Windows sends this while the

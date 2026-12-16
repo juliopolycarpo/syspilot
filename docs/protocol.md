@@ -47,7 +47,8 @@ settings, status, requests and history notes; version 24 the
 `MmAgentProblem::Unsupported` problem. Version 25 gave a catalog entry
 `requires`, the IDs of the entries it does nothing without. Version 26
 added `SetTweaks`, the `Requires` and `RequiredBy` refusals and
-`Inapplicable::RequirementOff`.
+`Inapplicable::RequirementOff`. Version 27 adds `ProcessRules` and
+`ChangeProcess` and the `ProcessRules` reply.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first
@@ -117,6 +118,17 @@ none either: a subscription with nothing to report is quiet.
 | `ApplyMmAgent`                  | `Ok`          | yes             |
 | `RefreshMmAgent`                | `Ok`          | no              |
 | `SetTweaks { ids, enabled }`    | `Ok`          | yes             |
+| `ProcessRules`                  | `ProcessRules` | yes             |
+| `ChangeProcess(Change)`         | `Ok`          | yes             |
+
+`ProcessRules` returns saved launch rules and the last 64 changes and
+failures since service start, newest first. `ChangeProcess` takes `Once`
+(PID, creation FILETIME, image path and settings), `Save` (path and
+settings) or `Remove` (path). An omitted field in a one-time change is
+left alone. Saving replaces the whole rule. Removing a field from a rule
+restores its original value on tracked instances. A refusal can describe a
+partial change, so read back the report and live settings after a failure.
+The app reads live processes with its own access rights.
 
 `SetTweaks` is one change: every ID is turned on or off, or none when one is
 refused. It is how an entry goes on with the entries it requires, and how a

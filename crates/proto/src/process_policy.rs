@@ -1,0 +1,164 @@
+//! Requests and responses for changing process scheduling settings.
+
+use serde::{Deserialize, Serialize};
+
+use crate::process::{ProcessId, Settings};
+
+/// An elevated process policy request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Change {
+    /// Changes the settings of one running process.
+    Once {
+        /// Running process identity.
+        id: ProcessId,
+        /// Executable path as observed by Windows.
+        path: String,
+        /// Settings to change.
+        settings: Settings,
+    },
+    /// Saves a launch rule and applies it to current matches.
+    Save(Rule),
+    /// Removes a rule and restores settings on its remaining instances.
+    Remove {
+        /// Executable path of the rule.
+        path: String,
+    },
+}
+
+/// Scheduling settings applied to each instance of an executable on launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rule {
+    /// Full executable path as observed by Windows.
+    pub path: String,
+    /// Settings to apply.
+    pub settings: Settings,
+}
+
+/// Saved process rules and the latest process changes, newest first.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    /// Launch rules.
+    pub rules: Vec<Rule>,
+    /// Process changes and failures since the service started.
+    pub history: Vec<String>,
+}
+
+/// The service's on-disk process rules and restoration snapshots.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredRules {
+    /// Launch rules.
+    pub rules: Vec<Rule>,
+    /// Original values of settings SysPilot attempted to change.
+    pub originals: Vec<Original>,
+}
+
+/// Original values before a process rule took effect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Original {
+    /// Identity of the running instance.
+    pub id: ProcessId,
+    /// Executable path of the instance.
+    pub path: String,
+    /// Original values of the settings affected by the rule.
+    pub settings: Settings,
+}
+
+impl StoredRules {
+    /// Decodes the service's versioned hex-encoded postcard document.
+    pub fn decode(text: &str) -> Result<Self, String> {
+        let (version, hex) = text.split_once('\n').unwrap_or((text, ""));
+        if version != "1" {
+            return Err(format!("(process rules schema): expected 1 | received: {version:?}"));
+        }
+        if hex.len() % 2 != 0 {
+            return Err("(process rules data): expected hex pairs | received: odd length".into());
+        }
+        let bytes: Result<Vec<_>, _> = (0..hex.len())
+            .step_by(2)
+            .map(|at| {
+                hex.get(at..at + 2)
+                    .filter(|pair| pair.bytes().all(|digit| digit.is_ascii_hexdigit()))
+                    .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                    .ok_or_else(|| {
+                        format!("(process rules data): expected a hex pair at byte {at} | received: invalid encoding")
+                    })
+            })
+            .collect();
+        let bytes = bytes?;
+        let (state, remainder) = postcard::take_from_bytes(&bytes).map_err(|error| {
+            format!("(process rules data): expected a saved document | received: {error}")
+        })?;
+        if !remainder.is_empty() {
+            return Err(format!(
+                "(process rules data): expected no trailing bytes | received: {}",
+                remainder.len()
+            ));
+        }
+        Ok(state)
+    }
+
+    /// Encodes the document for atomic replacement by the service.
+    pub fn encode(&self) -> Result<String, String> {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let bytes = postcard::to_stdvec(self).map_err(|error| error.to_string())?;
+        let mut text = String::with_capacity(2 + 2 * bytes.len());
+        text.push_str("1\n");
+        for byte in bytes {
+            text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+            text.push(char::from(DIGITS[usize::from(byte & 15)]));
+        }
+        Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process::Priority;
+
+    #[test]
+    fn process_rules_round_trip_with_a_restoration_snapshot() {
+        let path = r"C:\Users\User\App.exe".to_owned();
+        let state = StoredRules {
+            rules: vec![Rule {
+                path: path.clone(),
+                settings: Settings { priority: Some(Priority::Low), eco: None },
+            }],
+            originals: vec![Original {
+                id: ProcessId { pid: 22, created: 133_000_000_000_000_000 },
+                path,
+                settings: Settings { priority: Some(Priority::Normal), eco: None },
+            }],
+        };
+        let document = state.encode().unwrap();
+        assert_eq!(
+            StoredRules::decode(&document).unwrap(),
+            state,
+            "(process rules): expected the saved rules and original settings | received: {document}"
+        );
+    }
+
+    #[test]
+    fn process_rules_reject_an_unknown_schema() {
+        let error = StoredRules::decode("2\n0000").unwrap_err();
+        assert_eq!(
+            error, "(process rules schema): expected 1 | received: \"2\"",
+            "(process rules schema 2): expected the unsupported schema error | received: {error}"
+        );
+    }
+
+    #[test]
+    fn process_rules_reject_invalid_or_trailing_bytes() {
+        for (text, expected) in [
+            ("1\n0", "odd length"),
+            ("1\n\u{e9}", "invalid encoding"),
+            ("1\n000000", "expected no trailing bytes"),
+        ] {
+            let error = StoredRules::decode(text).unwrap_err();
+            assert!(
+                error.contains(expected),
+                "(process rules data {text:?}): expected error containing {expected:?} | received: {error}"
+            );
+        }
+    }
+}
