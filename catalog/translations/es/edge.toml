@@ -149,6 +149,6 @@ summary = "Las pestañas que no has usado durante un tiempo se suspenden, lo que
 
 [[tweak]]
 id = "edge.efficiency-mode"
-title = "Desactivar el modo de eficiencia en Edge"
+title = "Desactivar el ahorro de energía en Edge"
 summary = "Edge ya no limita el uso de los recursos del PC para que la batería dure más."
 side-effects = "Edge consume más energía, así que la batería de un portátil se agota antes."

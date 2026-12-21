@@ -367,14 +367,17 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name =
 
 [[tweak]]
 id = "edge.efficiency-mode"
-title = "Turn off efficiency mode in Edge"
+title = "Turn off energy saver in Edge"
 summary = "Edge no longer holds back on computer resources to make the battery last longer."
-detail = '''Sets the EfficiencyModeEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\EfficiencyModeEnabled (REG_DWORD), to 0: efficiency mode is never active and the EfficiencyMode and EfficiencyModeOnPowerEnabled policies have no effect. 1 follows the user's setting. Not configured, it is on for devices with a battery and off otherwise. Edge 106 and later, applied without a restart.'''
+detail = '''Sets two policies under HKLM\SOFTWARE\Policies\Microsoft\Edge, both REG_DWORD, to 0. BatterySaverModeAvailability (Edge 160 and later) turns energy saver off; 1 turns it on when the device is unplugged and the battery is low. EfficiencyModeEnabled (Edge 106 and later) does the same in the versions before that, where the feature is also called efficiency mode: it is never active, and the EfficiencyMode and EfficiencyModeOnPowerEnabled policies have no effect. Microsoft deprecated EfficiencyModeEnabled in Edge 160, where BatterySaverModeAvailability takes precedence over it, and says it becomes obsolete in Edge 166 or later (learn.microsoft.com/deployedge/microsoft-edge-policies/efficiencymodeenabled). Not configured, the user chooses in edge://settings/system. Applied without a restart.'''
 level = "simple"
 category = "edge"
 section = "Performance"
 side-effects = "Edge uses more power, so a laptop's battery runs down faster."
-source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/efficiencymodeenabled"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/batterysavermodeavailability"
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "EfficiencyModeEnabled", data = { dword = 0 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "BatterySaverModeAvailability", data = { dword = 0 } }

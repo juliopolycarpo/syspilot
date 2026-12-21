@@ -149,6 +149,6 @@ summary = "Guias que você não usa há algum tempo são suspensas, economizando
 
 [[tweak]]
 id = "edge.efficiency-mode"
-title = "Desativar o modo de eficiência no Edge"
+title = "Desativar a economia de energia no Edge"
 summary = "O Edge deixa de limitar os recursos do PC para prolongar a duração da bateria."
 side-effects = "O Edge consome mais energia, então a bateria de um notebook acaba mais rápido."
