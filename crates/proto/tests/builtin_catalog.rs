@@ -685,6 +685,22 @@ fn touch_input_policy_requires_sign_out() {
     );
 }
 
+/// Edge 160 moved energy saver to a new policy and deprecated the old one,
+/// which versions before it still read. One without the other leaves some
+/// versions of Edge with energy saver on.
+#[test]
+fn edge_energy_saver_is_turned_off_before_and_after_edge_160() {
+    let catalog = load_catalog();
+    let entry = catalog.get("edge.efficiency-mode").expect("the catalog has the entry");
+    let targets: Vec<String> = entry.actions.iter().filter_map(target_of).collect();
+    for policy in ["efficiencymodeenabled", "batterysavermodeavailability"] {
+        assert!(
+            targets.iter().any(|target| target.ends_with(&format!("\\{policy}"))),
+            "(edge.efficiency-mode): expected an action that sets {policy} | received: {targets:?}"
+        );
+    }
+}
+
 #[test]
 fn security_entries_are_advanced_and_carry_a_direction() {
     let catalog = load_catalog();

@@ -149,6 +149,6 @@ summary = "Les onglets que vous n'avez pas utilisés depuis un moment sont mis e
 
 [[tweak]]
 id = "edge.efficiency-mode"
-title = "Désactiver le mode efficacité dans Edge"
+title = "Désactiver l'économiseur d'énergie dans Edge"
 summary = "Edge ne limite plus l'utilisation des ressources de l'ordinateur pour prolonger l'autonomie de la batterie."
 side-effects = "Edge consomme plus d'énergie, donc la batterie d'un portable se vide plus vite."

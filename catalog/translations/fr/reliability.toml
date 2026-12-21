@@ -36,7 +36,7 @@ side-effects = "Les mises à jour, y compris les correctifs de sécurité, atten
 id = "reliability.update-exclude-drivers"
 title = "Exclure les pilotes de Windows Update"
 summary = "Windows Update n'installe plus les mises à jour de pilotes avec les mises à jour qualité, donc une mauvaise mise à jour de pilote ne peut pas arriver sans prévenir."
-side-effects = "Vous devez installer vous-même les mises à jour de pilotes, y compris leurs correctifs de sécurité, auprès du fabricant du PC ou de celui du périphérique."
+side-effects = "Vous devez installer vous-même les mises à jour de pilotes, y compris leurs correctifs de sécurité, auprès du fabricant du PC ou de celui du périphérique. Certaines nouveautés des mises à jour mensuelles peuvent rester désactivées jusqu'à la prochaine version majeure de Windows."
 
 [[tweak]]
 id = "reliability.storage-sense"
@@ -78,7 +78,7 @@ summary = "Windows continue de télécharger les mises à jour du modèle qu'il 
 id = "reliability.update-defer-feature"
 title = "Différer les mises à jour de fonctionnalités Windows de 30 jours"
 summary = "Les mises à jour majeures de fonctionnalités Windows attendent 30 jours avant d'être proposées, tandis que les mises à jour mensuelles de sécurité et de qualité continuent d'arriver à temps."
-side-effects = "Les versions majeures de Windows arrivent 30 jours après leur publication par Microsoft. Sans effet sur les éditions Famille."
+side-effects = "Les versions majeures de Windows arrivent 30 jours après leur publication par Microsoft. Certaines nouveautés des mises à jour mensuelles restent désactivées jusqu'à la prochaine version majeure. Sans effet sur les éditions Famille."
 
 [[tweak]]
 id = "reliability.periodic-registry-backup"
@@ -88,6 +88,6 @@ side-effects = "Utilise de l'espace disque supplémentaire dans le dossier Windo
 
 [[tweak]]
 id = "reliability.no-auto-restart-signon"
-title = "Arrêter la connexion automatique après un redémarrage pour mise à jour"
-summary = "Après un redémarrage lié aux mises à jour, Windows attend sur l'écran de connexion au lieu de reconnecter le dernier utilisateur et de verrouiller la session."
-side-effects = "La fin de l'installation des mises à jour attend votre prochaine connexion. Sans effet sur les éditions Famille."
+title = "Empêcher la connexion automatique après un redémarrage"
+summary = "Après un redémarrage ou un arrêt, Windows attend sur l'écran de connexion au lieu de reconnecter le dernier utilisateur et de verrouiller la session."
+side-effects = "La fin de l'installation des mises à jour et le lancement des applications de l'écran de verrouillage attendent votre prochaine connexion. Sans effet sur les éditions Famille."
