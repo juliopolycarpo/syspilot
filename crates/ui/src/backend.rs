@@ -268,7 +268,9 @@ fn read_without_hardware<S: Read + Write>(
     let catalog = match cache.get(&version) {
         Some(catalog) => catalog,
         None => {
-            let catalog = Arc::new(client.catalog()?);
+            let mut catalog = client.catalog()?;
+            catalog.take_texts(syspilot_text::catalog::english());
+            let catalog = Arc::new(catalog);
             cache.keep(&version, &catalog);
             catalog
         }
@@ -594,7 +596,7 @@ mod tests {
                 }),
                 Request::Profile => Response::Profile(snapshot.profile.clone().unwrap_or_default()),
                 Request::History { .. } => Response::History(snapshot.history.clone()),
-                Request::Catalog => Response::Catalog((*snapshot.catalog).clone()),
+                Request::Catalog => Response::Catalog((*snapshot.catalog).clone().without_texts()),
                 Request::States if self.refuse_states.load(Ordering::Relaxed) => {
                     let message = "(states): the fake service refuses them".to_owned();
                     Response::Refused(Refusal::new(
@@ -724,6 +726,20 @@ mod tests {
         );
         assert_eq!(first, second, "(the rest of the snapshot): expected it to be read each time");
         assert!(!first.catalog.tweaks.is_empty(), "(catalog): expected the service's tweaks");
+    }
+
+    /// The service names an entry and says what it sets; the descriptions are
+    /// the app's own.
+    #[test]
+    fn the_descriptions_the_service_does_not_send_are_filled_in() {
+        let service = FakeService::of_version("1.0.0");
+        let sent = service.connect().catalog().unwrap();
+        assert!(
+            sent.tweaks.iter().all(|tweak| tweak.summary.is_empty()),
+            "(fake service): expected a catalog without descriptions, as the service sends it"
+        );
+        let loaded = load(&service, &CatalogCache::default()).unwrap();
+        assert_eq!(*loaded.catalog, *syspilot_text::catalog::english());
     }
 
     #[test]

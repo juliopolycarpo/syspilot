@@ -24,7 +24,8 @@ pub const RENAMED: &[(&str, &str)] = &[
 /// off through the power settings instead.
 pub const RETIRED_FAST_STARTUP_OFF: &str = "reliability.fast-startup";
 
-/// Decodes the embedded catalog.
+/// Decodes the embedded catalog. Its entries have no descriptions but their
+/// titles (decision 100).
 pub fn builtin() -> Result<Catalog, CatalogError> {
     decode(PACKED_CATALOG)
 }
@@ -90,7 +91,7 @@ mod tests {
                 texts.push(std::fs::read_to_string(&path).unwrap());
             }
         }
-        let from_disk = Catalog::parse_all(texts).unwrap();
+        let from_disk = Catalog::parse_all(texts).unwrap().without_texts();
         let embedded = builtin().unwrap();
         assert_eq!(
             embedded.tweaks.len(),

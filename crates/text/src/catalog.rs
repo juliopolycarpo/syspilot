@@ -1,6 +1,8 @@
-//! Per-language overlays for the built-in tweak catalog (`catalog/tweaks/`).
+//! The texts of the built-in tweak catalog (`catalog/tweaks/`), in English and
+//! in the other languages.
 //!
-//! The service keeps the catalog language-neutral in English. The app overlays
+//! The service carries the catalog without its descriptions (decision 100).
+//! The app and the command line fill them in from [`english`]. The app overlays
 //! `title`, `summary` and, where the English entry has them, `risk` and
 //! `side-effects` from the files in `catalog/translations/<tag>/`, leaving
 //! `detail` (policy paths, registry values) in English. The same files
@@ -10,8 +12,29 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use serde::Deserialize;
+use syspilot_proto::catalog::Catalog;
 
 use crate::Language;
+
+/// The files of the built-in catalog, in the order their categories are shown.
+const ENGLISH_FILES: [&str; 8] = [
+    include_str!("../../../catalog/tweaks/performance.toml"),
+    include_str!("../../../catalog/tweaks/power.toml"),
+    include_str!("../../../catalog/tweaks/privacy.toml"),
+    include_str!("../../../catalog/tweaks/security.toml"),
+    include_str!("../../../catalog/tweaks/reliability.toml"),
+    include_str!("../../../catalog/tweaks/other.toml"),
+    include_str!("../../../catalog/tweaks/edge.toml"),
+    include_str!("../../../catalog/tweaks/region.toml"),
+];
+
+/// The built-in catalog with its texts, parsed on first use. The build of the
+/// service checks the same files; one that doesn't parse leaves this empty,
+/// which the tests fail on first.
+pub fn english() -> &'static Catalog {
+    static ENGLISH: OnceLock<Catalog> = OnceLock::new();
+    ENGLISH.get_or_init(|| Catalog::parse_all(ENGLISH_FILES).unwrap_or_default())
+}
 
 /// Translated display fields of one built-in tweak.
 #[derive(Debug, Clone, PartialEq, Eq)]

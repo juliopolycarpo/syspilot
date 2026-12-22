@@ -85,7 +85,7 @@ Libraries: `proto` (contract, pipe client and the Win32 helpers both sides share
 (enforcement state machine and Win32 backends, depends on `proto`), `pawnio` (driver interface),
 `hw` (sensor providers, sampling hub, tuning backends; depends on `proto`, `pawnio`), `text`
 (what the app and the companion say in each language, and which language; depends on `proto`
-for the reasons it words; the service never links it), `resource` (the version resource: every executable's `build.rs` calls
+for the reasons it words; the app and `ctl` take the catalog's descriptions from it, and a release service never links it), `resource` (the version resource: every executable's `build.rs` calls
 `syspilot_resource::embed`, its `tests/version_resource.rs` reads it back; a build and dev
 dependency, never linked).
 

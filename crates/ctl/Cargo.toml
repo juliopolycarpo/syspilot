@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 syspilot-proto.workspace = true
+syspilot-text.workspace = true
 
 [dev-dependencies]
 syspilot-resource.workspace = true

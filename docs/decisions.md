@@ -3837,3 +3837,30 @@ This revisits decision 26 with the current compiler and dependencies.
 The package override affects all release binaries that use serde_core.
 Serialization throughput may change. These measurements cover executable
 size only.
+
+## 100. The service carries the catalog without its descriptions
+
+**Decision.** The build of the service checks the whole catalog, then embeds it
+without the summaries, technical details, side effects, risks and source links
+(#574). IDs, titles, actions and conditions stay. The English texts are in
+`syspilot-text`, beside the translations, and the app and `syspilot-ctl` fill
+them in by ID after they read the catalog from the service.
+
+**Why.** The service applies entries and never describes one. Its refusals name
+an entry by its title, and nothing else in it reads the texts. They were most of
+the embedded catalog: without them it goes from 30,955 to 7,187 bytes, and
+`syspilot-svc.exe` from 1,575,424 to 1,552,896 (a workspace release build on a
+developer machine). Every new entry added its paragraph to the budget
+(decision 26), while the app, which has no such budget, embedded the same files
+for the demo already.
+
+Compressing them further was tried in decision 91. A text file installed beside
+the service would keep one copy, at the price of a file to ship, sign and find
+missing. Leaving the whole catalog to the app would let it show settings that
+the service doesn't apply, so what an entry sets still comes from the service.
+
+**Cost.** Protocol version 29, so that an older app doesn't show entries without
+descriptions. An app and a service of different releases that speak the same
+protocol can differ by an entry: one the app doesn't know shows its title only.
+`syspilot-ctl.exe` embeds the catalog's files and grows from 1,053,184 to
+1,261,056 bytes.

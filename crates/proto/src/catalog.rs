@@ -278,6 +278,29 @@ impl Tweak {
         self.direction == Some(Direction::Weakens)
     }
 
+    /// This entry with its descriptions emptied: all the texts but the title,
+    /// which refusals name. A risk stays there, empty, as a sign that there
+    /// is one.
+    fn without_texts(self) -> Self {
+        Self {
+            summary: String::new(),
+            detail: String::new(),
+            side_effects: String::new(),
+            source: String::new(),
+            risk: self.risk.map(|_| String::new()),
+            ..self
+        }
+    }
+
+    /// Takes the descriptions of `described`, the same entry with its texts.
+    fn take_texts(&mut self, described: &Self) {
+        self.summary.clone_from(&described.summary);
+        self.detail.clone_from(&described.detail);
+        self.side_effects.clone_from(&described.side_effects);
+        self.source.clone_from(&described.source);
+        self.risk.clone_from(&described.risk);
+    }
+
     /// Triggers that apply to the action at `index`: the declared ones, or
     /// the defaults for that action.
     pub fn triggers_for(&self, index: usize) -> Vec<Trigger> {
@@ -424,6 +447,24 @@ impl Catalog {
             visit(self, tweak, &mut HashSet::new(), &mut ordered);
         }
         ordered
+    }
+
+    /// The catalog with the descriptions of its entries emptied, as the
+    /// service carries it: it applies the entries and describes none.
+    pub fn without_texts(self) -> Self {
+        Self { tweaks: self.tweaks.into_iter().map(Tweak::without_texts).collect() }
+    }
+
+    /// Fills in the descriptions the service's catalog doesn't have, from
+    /// `described`. What an entry sets stays as the service said. An entry
+    /// that `described` doesn't have, or that has its texts, is left as it
+    /// is.
+    pub fn take_texts(&mut self, described: &Self) {
+        for tweak in self.tweaks.iter_mut().filter(|tweak| tweak.summary.is_empty()) {
+            if let Some(described) = described.get(&tweak.id) {
+                tweak.take_texts(described);
+            }
+        }
     }
 
     /// The entries `id` requires that aren't among `enabled`, in the order
@@ -768,6 +809,38 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Ad
     }
 
     /// `top` requires `mid` and `side`; `mid` requires `base`.
+    #[test]
+    fn texts_taken_out_come_back_from_a_described_catalog() {
+        let text = VALID.replace(
+            "level = \"advanced\"",
+            "level = \"advanced\"\ndetail = \"How.\"\nside-effects = \"What else.\"",
+        );
+        let full = Catalog::parse(&text).unwrap();
+        let mut bare = full.clone().without_texts();
+        for (bare, full) in bare.tweaks.iter().zip(&full.tweaks) {
+            assert_eq!(
+                (&bare.id, &bare.title, &bare.actions, bare.risk.is_some()),
+                (&full.id, &full.title, &full.actions, full.risk.is_some()),
+                "(without texts): expected what the service uses unchanged"
+            );
+            let texts = [&bare.summary, &bare.detail, &bare.side_effects, &bare.source];
+            assert!(texts.iter().all(|text| text.is_empty()), "({}): {texts:?}", bare.id);
+        }
+        bare.take_texts(&full);
+        assert_eq!(bare, full);
+
+        // An entry the described catalog lacks keeps its title only, and one
+        // that has its texts keeps those.
+        let mut unknown = full.clone().without_texts();
+        unknown.take_texts(&Catalog::default());
+        assert_eq!(unknown, full.clone().without_texts());
+        let mut other = full.clone();
+        other.tweaks[0].summary = "Another version's text.".into();
+        let expected = other.clone();
+        other.take_texts(&full);
+        assert_eq!(other, expected);
+    }
+
     fn chain() -> Catalog {
         Catalog::parse_all([
             entry("privacy.top", "requires = [\"privacy.mid\", \"privacy.side\"]"),
