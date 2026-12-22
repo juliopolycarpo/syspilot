@@ -145,14 +145,17 @@ in the text read. The feature detail says why:
 
 > not available: package (reads 0.79 W, below the 6.0 W floor for a 120 W part)
 
-Limits of the rule: it needs the probe to see a low reading, so a probe made
-while the machine is under heavy load can read above 5 % (the 12 W run was
-10 % of the TDP) and declare the sensor; it cannot tell a meter that is wrong
-by 30 % from a right one; and it applies to two models only, because no source
-for the other models' idle power was consulted. The DRAM domain needs no code:
-a zero counter is already not declared (Linux's `rapl_check_domain` does the
-same). The probe now takes about 300 ms instead of 50 to 60 ms, 250 ms of it
-the watch window.
+A probe made while the machine is under heavy load can read above 5 % (the
+12 W run was 10 % of the TDP) and declare the sensor. Every sample is held to
+the same floor for that reason: after the first one below it the sensor
+reports nothing until the sensors are probed again.
+
+Limits of the rule: a wrong meter is believed while the load that hid it from
+the probe lasts; it cannot tell a meter that is wrong by 30 % from a right one;
+and it applies to two models only, because no source for the other models' idle
+power was consulted. The DRAM domain needs no code: a zero counter is already
+not declared (Linux's `rapl_check_domain` does the same). The probe now takes
+about 300 ms instead of 50 to 60 ms, 250 ms of it the watch window.
 
 ## Super I/O: NCT6779D
 
