@@ -24,7 +24,8 @@
 //! package C-state power ([`idle_power_floor_watts`]) the probe watches the
 //! counter for a moment and does not offer package power when it reads below
 //! the floor. Under load such a meter can pass that check, so every sample is
-//! held to the same floor, and the first one below it ends the readings.
+//! held to the same floor: one below it is left out, and a few in a row end the
+//! readings.
 
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
@@ -74,6 +75,11 @@ const PLAUSIBILITY_WINDOW: Duration = Duration::from_millis(250);
 /// reads at idle. Typical package C6 power on a healthy part was not
 /// measured, so the margin for a healthy meter is an expectation.
 const IDLE_POWER_FLOOR_OF_TDP: f64 = 0.05;
+
+/// How many samples in a row below its floor make a meter untrustworthy. One
+/// can be a healthy meter's: a register read that came late, or a short sleep
+/// inside the interval, spreads its energy over too much time.
+const LOW_SAMPLES_TO_DISTRUST: u32 = 3;
 
 /// Where the DRAM energy counter's unit comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,9 +186,10 @@ struct PowerDomain {
     /// The power below which the meter is not believed, where there is a
     /// source for one ([`idle_power_floor_watts`]).
     floor_watts: Option<f64>,
-    /// The meter read below its floor once. What it reads under load is as
-    /// wrong as that, so it reports nothing until the next probe.
-    distrusted: bool,
+    /// Samples in a row that read below the floor. From
+    /// [`LOW_SAMPLES_TO_DISTRUST`] on it doesn't go back: what the meter reads
+    /// under load is as wrong, so it reports nothing until the next probe.
+    low_samples: u32,
 }
 
 impl PowerDomain {
@@ -190,8 +197,15 @@ impl PowerDomain {
     /// the meter is not to be believed.
     fn watts(&mut self, now: Instant, counter: u64) -> Option<f64> {
         let watts = self.meter.watts(now, counter)?;
-        self.distrusted |= self.floor_watts.is_some_and(|floor| watts < floor);
-        (!self.distrusted).then_some(watts)
+        if self.low_samples >= LOW_SAMPLES_TO_DISTRUST {
+            return None;
+        }
+        if self.floor_watts.is_some_and(|floor| watts < floor) {
+            self.low_samples += 1;
+            return None;
+        }
+        self.low_samples = 0;
+        Some(watts)
     }
 }
 
@@ -371,7 +385,7 @@ impl IntelCpuProvider {
                             register,
                             meter: EnergyMeter::new(joules_per_count),
                             floor_watts: floor.map(|floor| floor.watts),
-                            distrusted: false,
+                            low_samples: 0,
                         });
                     }
                     Ok(_) => skipped.push(format!("{name} (counter reads 0)")),
@@ -1215,30 +1229,45 @@ mod tests {
         assert!((watts - 16.0).abs() < 1e-9, "{watts}");
     }
 
+    /// Package power of a meter that passes the probe at 12 W and then reads
+    /// `watts` in turn, one sample every two seconds.
+    fn readings_after_a_loaded_probe(watts: &[f64]) -> Vec<Option<f64>> {
+        let probed = 1_000 + 3 * 16_384; // 12 W for the window of 250 ms
+        let mut counters = vec![1_000, probed, probed];
+        for watts in watts {
+            let counts = (watts * 2.0 * 16_384.0) as u64;
+            counters.push(counters[counters.len() - 1] + counts);
+        }
+        let (mut provider, clock) = provider(0x4F, metered(&counters, Some(POWER_INFO_120_W)));
+        assert!(package_power_offered(&provider));
+        assert_eq!(sample(&mut provider)[4], None, "(first sample, which has no interval)");
+        watts
+            .iter()
+            .map(|_| {
+                clock.advance(Duration::from_secs(2));
+                sample(&mut provider)[4]
+            })
+            .collect()
+    }
+
     /// Regression test for #3: the reference machine's meter read 12 W under
     /// load, which passes the probe, and 0.8 W afterwards.
     #[test]
-    fn a_meter_that_passed_the_probe_under_load_reports_nothing_once_it_reads_below_the_floor() {
-        const TWO_SECONDS_AT_12_W: u64 = 24 * 16_384;
-        const TWO_SECONDS_AT_0_8_W: u64 = 26_214;
-        let probed = 1_000 + 3 * 16_384; // 12 W for the window of 250 ms
-        let loaded = probed + TWO_SECONDS_AT_12_W;
-        let idle = loaded + TWO_SECONDS_AT_0_8_W;
-        let loaded_again = idle + TWO_SECONDS_AT_12_W;
-        let counters = [1_000, probed, probed, loaded, idle, loaded_again];
-        let (mut provider, clock) = provider(0x4F, metered(&counters, Some(POWER_INFO_120_W)));
-        assert!(package_power_offered(&provider));
-        let readings: Vec<_> = (0..4)
-            .map(|_| {
-                let package = sample(&mut provider)[4];
-                clock.advance(Duration::from_secs(2));
-                package
-            })
-            .collect();
+    fn a_meter_that_keeps_reading_below_the_floor_after_a_loaded_probe_reports_nothing_more() {
         assert_eq!(
-            readings,
-            [None, Some(12.0), None, None],
-            "(package power at the first sample, loaded, idle and loaded again)"
+            readings_after_a_loaded_probe(&[12.0, 0.5, 0.5, 0.5, 12.0]),
+            [Some(12.0), None, None, None, None],
+            "(package power loaded, idle three times and loaded again)"
+        );
+    }
+
+    /// Regression test for #598: one late read ended a healthy meter.
+    #[test]
+    fn a_few_low_samples_are_left_out_and_the_meter_goes_on() {
+        assert_eq!(
+            readings_after_a_loaded_probe(&[12.0, 0.5, 0.5, 12.0, 0.5, 0.5, 12.0]),
+            [Some(12.0), None, None, Some(12.0), None, None, Some(12.0)],
+            "(package power with two low samples at a time)"
         );
     }
 
