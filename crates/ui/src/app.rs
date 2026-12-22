@@ -2134,6 +2134,16 @@ impl Component for App {
             }
             None
         });
+        // The process editor gives focus back to the button that opened it.
+        let closed = self.processes.focus_returns_to();
+        let edit_button = self.processes.closed_button.clone();
+        context.use_effect("focus-edit-button", closed, move || {
+            if closed.is_some() {
+                // `false` only means the process has left the list.
+                let _ = edit_button.request_focus();
+            }
+            None
+        });
 
         let content = match &self.link {
             Link::Connecting => pages::offline::connecting(self.language),
