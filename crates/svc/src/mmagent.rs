@@ -166,7 +166,7 @@ pub enum MmAgentEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingRestore {
     parts: Vec<MmAgentPart>,
-    cause: Option<HistoryCause>,
+    trigger: MmAgentTrigger,
 }
 
 /// How long a read stays recent enough that [`MmAgentKeeper::refresh`]
@@ -184,7 +184,10 @@ pub struct MmAgentKeeper {
     observed: Option<(MmAgentSettings, Instant)>,
     in_flight: Option<MmAgentJob>,
     queued_job: Option<MmAgentJob>,
+    /// A trigger that came since the last read started: a read is due for it.
     pending_trigger: Option<MmAgentTrigger>,
+    /// What the read in flight was started for, if a trigger did.
+    read_for: Option<MmAgentTrigger>,
     pending_restore: Option<PendingRestore>,
     held_back: bool,
     problems: Vec<MmAgentProblem>,
@@ -203,6 +206,7 @@ impl MmAgentKeeper {
             in_flight: None,
             queued_job: None,
             pending_trigger: None,
+            read_for: None,
             pending_restore: None,
             held_back: false,
             problems: Vec::new(),
@@ -355,20 +359,11 @@ impl MmAgentKeeper {
         }
     }
 
-    /// Re-evaluates kept settings against Windows, clearing any held-back
-    /// state.
-    pub fn apply_again(&mut self, config: &MmAgentConfig) -> Vec<MmAgentEvent> {
-        self.trigger(config, MmAgentTrigger::ApplyAgain)
-    }
-
     /// Handles a lifecycle or registry trigger. A trigger that comes while a
-    /// job runs is remembered and read for once that job ends, except a key
+    /// job runs is remembered and read for once that job ends, as a read may
+    /// have looked before the change it stands for. The exception is a key
     /// change during an `Apply`, which is that `Apply`'s own write.
-    pub fn trigger(
-        &mut self,
-        config: &MmAgentConfig,
-        trigger: MmAgentTrigger,
-    ) -> Vec<MmAgentEvent> {
+    pub fn trigger(&mut self, config: &MmAgentConfig, trigger: MmAgentTrigger) {
         if trigger.is_fresh_start() {
             self.held_back = false;
             self.restores.clear();
@@ -377,18 +372,19 @@ impl MmAgentKeeper {
             self.unsupported.clear();
         }
         if !config.enforce || self.held_back {
-            return Vec::new();
+            return;
         }
         if trigger == MmAgentTrigger::Changed
             && matches!(self.in_flight, Some(MmAgentJob::Apply(_)))
         {
-            return Vec::new();
+            return;
         }
-        self.pending_trigger = Some(trigger);
-        if self.in_flight.is_none() {
-            self.dispatch(MmAgentJob::Read);
+        // One read answers all that wait. A key change doesn't take the
+        // place of a fresh start, which isn't another program's doing.
+        if trigger.is_fresh_start() || self.pending_trigger.is_none() {
+            self.pending_trigger = Some(trigger);
         }
-        Vec::new()
+        self.request_read();
     }
 
     /// Handles completion of the currently running [`MmAgentJob`].
@@ -399,6 +395,7 @@ impl MmAgentKeeper {
         now: Instant,
     ) -> Vec<MmAgentEvent> {
         self.in_flight = None;
+        let read_for = self.read_for.take();
         let mut events = Vec::new();
 
         match outcome.result {
@@ -423,12 +420,11 @@ impl MmAgentKeeper {
 
                 match outcome.job {
                     MmAgentJob::Read => {
-                        // A read nobody triggered (a refresh, the first read)
-                        // that finds the kept settings changed found a change
-                        // made elsewhere.
-                        let trigger =
-                            self.pending_trigger.take().unwrap_or(MmAgentTrigger::Changed);
-                        if config.enforce {
+                        // An `Apply` that waits sets every value itself. What
+                        // it is about to change is the user's own change, not
+                        // a drift.
+                        let apply_waits = matches!(self.queued_job, Some(MmAgentJob::Apply(_)));
+                        if config.enforce && !apply_waits {
                             if !config.has_any_value() {
                                 config.capture(&observed);
                             } else {
@@ -440,6 +436,15 @@ impl MmAgentKeeper {
                                     });
                                 let parts = observed.differing_parts(&target);
                                 if !parts.is_empty() && !self.held_back {
+                                    // A fresh start that came while this ran
+                                    // is what puts them back. A read nobody
+                                    // triggered (a refresh, the first read)
+                                    // found a change made elsewhere.
+                                    let trigger = self
+                                        .pending_trigger
+                                        .filter(|trigger| trigger.is_fresh_start())
+                                        .or(read_for)
+                                        .unwrap_or(MmAgentTrigger::Changed);
                                     let contested = trigger == MmAgentTrigger::Changed
                                         && self.restores.count(now);
                                     if contested {
@@ -447,7 +452,7 @@ impl MmAgentKeeper {
                                         events.push(MmAgentEvent::HeldBack);
                                     } else {
                                         self.pending_restore =
-                                            Some(PendingRestore { parts, cause: trigger.cause() });
+                                            Some(PendingRestore { parts, trigger });
                                         self.dispatch(MmAgentJob::Apply(target));
                                     }
                                 }
@@ -468,15 +473,25 @@ impl MmAgentKeeper {
                                 None => restore.parts,
                             };
                             if !parts.is_empty() {
-                                events.push(MmAgentEvent::PutBack { parts, cause: restore.cause });
+                                events.push(MmAgentEvent::PutBack {
+                                    parts,
+                                    cause: restore.trigger.cause(),
+                                });
                             }
                         }
                     }
                 }
             }
             Err(failure) => {
-                self.pending_restore = None;
-                self.pending_trigger = None;
+                // A key change that waits is about to try again what a fresh
+                // start failed to do: it is still that start.
+                let served = self.pending_restore.take().map(|restore| restore.trigger);
+                if let Some(served) = served.or(read_for)
+                    && served.is_fresh_start()
+                    && self.pending_trigger == Some(MmAgentTrigger::Changed)
+                {
+                    self.pending_trigger = Some(served);
+                }
                 let problem = match outcome.job {
                     MmAgentJob::Read => MmAgentProblem::ReadFailed(failure),
                     MmAgentJob::Apply(_) => MmAgentProblem::ApplyFailed(failure),
@@ -495,7 +510,7 @@ impl MmAgentKeeper {
             if let Some(next) = self.queued_job.take() {
                 self.dispatch(next);
             } else if self.pending_trigger.is_some() {
-                // A trigger came while an `Apply` ran.
+                // A trigger came while the job ran.
                 self.dispatch(MmAgentJob::Read);
             }
         }
@@ -515,6 +530,9 @@ impl MmAgentKeeper {
         if self.in_flight.is_none() {
             // A job nobody runs would leave the keeper busy for good.
             if self.runner.start(job.clone()) {
+                if job == MmAgentJob::Read {
+                    self.read_for = self.pending_trigger.take();
+                }
                 self.in_flight = Some(job);
             }
         } else if !(job == MmAgentJob::Read
@@ -693,7 +711,7 @@ mod tests {
         }
 
         // ApplyAgain clears held_back.
-        keeper.apply_again(&config);
+        keeper.trigger(&config, MmAgentTrigger::ApplyAgain);
         assert!(!keeper.status().held_back, "(apply again): expected holding back ended");
     }
 
@@ -830,6 +848,159 @@ mod tests {
             Some(&MmAgentJob::Read),
             "(Resume during an Apply): expected a read after it | received: {started:?}"
         );
+    }
+
+    /// `keeper`'s job in flight ends with `settings` read back.
+    fn finish(
+        keeper: &mut MmAgentKeeper,
+        config: &mut MmAgentConfig,
+        settings: &MmAgentSettings,
+        now: Instant,
+    ) -> Vec<MmAgentEvent> {
+        let job = keeper.in_flight.clone().unwrap_or_else(|| {
+            panic!("(job to finish): expected one in flight | received: none");
+        });
+        keeper.finished(config, MmAgentOutcome { job, result: Ok(settings.clone().into()) }, now)
+    }
+
+    /// Regression: watching the key right after a start reports a change, which
+    /// took the place of the start while its read ran, so what the start put
+    /// back was blamed on another program and counted towards holding back.
+    #[test]
+    fn a_key_change_during_the_read_of_a_start_does_not_change_its_cause() {
+        let now = Instant::now();
+        let (_runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+        let mut drifted = sample_settings();
+        drifted.memory_compression = false;
+
+        keeper.trigger(&config, MmAgentTrigger::Boot);
+        keeper.trigger(&config, MmAgentTrigger::Changed);
+        finish(&mut keeper, &mut config, &drifted, now);
+        let events = finish(&mut keeper, &mut config, &sample_settings(), now);
+        assert_eq!(
+            events,
+            vec![MmAgentEvent::PutBack {
+                parts: vec![MmAgentPart::MemoryCompression],
+                cause: Some(HistoryCause::Restart),
+            }]
+        );
+    }
+
+    /// Regression: a read used up a trigger that came while it ran, though it
+    /// may have looked before the change.
+    #[test]
+    fn a_trigger_during_a_read_is_read_for_once_it_ends() {
+        let now = Instant::now();
+        let (runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+        keeper.trigger(&config, MmAgentTrigger::Changed);
+        keeper.trigger(&config, MmAgentTrigger::Resume);
+        keeper.trigger(&config, MmAgentTrigger::Changed);
+        let before = runner.started().len();
+        finish(&mut keeper, &mut config, &sample_settings(), now);
+        assert_eq!(runner.started().len(), before + 1, "(triggers during a read): expected one");
+
+        // It is for the wake: the key change after it didn't take its place.
+        let mut drifted = sample_settings();
+        drifted.page_combining = true;
+        finish(&mut keeper, &mut config, &drifted, now);
+        let events = finish(&mut keeper, &mut config, &sample_settings(), now);
+        assert_eq!(
+            events,
+            vec![MmAgentEvent::PutBack {
+                parts: vec![MmAgentPart::PageCombining],
+                cause: Some(HistoryCause::Wake),
+            }]
+        );
+        assert!(!keeper.status().busy, "(all triggers read for): expected nothing running");
+    }
+
+    /// Regression: a read nobody triggered took "changed elsewhere" as the
+    /// cause of what "Apply again", asked for while it ran, puts back.
+    #[test]
+    fn a_fresh_start_during_a_read_is_the_cause_of_what_it_puts_back() {
+        let now = Instant::now();
+        let (_runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+        let mut drifted = sample_settings();
+        drifted.memory_compression = false;
+        for (trigger, cause) in
+            [(MmAgentTrigger::ApplyAgain, None), (MmAgentTrigger::Resume, Some(HistoryCause::Wake))]
+        {
+            keeper.refresh(now + REFRESH_AFTER);
+            keeper.trigger(&config, trigger);
+            finish(&mut keeper, &mut config, &drifted, now);
+            let events = finish(&mut keeper, &mut config, &sample_settings(), now);
+            let parts = vec![MmAgentPart::MemoryCompression];
+            assert_eq!(events, [MmAgentEvent::PutBack { parts, cause }], "({trigger:?})");
+            // The read of its own finds nothing left to do.
+            assert_eq!(finish(&mut keeper, &mut config, &sample_settings(), now), []);
+            assert!(!keeper.status().busy, "({trigger:?}): expected nothing running");
+        }
+    }
+
+    /// Regression: the key change that waits behind the read of a start tried
+    /// again after a failure as another program's change.
+    #[test]
+    fn what_a_start_failed_to_do_is_tried_again_as_that_start() {
+        let now = Instant::now();
+        let mut drifted = sample_settings();
+        drifted.memory_compression = false;
+        for apply_fails in [false, true] {
+            let (_runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+            keeper.trigger(&config, MmAgentTrigger::Boot);
+            keeper.trigger(&config, MmAgentTrigger::Changed);
+            if apply_fails {
+                finish(&mut keeper, &mut config, &drifted, now);
+            }
+            let job = keeper.in_flight.clone().unwrap();
+            let failed = MmAgentOutcome { job, result: Err(MmAgentFailure::BadOutput) };
+            keeper.finished(&mut config, failed, now);
+
+            finish(&mut keeper, &mut config, &drifted, now);
+            let events = finish(&mut keeper, &mut config, &sample_settings(), now);
+            let parts = vec![MmAgentPart::MemoryCompression];
+            let cause = Some(HistoryCause::Restart);
+            assert_eq!(
+                events,
+                [MmAgentEvent::PutBack { parts, cause }],
+                "(apply fails: {apply_fails}): expected it put back after the restart"
+            );
+        }
+    }
+
+    #[test]
+    fn a_trigger_during_a_read_that_fails_is_read_for_once() {
+        let now = Instant::now();
+        let (runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+        keeper.trigger(&config, MmAgentTrigger::Changed);
+        keeper.trigger(&config, MmAgentTrigger::Changed);
+        let before = runner.started().len();
+        for _ in 0..2 {
+            let result = Err(MmAgentFailure::BadOutput);
+            keeper.finished(&mut config, MmAgentOutcome { job: MmAgentJob::Read, result }, now);
+        }
+        assert_eq!(runner.started().len(), before + 1, "(failing reads): expected one more");
+        assert!(!keeper.status().busy, "(failing reads): expected nothing running");
+    }
+
+    /// Regression: a change made while a read ran differed from what the read
+    /// found, so the user's own change was put in the history as another
+    /// program's, and counted towards holding back.
+    #[test]
+    fn a_change_that_waits_for_a_read_is_not_a_drift() {
+        let now = Instant::now();
+        let (runner, mut keeper, mut config) = kept_keeper(&sample_settings(), now);
+        keeper.trigger(&config, MmAgentTrigger::Changed);
+        keeper.change(&mut config, MmAgentChange::PageCombining(true)).unwrap();
+        let mut changed = sample_settings();
+        changed.page_combining = true;
+
+        let events = finish(&mut keeper, &mut config, &sample_settings(), now);
+        assert_eq!(events, [], "(read before the change): expected nothing said");
+        let events = finish(&mut keeper, &mut config, &changed, now);
+        assert_eq!(events, [], "(the change itself): expected nothing said");
+        let started = runner.started();
+        assert_eq!(started.last(), Some(&MmAgentJob::Apply(changed)));
+        assert!(!keeper.status().busy, "(change applied): expected nothing running");
     }
 
     #[test]
