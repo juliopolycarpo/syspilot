@@ -13,6 +13,7 @@ use crate::model::region::{self as region_model, LanguageEdit, LoadedChoices, Na
 use crate::model::{self, Tone};
 use crate::pages::settings::{setting, setting_with_wide_control};
 use crate::pages::tweaks::{self, switch};
+use crate::pages::{held_back_banner, keep_check_box};
 use crate::widgets::{self, GAP_SMALL, GAP_TIGHT};
 
 /// Width of a list, so that the lists of the page line up.
@@ -42,17 +43,7 @@ fn keep(app: &App, config: Option<&RegionConfig>, context: &ViewContext<App>) ->
     let sync = app.standing(region_model::SYNC_SWITCH, config.sync_clock);
     widgets::card().content(
         StackPanel::new().spacing(GAP_TIGHT).children((
-            widgets::check_box(
-                language.pick(Text {
-                    en: "Keep these settings",
-                    pt_br: "Manter estas configurações",
-                    es: "Mantener esta configuración",
-                    fr: "Conserver ces paramètres",
-                }),
-                kept,
-                app.can_change(),
-                widgets::on_checked(context, |on| input(RegionInput::Keep(on))),
-            ),
+            keep_check_box(app, kept, |on| input(RegionInput::Keep(on)), context),
             detail,
             widgets::check_box(
                 language.pick(Text {
@@ -264,12 +255,7 @@ fn language_card(
                 .is_enabled(usable && language.keyboards.len() > 1)
                 .automation_name(remove_a11y)
                 .on_click(context.message(input(RegionInput::Languages(remove))))
-                .content(ui_lang.pick(Text {
-                    en: "Remove",
-                    pt_br: "Remover",
-                    es: "Quitar",
-                    fr: "Supprimer",
-                })),
+                .content(model::remove(ui_lang)),
         );
         lines.push(KeyedView::new(format!("keyboard-{tip}"), row));
     }
@@ -317,12 +303,7 @@ fn language_card(
                 .is_enabled(usable)
                 .automation_name(remove_lang_a11y)
                 .on_click(context.message(input(RegionInput::Languages(remove))))
-                .content(ui_lang.pick(Text {
-                    en: "Remove",
-                    pt_br: "Remover",
-                    es: "Quitar",
-                    fr: "Supprimer",
-                })),
+                .content(model::remove(ui_lang)),
         ));
     lines.push(KeyedView::new("add-keyboard", add_keyboard));
     lines.push(KeyedView::new("buttons", buttons));
@@ -538,25 +519,15 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     };
     let mut content = vec![KeyedView::new("keep", keep(app, app.region_config(), context))];
     if region.held_back {
-        let again = app.can_change().then(|| {
-            Button::new()
-                .is_enabled(app.can_start(&Action::ApplyRegion))
-                .on_click(context.message(input(RegionInput::ApplyAgain)))
-                .content(language.pick(Text {
-                    en: "Apply again",
-                    pt_br: "Aplicar novamente",
-                    es: "Volver a aplicar",
-                    fr: "Appliquer à nouveau",
-                }))
-                .into()
-        });
+        let apply = input(RegionInput::ApplyAgain);
         content.push(KeyedView::new(
             "held-back",
-            widgets::banner(
-                Tone::Caution,
-                app.palette,
+            held_back_banner(
+                app,
+                &Action::ApplyRegion,
+                apply,
                 region_model::held_back_text(language),
-                again,
+                context,
             ),
         ));
     }

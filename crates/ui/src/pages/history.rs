@@ -4,7 +4,7 @@ use windows_reactor::*;
 
 use syspilot_text::Text;
 
-use crate::app::{App, Message};
+use crate::app::{App, Message, Page};
 use crate::model;
 use crate::widgets::{self, GAP_MEDIUM, GAP_TIGHT};
 
@@ -80,12 +80,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     content.extend(events);
 
     widgets::page(
-        app.language.pick(Text {
-            en: "History",
-            pt_br: "Histórico",
-            es: "Historial",
-            fr: "Historique",
-        }),
+        Page::History.label(app.language),
         app.language.pick(Text {
             en: "What SysPilot applied, restored and turned off on this PC.",
             pt_br: "O que o SysPilot aplicou, restaurou e desativou neste PC.",

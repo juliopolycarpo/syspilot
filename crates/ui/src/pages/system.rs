@@ -6,7 +6,7 @@ use windows_reactor::*;
 
 use syspilot_text::Text;
 
-use crate::app::App;
+use crate::app::{App, Page};
 use crate::model::{self, ViewLevel};
 use crate::widgets::{self, GAP_SMALL, GAP_TIGHT};
 
@@ -107,7 +107,7 @@ pub fn view(app: &App) -> View {
         ));
     }
     widgets::page(
-        language.pick(Text { en: "System", pt_br: "Sistema", es: "Sistema", fr: "Système" }),
+        Page::System.label(language),
         language.pick(Text {
             en: "What this PC is made of.",
             pt_br: "Do que este PC é feito.",

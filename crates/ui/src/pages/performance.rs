@@ -14,6 +14,7 @@ use crate::model::mmagent::{
 };
 use crate::model::{self, Tone, ViewLevel};
 use crate::pages::tweaks::{self, switch};
+use crate::pages::{held_back_banner, keep_check_box};
 use crate::widgets::{self, GAP_SMALL, GAP_TIGHT, NUMBER_BOX_WIDTH};
 
 fn input(input: MmAgentInput) -> Message {
@@ -42,17 +43,7 @@ fn keep(app: &App, config: Option<&MmAgentConfig>, context: &ViewContext<App>) -
     let checked = app.standing(KEEP_SWITCH, config.enforce);
     widgets::card()
         .content(StackPanel::new().spacing(GAP_TIGHT).children((
-            widgets::check_box(
-                language.pick(Text {
-                    en: "Keep these settings",
-                    pt_br: "Manter estas configurações",
-                    es: "Mantener esta configuración",
-                    fr: "Conserver ces paramètres",
-                }),
-                checked,
-                app.can_change(),
-                widgets::on_checked(context, |on| input(MmAgentInput::Keep(on))),
-            ),
+            keep_check_box(app, checked, |on| input(MmAgentInput::Keep(on)), context),
             detail,
         )))
         .into()
@@ -104,8 +95,7 @@ fn max_files_card(app: &App, known: bool, context: &ViewContext<App>) -> View {
 
     let control: View = if known {
         let usable = app.can_save_mmagent_max_files();
-        let save_label =
-            language.pick(Text { en: "Save", pt_br: "Salvar", es: "Guardar", fr: "Enregistrer" });
+        let save_label = model::save(language);
         let box_input = TextBox::new()
             .text(&app.mmagent_draft.text)
             .is_enabled(usable)
@@ -164,27 +154,15 @@ fn memory_management(app: &App, context: &ViewContext<App>) -> Vec<KeyedView> {
     items.push(KeyedView::new("mmagent-keep", keep(app, app.mmagent_config(), context)));
 
     if mmagent.held_back {
-        // Someone who can't change anything gets no button, as on the Time
-        // and language page.
-        let again = app.can_change().then(|| {
-            Button::new()
-                .is_enabled(app.can_start(&Action::ApplyMmAgent))
-                .on_click(context.message(input(MmAgentInput::ApplyAgain)))
-                .content(language.pick(Text {
-                    en: "Apply again",
-                    pt_br: "Aplicar novamente",
-                    es: "Volver a aplicar",
-                    fr: "Appliquer à nouveau",
-                }))
-                .into()
-        });
+        let apply = input(MmAgentInput::ApplyAgain);
         items.push(KeyedView::new(
             "mmagent-held-back",
-            widgets::banner(
-                Tone::Caution,
-                app.palette,
+            held_back_banner(
+                app,
+                &Action::ApplyMmAgent,
+                apply,
                 syspilot_text::mmagent::held_back_text(language),
-                again,
+                context,
             ),
         ));
     }

@@ -9,7 +9,7 @@ use syspilot_proto::tuning::{TuningControl, TuningDevice, TuningState, TuningSta
 use syspilot_text::{Language, Text};
 use windows_reactor::*;
 
-use crate::app::{Action, App, Flip, Message, Press};
+use crate::app::{Action, App, Flip, Message, Page, Press};
 use crate::model::{self, Badge, Tone, TuningStateRow};
 use crate::pages::tweaks::switch;
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
@@ -351,12 +351,7 @@ fn actions(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> View
                 .is_enabled(entered && app.can_change())
                 .on_click(context.message(Message::SaveTuning(key())))
                 .automation_name(save_name)
-                .content(app.language.pick(Text {
-                    en: "Save",
-                    pt_br: "Salvar",
-                    es: "Guardar",
-                    fr: "Enregistrer",
-                })),
+                .content(model::save(app.language)),
             Button::new()
                 .is_enabled(entered)
                 .on_click(context.message(Message::DiscardTuning(key())))
@@ -442,12 +437,7 @@ fn note(app: &App, state: &TuningState, context: &ViewContext<App>) -> Option<Vi
             .is_enabled(app.can_start(&Action::ApplyTuning))
             .on_click(context.message(Message::ApplyTuning))
             .automation_name(model::tuning_apply_again_name(app.language))
-            .content(app.language.pick(Text {
-                en: "Apply again",
-                pt_br: "Aplicar novamente",
-                es: "Volver a aplicar",
-                fr: "Appliquer à nouveau",
-            }))
+            .content(model::apply_again(app.language))
             .into()
     });
     Some(widgets::banner(tone, app.palette, text, action))
@@ -461,12 +451,7 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
             .is_enabled(app.can_change())
             .on_click(app.press(Press::RemoveTuning(device.key.clone()), context))
             .automation_name(model::tuning_remove_name(&device.name, app.language))
-            .content(app.language.pick(Text {
-                en: "Remove",
-                pt_br: "Remover",
-                es: "Quitar",
-                fr: "Supprimer",
-            }))
+            .content(model::remove(app.language))
             .into()
     } else {
         let switch_name = match app.language {
@@ -562,12 +547,7 @@ fn introduction(language: Language, context: &ViewContext<App>) -> View {
             fr: "SysPilot applique ces valeurs par le pilote de l'appareil lui-même et les réapplique après un redémarrage, après la veille et quand autre chose les modifie. Désactiver le réglage fin rétablit les valeurs par défaut du pilote.",
         })),
         widgets::link(
-            language.pick(Text {
-                en: "Read the documentation",
-                pt_br: "Ler a documentação",
-                es: "Leer la documentación",
-                fr: "Lire la documentation",
-            }),
+            model::read_documentation(language),
             DOCS_LINK,
             context.message(Message::OpenLink(DOCS_LINK.to_owned())),
         ),
@@ -595,12 +575,7 @@ fn nothing_to_tune(tuning: &TuningStatus, language: Language) -> &'static str {
 
 /// The tuning page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
-    let title = app.language.pick(Text {
-        en: "Tuning",
-        pt_br: "Ajuste fino",
-        es: "Ajuste fino",
-        fr: "Réglage fin",
-    });
+    let title = Page::Tuning.label(app.language);
     let subtitle = app.language.pick(Text {
         en: "Power limits, clocks and voltages of devices whose driver lets them be set.",
         pt_br: "Limites de potência, frequências e tensões de dispositivos cujo driver permite ajustá-los.",

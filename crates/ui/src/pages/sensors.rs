@@ -5,9 +5,10 @@ use syspilot_proto::sensor::{DeviceInfo, SensorInfo};
 use syspilot_text::{Language, Text};
 use windows_reactor::*;
 
-use crate::app::{App, Flip, Press};
+use crate::app::{App, Flip, Page, Press};
 use crate::model::sensor_names::{device_name, sensor_label};
 use crate::model::{self, CHART_POINTS, Trends, ViewLevel};
+use crate::pages::get_pawnio;
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
 /// Glyph of the button that hides a reading: an eye struck through.
@@ -264,17 +265,8 @@ fn per_unit_readings(
 /// listed, greyed out, so it is clear what installing the driver adds.
 pub fn hardware_access(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> View {
     let (text, tone) = model::driver_text(&status.driver, app.language);
-    let action: Option<View> = (!matches!(status.driver, DriverState::Ready { .. })).then(|| {
-        Button::new()
-            .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
-            .content(app.language.pick(Text {
-                en: "Get PawnIO",
-                pt_br: "Obter o PawnIO",
-                es: "Obtener PawnIO",
-                fr: "Obtenir PawnIO",
-            }))
-            .tooltip(status.driver_url.clone())
-    });
+    let action: Option<View> = (!matches!(status.driver, DriverState::Ready { .. }))
+        .then(|| get_pawnio(app, &status.driver_url, context));
     let features = status.features.iter().map(|feature| {
         let row = Grid::new()
             .columns([GridLength::Auto, GridLength::Star(1.0)])
@@ -382,12 +374,7 @@ fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
         content.push(KeyedView::new("access", hardware_access(app, status, context)));
     }
     widgets::page(
-        app.language.pick(Text {
-            en: "Sensors",
-            pt_br: "Sensores",
-            es: "Sensores",
-            fr: "Capteurs",
-        }),
+        Page::Sensors.label(app.language),
         app.language.pick(Text {
             en: "What this PC's hardware reports, once a second, with the last minute as a line.",
             pt_br: "O que o hardware deste PC relata a cada segundo, com o último minuto em um gráfico de linha.",

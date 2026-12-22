@@ -5,7 +5,7 @@ use syspilot_proto::profile::UpdateMode;
 use syspilot_text::{Language, LanguageChoice, Text};
 use windows_reactor::*;
 
-use crate::app::{Action, App, Message};
+use crate::app::{Action, App, Message, Page};
 use crate::model::{self, ViewLevel};
 use crate::pages::sensors::hardware_access;
 use crate::pages::tweaks::switch;
@@ -209,14 +209,10 @@ fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Vie
     // reports Checking or Installing only after it has the request.
     let button = Button::new().is_enabled(app.can_start(&Action::Update) && !busy);
     let act = if found {
-        button.style(ButtonStyle::Accent).on_click(context.message(Message::InstallUpdate)).content(
-            language.pick(Text {
-                en: "Update now",
-                pt_br: "Atualizar agora",
-                es: "Actualizar ahora",
-                fr: "Mettre à jour maintenant",
-            }),
-        )
+        button
+            .style(ButtonStyle::Accent)
+            .on_click(context.message(Message::InstallUpdate))
+            .content(model::update_now(language))
     } else {
         button.on_click(context.message(Message::CheckForUpdate)).content(language.pick(Text {
             en: "Check now",
@@ -465,12 +461,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     ));
     content.push(KeyedView::new("about", about(app, context)));
     widgets::page(
-        language.pick(Text {
-            en: "Settings",
-            pt_br: "Configurações",
-            es: "Configuración",
-            fr: "Paramètres",
-        }),
+        Page::Settings.label(language),
         language.pick(Text {
             en: "How SysPilot looks, what it records and how it stays current.",
             pt_br: "Aparência do SysPilot, o que ele registra e como se mantém atualizado.",

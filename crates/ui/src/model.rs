@@ -1848,6 +1848,61 @@ pub fn unknown(language: Language) -> &'static str {
     language.pick(Text { en: UNKNOWN, pt_br: "Desconhecido", es: "Desconocido", fr: "Inconnu" })
 }
 
+/// The label of trying again what isn't in place.
+pub fn apply_again(language: Language) -> &'static str {
+    language.pick(Text {
+        en: "Apply again",
+        pt_br: "Aplicar novamente",
+        es: "Volver a aplicar",
+        fr: "Appliquer à nouveau",
+    })
+}
+
+/// The label of a dialog or a rename.
+pub fn cancel(language: Language) -> &'static str {
+    language.pick(Text { en: "Cancel", pt_br: "Cancelar", es: "Cancelar", fr: "Annuler" })
+}
+
+/// The label of the check box that keeps a page's settings.
+pub fn keep_these_settings(language: Language) -> &'static str {
+    language.pick(Text {
+        en: "Keep these settings",
+        pt_br: "Manter estas configurações",
+        es: "Mantener esta configuración",
+        fr: "Conserver ces paramètres",
+    })
+}
+
+/// The label of a link to the documentation.
+pub fn read_documentation(language: Language) -> &'static str {
+    language.pick(Text {
+        en: "Read the documentation",
+        pt_br: "Ler a documentação",
+        es: "Leer la documentación",
+        fr: "Lire la documentation",
+    })
+}
+
+/// The label of taking away something the user added or saved.
+pub fn remove(language: Language) -> &'static str {
+    language.pick(Text { en: "Remove", pt_br: "Remover", es: "Quitar", fr: "Supprimer" })
+}
+
+/// The label of storing what was entered.
+pub fn save(language: Language) -> &'static str {
+    language.pick(Text { en: "Save", pt_br: "Salvar", es: "Guardar", fr: "Enregistrer" })
+}
+
+/// The label of installing the new version.
+pub fn update_now(language: Language) -> &'static str {
+    language.pick(Text {
+        en: "Update now",
+        pt_br: "Atualizar agora",
+        es: "Actualizar ahora",
+        fr: "Mettre à jour maintenant",
+    })
+}
+
 /// Where a switch stands: the user's choice while a request for it is under
 /// way (`pending`, by the switch's key), otherwise `reported`.
 pub fn standing(pending: &HashMap<String, bool>, key: &str, reported: bool) -> bool {
@@ -5611,6 +5666,56 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             items[1].note, "SysPilot couldn't read the power plans. Windows reported an error.",
             "(failed power item): expected the unreadable text"
         );
+    }
+
+    #[test]
+    fn the_shared_button_labels_say_the_glossary_words_in_each_language() {
+        type Label = fn(Language) -> &'static str;
+        let labels: [(Label, [&str; 4]); 7] = [
+            (
+                apply_again,
+                ["Apply again", "Aplicar novamente", "Volver a aplicar", "Appliquer à nouveau"],
+            ),
+            (cancel, ["Cancel", "Cancelar", "Cancelar", "Annuler"]),
+            (
+                keep_these_settings,
+                [
+                    "Keep these settings",
+                    "Manter estas configurações",
+                    "Mantener esta configuración",
+                    "Conserver ces paramètres",
+                ],
+            ),
+            (
+                read_documentation,
+                [
+                    "Read the documentation",
+                    "Ler a documentação",
+                    "Leer la documentación",
+                    "Lire la documentation",
+                ],
+            ),
+            (remove, ["Remove", "Remover", "Quitar", "Supprimer"]),
+            (save, ["Save", "Salvar", "Guardar", "Enregistrer"]),
+            (
+                update_now,
+                ["Update now", "Atualizar agora", "Actualizar ahora", "Mettre à jour maintenant"],
+            ),
+        ];
+        for (label, expected) in labels {
+            let languages = [
+                Language::English,
+                Language::PortugueseBrazil,
+                Language::Spanish,
+                Language::French,
+            ];
+            let received = languages.map(label);
+            assert_eq!(
+                received, expected,
+                "(label {:?}): expected it in each language | received: {received:?}",
+                expected[0]
+            );
+        }
     }
 
     #[test]

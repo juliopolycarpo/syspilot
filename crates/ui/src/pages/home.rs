@@ -8,6 +8,7 @@ use crate::app::{App, Page, Press};
 use crate::model::{
     self, AttentionPlace, CHART_POINTS, CategoryCount, Overview, TileLayout, Tone, ViewLevel,
 };
+use crate::pages::get_pawnio;
 use crate::widgets::{
     self, CARD_PADDING, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT, TEXT_FIGURE, TEXT_SUBTITLE,
 };
@@ -362,15 +363,12 @@ fn driver(app: &App, context: &ViewContext<App>) -> Option<View> {
         return None;
     }
     let (text, tone) = model::driver_text(&status.driver, app.language);
-    let get = Button::new()
-        .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
-        .content(app.language.pick(Text {
-            en: "Get PawnIO",
-            pt_br: "Obter o PawnIO",
-            es: "Obtener PawnIO",
-            fr: "Obtenir PawnIO",
-        }));
-    Some(widgets::banner(tone, app.palette, text, Some(get.into())))
+    Some(widgets::banner(
+        tone,
+        app.palette,
+        text,
+        Some(get_pawnio(app, &status.driver_url, context)),
+    ))
 }
 
 /// The tile of one category, in the grid cell `(row, column)`: a button that
@@ -536,11 +534,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             Language::French => format!("{computer} en un coup d'œil."),
         }
     };
-    widgets::page(
-        language.pick(Text { en: "Home", pt_br: "Início", es: "Inicio", fr: "Accueil" }),
-        &subtitle,
-        content,
-    )
+    widgets::page(Page::Home.label(language), &subtitle, content)
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use windows_reactor::*;
 
 use syspilot_text::Text;
 
-use crate::app::{App, Flip, Message, Press};
+use crate::app::{App, Flip, Message, Page, Press};
 use crate::form::{self, Choice, Field};
 use crate::keys;
 use crate::model::{self, Tone};
@@ -43,12 +43,7 @@ fn action_row(
                 .is_enabled(app.can_change())
                 .on_click(remove)
                 .automation_name(model::custom_remove_name(&custom.title, app.language))
-                .content(app.language.pick(Text {
-                    en: "Remove",
-                    pt_br: "Remover",
-                    es: "Quitar",
-                    fr: "Supprimer",
-                })),
+                .content(model::remove(app.language)),
             switch(
                 &custom.title,
                 app.switch_position(&custom.id),
@@ -356,12 +351,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         }
     }
     widgets::page(
-        app.language.pick(Text {
-            en: "Custom actions",
-            pt_br: "Ações personalizadas",
-            es: "Acciones personalizadas",
-            fr: "Actions personnalisées",
-        }),
+        Page::Custom.label(app.language),
         app.language.pick(Text {
             en: "Settings of your own that SysPilot keeps in place the same way as its tweaks, and puts back when you remove them.",
             pt_br: "Configurações próprias que o SysPilot mantém em vigor da mesma forma que seus ajustes e restaura quando você as remove.",

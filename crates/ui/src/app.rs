@@ -2262,12 +2262,7 @@ impl App {
                     .is_enabled(self.can_start(&Action::Update))
                     .style(ButtonStyle::Accent)
                     .on_click(context.callback(|()| Message::InstallUpdate))
-                    .content(self.language.pick(Text {
-                        en: "Update now",
-                        pt_br: "Atualizar agora",
-                        es: "Actualizar ahora",
-                        fr: "Mettre à jour maintenant",
-                    }))
+                    .content(model::update_now(self.language))
                     .into()
             });
             banners.push(KeyedView::new(
@@ -2391,12 +2386,7 @@ impl App {
                         fr: "SysPilot cesse de la maintenir et rétablit ce qu'il y avait avant, quand c'est possible.",
                     })
                     .to_owned(),
-                language.pick(Text {
-                    en: "Remove",
-                    pt_br: "Remover",
-                    es: "Quitar",
-                    fr: "Supprimer",
-                }),
+                model::remove(language),
             ),
             Some(Dialog::ClearHistory) => (
                 language.pick(Text {
@@ -2459,12 +2449,7 @@ impl App {
                         fr: "Windows supprime le mode et ses paramètres. Cette action est irréversible.",
                     })
                     .to_owned(),
-                language.pick(Text {
-                    en: "Remove",
-                    pt_br: "Remover",
-                    es: "Quitar",
-                    fr: "Supprimer",
-                }),
+                model::remove(language),
             ),
             Some(Dialog::Together { on: false, keep: Keep::Choice(_), title, names, .. }) => {
                 model::choice_turns_off_question(title, names, language)
@@ -2477,12 +2462,7 @@ impl App {
         ContentDialog::new()
             .title(title)
             .primary_button_text(agree)
-            .close_button_text(language.pick(Text {
-                en: "Cancel",
-                pt_br: "Cancelar",
-                es: "Cancelar",
-                fr: "Annuler",
-            }))
+            .close_button_text(model::cancel(language))
             .default_button(
                 self.dialog.as_ref().map_or(ContentDialogButton::None, Dialog::default_button),
             )
