@@ -129,8 +129,8 @@ const BOOST_MODES: &[(u32, &str)] = &[
     (2, "Aggressive"),
     (3, "Efficient"),
     (4, "Efficient and aggressive"),
-    (5, "Aggressive at guaranteed speed"),
-    (6, "Efficient and aggressive at guaranteed speed"),
+    (5, "Aggressive above guaranteed speed"),
+    (6, "Efficient and aggressive above guaranteed speed"),
 ];
 
 /// Every setting the Power page shows, in display order. The GUIDs and
@@ -569,7 +569,7 @@ pub struct PowerHardware {
     pub power_button: bool,
     /// A sleep button.
     pub sleep_button: bool,
-    /// A processor with cores of more than one kind.
+    /// A processor with cores of two kinds.
     pub mixed_cores: bool,
 }
 

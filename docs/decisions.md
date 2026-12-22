@@ -3952,7 +3952,13 @@ Windows has a value for each efficiency class of cores. Class 0 is every core of
 a processor with one kind, and only the efficient cores of a hybrid one, so
 the plain setting alone would leave a hybrid processor's fast cores as they
 were. The service asks Windows whether the classes differ
-(`GetSystemCpuSetInformation`), and the page shows the second row only then.
+(`GetSystemCpuSetInformation`), and the page shows the second row only with
+two. With three, the setting for class 1 would be the middle kind's, and
+calling those the faster cores would be wrong.
+
+A profile that keeps the plans' settings and comes from an older release
+doesn't record the new ones. The service records them at its start as they are
+then, so the check box holds for every setting on the page.
 
 The texts say what Windows asks for and not what the processor does. That a
 maximum below 100% turns boost off is reported by users and stated by nobody.

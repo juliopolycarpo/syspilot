@@ -261,8 +261,8 @@ fn hardware_of(capabilities: &SYSTEM_POWER_CAPABILITIES) -> PowerHardware {
     }
 }
 
-/// Whether the processor has cores of more than one kind. `false` when
-/// Windows doesn't say.
+/// Whether the processor has cores of two kinds. `false` when Windows
+/// doesn't say.
 fn has_mixed_cores() -> bool {
     // `u64` words keep the buffer aligned as the records need.
     let mut words: Vec<u64> = Vec::new();
@@ -286,29 +286,31 @@ fn has_mixed_cores() -> bool {
         } != 0;
         if read {
             let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_ne_bytes()).collect();
-            return classes_differ(&bytes[..bytes.len().min(length as usize)]);
+            return has_two_classes(&bytes[..bytes.len().min(length as usize)]);
         }
     }
     false
 }
 
-/// Whether the `SYSTEM_CPU_SET_INFORMATION` records in `records` name more
-/// than one efficiency class. Each record starts with its own size.
-fn classes_differ(mut records: &[u8]) -> bool {
+/// Whether the `SYSTEM_CPU_SET_INFORMATION` records in `records` name two
+/// efficiency classes. Each record starts with its own size. With three, the
+/// setting for class 1 would be the middle kind's and not the fastest one's,
+/// so such a processor doesn't count.
+fn has_two_classes(mut records: &[u8]) -> bool {
     const CLASS: usize = offset_of!(SYSTEM_CPU_SET_INFORMATION, Anonymous)
         + offset_of!(SYSTEM_CPU_SET_INFORMATION_0_0, EfficiencyClass);
-    let mut first = None;
+    let mut classes: Vec<u8> = Vec::new();
     while let Some(size) = records.first_chunk::<4>() {
         let size = u32::from_ne_bytes(*size) as usize;
         let Some(class) = records.get(..size).and_then(|record| record.get(CLASS)) else {
-            return false;
+            break;
         };
-        if *first.get_or_insert(*class) != *class {
-            return true;
+        if !classes.contains(class) {
+            classes.push(*class);
         }
         records = &records[size..];
     }
-    false
+    classes.len() == 2
 }
 
 /// Whether the hibernation file exists (a BOOLEAN byte, non-zero for yes).
@@ -582,7 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn cores_are_mixed_when_their_efficiency_classes_differ() {
+    fn cores_are_mixed_when_they_have_two_efficiency_classes() {
         let records = |classes: &[u8]| {
             classes
                 .iter()
@@ -594,14 +596,18 @@ mod tests {
                 })
                 .collect::<Vec<u8>>()
         };
-        for (classes, expected) in
-            [(&[][..], false), (&[0], false), (&[0, 0, 0], false), (&[1, 1, 0, 0], true)]
-        {
-            assert_eq!(classes_differ(&records(classes)), expected, "(classes {classes:?})");
+        for (classes, expected) in [
+            (&[][..], false),
+            (&[0], false),
+            (&[0, 0, 0], false),
+            (&[1, 1, 0, 0], true),
+            (&[2, 1, 1, 0], false),
+        ] {
+            assert_eq!(has_two_classes(&records(classes)), expected, "(classes {classes:?})");
         }
         let cut = &records(&[0, 1])[..40];
-        assert!(!classes_differ(cut), "(a record cut short): expected it left out");
-        assert!(!classes_differ(&[0; 8]), "(a record of no size): expected an end, not a loop");
+        assert!(!has_two_classes(cut), "(a record cut short): expected it left out");
+        assert!(!has_two_classes(&[0; 8]), "(a record of no size): expected an end, not a loop");
     }
 
     #[test]

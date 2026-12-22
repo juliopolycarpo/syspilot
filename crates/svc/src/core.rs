@@ -266,6 +266,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         // The start over the default settings saw the power source without
         // a plan to follow: with these settings, it is the first look.
         self.power.forget_source();
+        self.keep_new_power_settings();
         let power = self.power_trigger(PowerTrigger::Boot, now);
         let region = self.region_trigger(&RegionTrigger::Boot, now);
         let mmagent = self.mmagent_trigger(MmAgentTrigger::Boot);
@@ -297,6 +298,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     pub fn boot(&mut self) -> bool {
         self.configure_enforcer();
         let changed = self.enforcer.trigger(&TriggerEvent::Boot);
+        self.keep_new_power_settings();
         let power = self.power_trigger(PowerTrigger::Boot, Instant::now()).power;
         let region = self.region_trigger(&RegionTrigger::Boot, Instant::now()).region;
         let mmagent = self.mmagent_trigger(MmAgentTrigger::Boot).mmagent;
@@ -471,6 +473,18 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     fn apply_region_for_the_user(&mut self) {
         self.region.trigger(&RegionTrigger::ApplyAgain, &self.profile.region, Instant::now());
         self.region.take_events();
+    }
+
+    /// Records the power settings that a kept profile from an older release
+    /// doesn't have. When the save fails, the profile stays as it was and
+    /// the next start tries again.
+    fn keep_new_power_settings(&mut self) {
+        if let Some(power) = self.power.with_new_settings(&self.profile.power) {
+            let mut profile = self.profile.clone();
+            profile.power = power;
+            // A start tells every client about everything already.
+            let _ = self.commit(profile, &mut Effects::default());
+        }
     }
 
     /// Lets the power settings react to `trigger`, and has what they did on
@@ -1325,7 +1339,7 @@ mod tests {
     use syspilot_proto::action::{Action, RegData, RegistryAction, Scope, Trigger};
     use syspilot_proto::message::{ActionState, EntryStatus, HistoryEvent, HistoryKind, Refusal};
     use syspilot_proto::mmagent::{MmAgentChange, MmAgentFailure};
-    use syspilot_proto::power::{BALANCED_PLAN, PowerChange, PowerConfig};
+    use syspilot_proto::power::{BALANCED_PLAN, PowerChange, PowerConfig, power_setting};
     use syspilot_proto::profile::{LoggingConfig, UpdateMode};
     use syspilot_proto::region::RegionChange;
 
@@ -3052,6 +3066,41 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Pac
             received,
             Some(original),
             "(copy {copy}): expected Balanced's original {original:?} | received: {received:?}"
+        );
+    }
+
+    #[test]
+    fn a_start_keeps_the_power_settings_an_older_profile_does_not_have() {
+        let mut fixture = Fixture::new();
+        let screen_off = power_setting("display-off").expect("(display-off): expected a setting");
+        fixture.power.define(
+            BALANCED_PLAN,
+            screen_off.subgroup,
+            screen_off.setting,
+            PowerValues { ac: 600, dc: 300 },
+        );
+        fixture.ok(Request::ChangePower(PowerChange::Enforce(true)));
+        let complete = fixture.core.profile.clone();
+        let value = complete.power.values.first().cloned().unwrap_or_else(|| {
+            panic!("(kept values): expected some | received: {:?}", complete.power)
+        });
+        let mut older = complete.clone();
+        older.power.values.remove(0);
+        fixture.store.save(PROFILE_NAME, &older.to_toml()).unwrap();
+
+        let started = fixture.restarted_core();
+
+        assert!(
+            started.profile.power.values.contains(&value),
+            "(profile without {}): expected it recorded | received: {:?}",
+            value.setting,
+            started.profile.power.values
+        );
+        let stored = fixture.store.load(PROFILE_NAME).unwrap();
+        assert_eq!(
+            Profile::parse(&stored).map(|profile| profile.power),
+            Ok(started.profile.power.clone()),
+            "(stored profile): expected what the service keeps"
         );
     }
 

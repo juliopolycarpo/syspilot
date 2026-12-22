@@ -144,7 +144,7 @@ fn setting_title_text(key: &str) -> Option<Text<&'static str>> {
             en: "Processor boost",
             pt_br: "Aumento de desempenho do processador",
             es: "Aumento del rendimiento del procesador",
-            fr: "Amélioration des performances du processeur",
+            fr: "Mode d'amélioration des performances du processeur",
         },
         _ => return None,
     })
@@ -204,9 +204,9 @@ fn setting_detail_text(key: &str) -> Option<Text<&'static str>> {
         },
         "processor-maximum" => Text {
             en: "The highest speed Windows asks the processor for, as a share of its full speed. Lower means less heat and noise, and slower work.",
-            pt_br: "A maior velocidade que o Windows pede ao processador, como parte da velocidade total. Um valor menor significa menos calor e ruído, e trabalho mais lento.",
-            es: "La velocidad más alta que Windows pide al procesador, como parte de su velocidad total. Un valor menor significa menos calor y ruido, y un trabajo más lento.",
-            fr: "La vitesse la plus élevée que Windows demande au processeur, en part de sa pleine vitesse. Une valeur plus basse donne moins de chaleur et de bruit, et un travail plus lent.",
+            pt_br: "A maior velocidade que o Windows pede ao processador, em porcentagem da velocidade total. Um valor menor significa menos calor e ruído, e trabalho mais lento.",
+            es: "La velocidad más alta que Windows pide al procesador, como porcentaje de su velocidad total. Un valor menor significa menos calor y ruido, y un trabajo más lento.",
+            fr: "La vitesse la plus élevée que Windows demande au processeur, en pourcentage de sa pleine vitesse. Une valeur plus basse donne moins de chaleur et de bruit, et un travail plus lent.",
         },
         "processor-maximum-fast-cores" => Text {
             en: "The same for the faster cores of this processor. \"Maximum processor state\" then covers the efficient ones.",
@@ -218,7 +218,7 @@ fn setting_detail_text(key: &str) -> Option<Text<&'static str>> {
             en: "Lets the processor go above its base speed when it has power and cooling to spare. Off means less heat and noise, and slower work.",
             pt_br: "Permite que o processador passe da velocidade base quando há energia e refrigeração de sobra. Desativado, há menos calor e ruído, e o trabalho fica mais lento.",
             es: "Permite que el procesador supere su velocidad base cuando le sobran energía y refrigeración. Desactivado, hay menos calor y ruido, y el trabajo es más lento.",
-            fr: "Permet au processeur de dépasser sa vitesse de base quand l'alimentation et le refroidissement le permettent. Désactivée, elle donne moins de chaleur et de bruit, et un travail plus lent.",
+            fr: "Permet au processeur de dépasser sa vitesse de base quand l'alimentation et le refroidissement le permettent. Désactivé, il donne moins de chaleur et de bruit, et un travail plus lent.",
         },
         _ => return None,
     })
@@ -268,17 +268,17 @@ fn choice_text(label: &str) -> Option<Text<&'static str>> {
             es: "Eficiente y agresivo",
             fr: "Efficace et agressif",
         },
-        "Aggressive at guaranteed speed" => Text {
-            en: "Aggressive at guaranteed speed",
-            pt_br: "Agressivo na velocidade garantida",
-            es: "Agresivo a la velocidad garantizada",
-            fr: "Agressif à la vitesse garantie",
+        "Aggressive above guaranteed speed" => Text {
+            en: "Aggressive above guaranteed speed",
+            pt_br: "Agressivo acima da velocidade garantida",
+            es: "Agresivo por encima de la velocidad garantizada",
+            fr: "Agressif au-dessus de la vitesse garantie",
         },
-        "Efficient and aggressive at guaranteed speed" => Text {
-            en: "Efficient and aggressive at guaranteed speed",
-            pt_br: "Eficiente e agressivo na velocidade garantida",
-            es: "Eficiente y agresivo a la velocidad garantizada",
-            fr: "Efficace et agressif à la vitesse garantie",
+        "Efficient and aggressive above guaranteed speed" => Text {
+            en: "Efficient and aggressive above guaranteed speed",
+            pt_br: "Eficiente e agressivo acima da velocidade garantida",
+            es: "Eficiente y agresivo por encima de la velocidad garantizada",
+            fr: "Efficace et agressif au-dessus de la vitesse garantie",
         },
         _ => return None,
     })

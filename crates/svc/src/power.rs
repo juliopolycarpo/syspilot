@@ -836,6 +836,19 @@ impl PowerKeeper {
         }
     }
 
+    /// `config` with the settings its plans have and it doesn't record yet,
+    /// when it keeps settings and there are any. The list of settings grows
+    /// with releases, so a profile saved by an older one misses the new
+    /// ones, and "Keep these settings" would leave them out unsaid.
+    pub fn with_new_settings(&self, config: &PowerConfig) -> Option<PowerConfig> {
+        if !config.enforce {
+            return None;
+        }
+        let mut complete = config.clone();
+        self.record_plans_in_use(&mut complete);
+        (complete != *config).then_some(complete)
+    }
+
     /// Records the values of every setting of the plans `config` uses that
     /// it does not record yet.
     fn record_plans_in_use(&self, config: &mut PowerConfig) {
@@ -1604,6 +1617,28 @@ mod tests {
             config.values
         );
         assert_eq!(config.validate(), Ok(()), "(kept settings): expected them to load again");
+    }
+
+    #[test]
+    fn a_profile_from_before_a_setting_existed_gets_it_recorded() {
+        let (_, mut keeper) = laptop();
+        let config = apply(&mut keeper, &PowerConfig::default(), PowerChange::Enforce(true));
+        assert_eq!(keeper.with_new_settings(&config), None, "(complete profile)");
+
+        let mut older = config.clone();
+        older.values.retain(|value| value.setting != "display-off");
+        let mut completed = keeper
+            .with_new_settings(&older)
+            .expect("(profile without display-off): expected the setting recorded");
+        let mut expected = config;
+        let by_place =
+            |a: &PlanValue, b: &PlanValue| (&a.plan, &a.setting).cmp(&(&b.plan, &b.setting));
+        completed.values.sort_by(by_place);
+        expected.values.sort_by(by_place);
+        assert_eq!(completed, expected, "(profile without display-off)");
+
+        older.enforce = false;
+        assert_eq!(keeper.with_new_settings(&older), None, "(nothing kept)");
     }
 
     #[test]
