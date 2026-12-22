@@ -3907,3 +3907,30 @@ a weakening entry, so an entry can offer one weaker value among others.
 
 **Cost.** Protocol version 30. Titles of entries with choices name the setting
 instead of an action, which reads differently from the entries beside them.
+
+## 102. Windows Update is a page of catalog entries
+
+**Decision.** The entries that decide when updates arrive, what they include
+and when they restart the PC are a category of their own, with a page between
+Security and Reliability (#548). Values such as the days to wait and the hours
+for restarts are choices (decision 101). The five entries that were under
+Reliability move with their state and with the profiles that have them on.
+
+**Why.** The issue asked for the model of the Power page, with free values kept
+on request. Choices came first and cover these settings: each value is a
+policy that Microsoft documents with a range, and a few points of it are what
+people pick. A page of its own state would need requests, storage and an
+enforcer path beside the catalog's, for values the catalog already keeps,
+restores and puts back.
+
+Waiting for monthly updates delays security fixes, so that entry weakens, and
+asks first. A delay also makes Windows treat the PC as managed and hold back
+new features, so the page has the policy that turns those on. Microsoft
+doesn't say whether the other policies do the same.
+
+**Not covered.** Pausing updates: the policy takes a start date and ends after
+35 days, so a kept value would stop meaning anything, and Settings pauses
+already. Staying on one version of Windows: the value has to change every
+year, so it's a recipe in [Custom recipes](custom-recipes.md).
+
+**Cost.** Protocol version 31, for the new category.

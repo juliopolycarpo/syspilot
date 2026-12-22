@@ -114,7 +114,7 @@ Microsoft documents `NoAutoUpdate` = 1 as "Automatic Updates is disabled" in
 The catalog leaves this out on purpose: security fixes wait until you install
 them, so a PC you don't keep an eye on stays open to flaws that already have
 a fix. "Ask before downloading Windows updates" in the catalog holds the same
-value at 0; don't turn both on, or they will contest it.
+value at 0, so SysPilot refuses to turn both on: turn that one off first.
 
 ## Turn off optional Windows updates
 
@@ -132,9 +132,48 @@ The [Update Policy CSP](https://learn.microsoft.com/windows/client-management/md
 maps the *Enable optional updates* policy to `SetAllowOptionalContent`, but
 its value table (0 is "don't receive optional updates") is the MDM one, not
 the registry's. [Windows Update policies](https://learn.microsoft.com/windows/deployment/update/waas-configure-wufb)
-names a different value, `AllowOptionalContent`, where only 1 to 3 are listed
-and anything else means no optional updates. With the two pages at odds, the
-catalog leaves it out.
+lists `AllowOptionalContent`, where 1 to 3 are the ways to receive them and
+anything else means no optional updates. `WindowsUpdate.admx` shows that the
+policy writes both values, and only the first when it's turned off. No page
+says so, which is why "Optional updates" on the Windows Update page has no
+such choice. It writes the same value as this recipe, so SysPilot refuses to
+turn both on: set "Optional updates" to "Leave alone" first.
+
+## Stay on one version of Windows
+
+Windows Update offers the version you name and none after it, until that
+version reaches the end of its support. Change the version in the recipe when
+you want to move on. The policy has three values, so it takes three actions.
+
+```toml
+[[custom]]
+id = "custom.target-version-on"
+title = "Stay on one version of Windows"
+action = { registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate', name = "TargetReleaseVersion", data = { dword = 1 } } }
+```
+
+```toml
+[[custom]]
+id = "custom.target-version-product"
+title = "Windows product to stay on"
+action = { registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate', name = "ProductVersion", data = { sz = "Windows 11" } } }
+```
+
+```toml
+[[custom]]
+id = "custom.target-version-release"
+title = "Windows version to stay on"
+action = { registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate', name = "TargetReleaseVersionInfo", data = { sz = "25H2" } } }
+```
+
+The [Update Policy CSP](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-update#targetreleaseversion)
+documents the policy, *Select the target Feature Update version*, and its key.
+The three value names are only in `WindowsUpdate.admx`, and the version has to
+change with each release, so the catalog leaves it out. By setting a product
+you accept its license terms, as the policy's own text says. Use a version
+from [Windows release health](https://learn.microsoft.com/windows/release-health/windows11-release-information);
+with one that doesn't exist, the PC stays on the version it has. The policy
+has no effect on Home editions.
 
 ## Uninstall the Microsoft Copilot app
 

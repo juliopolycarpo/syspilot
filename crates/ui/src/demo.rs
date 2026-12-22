@@ -2283,7 +2283,7 @@ mod tests {
             .len(),
             3
         );
-        assert_eq!(model::categories(&snapshot, ViewLevel::Advanced).len(), 8);
+        assert_eq!(model::categories(&snapshot, ViewLevel::Advanced).len(), 9);
     }
 
     fn power_of(demo: &DemoBackend) -> (PowerStatus, PowerConfig) {

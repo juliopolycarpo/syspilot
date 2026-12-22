@@ -86,6 +86,8 @@ pub mod glyph {
     pub const PRIVACY: &str = "\u{E72E}";
     /// A shield.
     pub const SECURITY: &str = "\u{EA18}";
+    /// Two arrows in a circle, Windows' own sign for updates.
+    pub const UPDATES: &str = "\u{E895}";
     /// A heart with a pulse line.
     pub const RELIABILITY: &str = "\u{E95E}";
     /// A paint palette.

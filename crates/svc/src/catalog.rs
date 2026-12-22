@@ -20,6 +20,11 @@ pub const RENAMED: &[(&str, &str)] = &[
     ("reliability.storage-sense-weekly", "reliability.storage-sense-cadence"),
     ("reliability.crash-dump-automatic", "reliability.crash-dump"),
     ("edge.tracking-prevention-strict", "edge.tracking-prevention"),
+    ("reliability.update-no-auto-restart", "updates.no-auto-restart"),
+    ("reliability.update-active-hours", "updates.active-hours"),
+    ("reliability.update-ask-before-download", "updates.ask-before-download"),
+    ("reliability.update-exclude-drivers", "updates.exclude-drivers"),
+    ("reliability.update-defer-feature", "updates.defer-feature"),
 ];
 
 /// The retired entry that turned fast startup off. The Power page's fast

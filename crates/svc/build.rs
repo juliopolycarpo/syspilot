@@ -7,8 +7,17 @@ use std::{env, fs};
 use syspilot_proto::catalog::Catalog;
 
 /// The catalog files, in the order their categories are shown.
-const CATALOG_FILES: &[&str] =
-    &["performance", "power", "privacy", "security", "reliability", "other", "edge", "region"];
+const CATALOG_FILES: &[&str] = &[
+    "performance",
+    "power",
+    "privacy",
+    "security",
+    "updates",
+    "reliability",
+    "other",
+    "edge",
+    "region",
+];
 
 /// miniz_oxide's strongest level.
 const BEST_COMPRESSION: u8 = 10;

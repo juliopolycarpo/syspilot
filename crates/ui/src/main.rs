@@ -264,7 +264,7 @@ mod tests {
         assert_eq!(
             parse(&arguments("--page nowhere")).unwrap_err(),
             "(--page): expected one of home, performance, power, time-and-language, privacy, \
-             security, reliability, look-and-feel, edge, processes, sensors, fans, tuning, system, \
+             security, windows-update, reliability, look-and-feel, edge, processes, sensors, fans, tuning, system, \
              custom-actions, history, settings | received: nowhere"
         );
         assert_eq!(
