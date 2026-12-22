@@ -346,11 +346,12 @@ impl ProcessTuner {
     }
 }
 
-/// When the newest file in `folder` was written. `None` without one, or when
-/// the folder can't be read.
+/// When the newest file in `folder` was created. `None` without one, or when
+/// the folder can't be read. Not when it was written: Windows is still writing
+/// a report when the watch tells of it, and it would count as new twice.
 fn newest_file(folder: &Path) -> Option<SystemTime> {
     let files = std::fs::read_dir(folder).ok()?.flatten();
-    files.filter_map(|file| file.metadata().ok()?.modified().ok()).max()
+    files.filter_map(|file| file.metadata().ok()?.created().ok()).max()
 }
 
 /// Queues an [`Event::GraphicsReported`] whenever a file comes or goes
@@ -551,6 +552,12 @@ fn first_problem(report: TuneReport) -> Result<(), String> {
         Some((name, problem)) => Err(format!("{name}: {problem}")),
         None => Ok(()),
     }
+}
+
+/// Whether the values of `device` were read. One the driver lists and can't
+/// read has no controls.
+fn was_read(device: &TunedDevice) -> bool {
+    !device.controls.is_empty()
 }
 
 /// Whether `device` holds something else than `setting` asks for: a listed
@@ -1241,6 +1248,7 @@ impl Tuning {
             self.in_place.contains(key)
                 && !self.asked_for.contains(key)
                 && !self.moved_hold(key)
+                && was_read(device)
                 && self.setting_in_effect(key).is_some_and(|setting| differs(device, setting))
         };
         if !self.held && self.new_timeout() && report.devices.iter().any(lost) {
@@ -1250,10 +1258,10 @@ impl Tuning {
         }
     }
 
-    /// Keeps which devices hold their setting. One that `report` doesn't list
-    /// stays as it was.
+    /// Keeps which devices hold their setting. One that wasn't read stays as it
+    /// was.
     fn note_in_place(&mut self, report: &TuneReport) {
-        for device in &report.devices {
+        for device in report.devices.iter().filter(|device| was_read(device)) {
             if self.setting_in_effect(&device.key).is_some_and(|s| !differs(device, s)) {
                 self.in_place.insert(device.key.clone());
             } else {
@@ -1410,10 +1418,16 @@ impl Tuning {
             self.after_change(&job, &report, current, told, now);
         }
         let read = report.problem.is_none();
+        // A card the driver can't read yet, or doesn't list, may have lost its
+        // values: the timeout is judged once it is read, or given up on.
+        let judged = self.in_place.iter().all(|key| {
+            self.setting_in_effect(key).is_none()
+                || report.devices.iter().any(|device| device.key == *key && was_read(device))
+        });
         self.note_in_place(&report);
-        if !read {
+        if !judged && self.reset_retries < RESET_RETRIES {
             self.look_again_after_timeout(&job, now);
-        } else if job.is_look() {
+        } else if job.is_look() && read {
             self.timeout_seen = timeout;
         }
         self.report = Some((report, now));
@@ -1586,7 +1600,10 @@ impl Tuning {
         for setting in self.settings.iter().filter(|setting| setting.enabled) {
             let Some(device) = present(&setting.device) else { continue };
             let key = &setting.device;
-            if !differs(device, setting) {
+            if !was_read(device) && self.new_timeout() {
+                // Not written blind: whether the timeout took its values is
+                // judged once it can be read.
+            } else if !differs(device, setting) {
                 holding.push(key.clone());
             } else if self.held || self.moved_hold(key) {
                 // Nothing is written while a hold stands, nor to
@@ -2947,6 +2964,31 @@ mod tests {
         fixture.assert_state(&TuningState::Held, "after the look that worked");
     }
 
+    /// While the driver recovers it may list the card and fail to read it, or
+    /// not list it: that says nothing of the values.
+    #[test]
+    fn a_card_that_cannot_be_read_after_a_timeout_is_judged_once_it_is() {
+        let unreadable =
+            TunedDevice { controls: Vec::new(), problem: Some("busy".into()), ..card() };
+        for (listed, found) in [("unreadable", vec![unreadable]), ("missing", Vec::new())] {
+            for (lost, expected) in [(true, TuningState::Held), (false, TuningState::Applied)] {
+                let mut fixture = settled();
+                fixture.tuner.state().graphics_timeout = Some(SystemTime::now());
+                fixture.tuning.graphics_reported(fixture.now);
+                fixture.tuning.run_due(fixture.now);
+                let report = TuneReport { devices: found.clone(), problem: None };
+                fixture.tuning.finished(Ok(report), fixture.now);
+                assert!(!fixture.tuning.held, "(hold, card {listed}): expected none yet");
+
+                if lost {
+                    fixture.overwrite("core-p7-voltage", 1050);
+                }
+                fixture.pass(RESET_RETRY.as_secs());
+                fixture.assert_state(&expected, &format!("{listed} card read, lost: {lost}"));
+            }
+        }
+    }
+
     /// Values that were not in place before the timeout were not lost in it.
     #[test]
     fn a_timeout_does_not_hold_a_card_that_refused_its_values() {
@@ -3009,7 +3051,12 @@ mod tests {
                 matches!(event, Event::GraphicsReported).then_some(())
             });
         assert_eq!(seen, Some(()), "(queue): expected the new report");
-        assert!(newest_file(&reports).is_some(), "(folder with a report): expected its time");
+        let created = newest_file(&reports);
+        assert!(created.is_some(), "(folder with a report): expected its time");
+        // Windows goes on writing it: that is no newer report.
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(reports.join("WATCHDOG-1.dmp"), b"the whole report").unwrap();
+        assert_eq!(newest_file(&reports), created, "(report written further)");
     }
 
     #[test]
