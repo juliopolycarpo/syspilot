@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use syspilot_proto::action::{CommandLine, RunAs};
 use syspilot_proto::win::{
-    OwnedHandle, current_process_token, last_error_code, token_user_sid, wide,
+    OwnedHandle, current_process_token, last_error_code, quote_argument, token_user_sid, wide,
 };
 use windows_sys::Win32::Foundation::{
     ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, HANDLE,
@@ -55,38 +55,6 @@ impl Drop for EnvironmentBlock {
         // destroyed exactly once.
         unsafe { DestroyEnvironmentBlock(self.0) };
     }
-}
-
-/// Quotes one argument so that the C runtime of the child parses it back
-/// to exactly `argument` (the `CommandLineToArgvW` rules).
-fn quote_argument(argument: &str, out: &mut String) {
-    let needs_quotes = argument.is_empty() || argument.contains([' ', '\t', '\n', '\x0b', '"']);
-    if !needs_quotes {
-        out.push_str(argument);
-        return;
-    }
-    out.push('"');
-    let mut backslashes = 0;
-    for character in argument.chars() {
-        match character {
-            '\\' => backslashes += 1,
-            '"' => {
-                // Backslashes before a quote are doubled, and the quote
-                // itself is escaped.
-                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
-                out.push('"');
-                backslashes = 0;
-            }
-            other => {
-                out.extend(std::iter::repeat_n('\\', backslashes));
-                out.push(other);
-                backslashes = 0;
-            }
-        }
-    }
-    // Backslashes before the closing quote are doubled so it stays a quote.
-    out.extend(std::iter::repeat_n('\\', backslashes * 2));
-    out.push('"');
 }
 
 /// The full command line: the quoted program followed by quoted arguments.
@@ -670,12 +638,6 @@ mod tests {
 
     use super::*;
 
-    fn quoted(argument: &str) -> String {
-        let mut out = String::new();
-        quote_argument(argument, &mut out);
-        out
-    }
-
     #[test]
     fn output_wait_returns_what_the_reader_sent() {
         let (sender, receiver) = mpsc::channel();
@@ -758,21 +720,6 @@ mod tests {
         // SAFETY: `values` holds at least 2 initialised values and outlives the slice.
         let first_two = unsafe { entries(values.as_ptr(), 2) };
         assert_eq!(first_two, [7, 8], "(count 2 of 3): expected the first two values");
-    }
-
-    #[test]
-    fn plain_arguments_are_not_quoted() {
-        assert_eq!(quoted("/flushdns"), "/flushdns");
-        assert_eq!(quoted(r"C:\path\file.txt"), r"C:\path\file.txt");
-    }
-
-    #[test]
-    fn arguments_with_spaces_or_quotes_are_quoted_and_escaped() {
-        assert_eq!(quoted(""), r#""""#);
-        assert_eq!(quoted("a b"), r#""a b""#);
-        assert_eq!(quoted(r#"say "hi""#), r#""say \"hi\"""#);
-        assert_eq!(quoted(r"C:\dir with space\"), r#""C:\dir with space\\""#);
-        assert_eq!(quoted(r#"a\"b"#), r#""a\\\"b""#);
     }
 
     #[test]

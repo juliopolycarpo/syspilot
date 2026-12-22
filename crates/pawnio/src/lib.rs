@@ -44,11 +44,9 @@ mod abi;
 mod device;
 mod error;
 mod executor;
-mod install;
 mod version;
 
 pub use device::PawnIo;
 pub use error::{Error, status};
 pub use executor::{Executor, RecordedCall, ScriptedExecutor};
-pub use install::{INSTALL_URL, installed_version};
 pub use version::{MIN_DRIVER_VERSION, Version};

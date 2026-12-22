@@ -13,7 +13,7 @@ use syspilot_proto::message::{ServiceStatus, UpdateState};
 use syspilot_proto::update::{COMPANION_EXECUTABLE, CompanionTheme};
 use syspilot_proto::win::{
     OwnedHandle, SecurityDescriptor, create_dir_with, current_process_token,
-    is_owned_by_system_or_administrators, last_error_code, program_data_directory,
+    is_owned_by_system_or_administrators, last_error_code, program_data_directory, quote_argument,
     token_is_elevated, wide,
 };
 use syspilot_text::LanguageChoice;
@@ -141,34 +141,16 @@ pub fn window_icon() -> Option<&'static str> {
     ICON.get_or_init(|| icon_beside(&std::env::current_exe().ok()?)).as_deref()
 }
 
-/// Quotes one argument the way `CommandLineToArgvW` splits it again.
-fn quote_argument(argument: &str) -> String {
-    if !argument.is_empty() && !argument.contains([' ', '\t', '"']) {
-        return argument.to_owned();
-    }
-    let mut quoted = String::from('"');
-    let mut backslashes = 0;
-    for character in argument.chars() {
-        match character {
-            '\\' => backslashes += 1,
-            '"' => {
-                // Backslashes before a quote would escape it: double them.
-                quoted.extend(std::iter::repeat_n('\\', backslashes + 1));
-                backslashes = 0;
-            }
-            _ => backslashes = 0,
-        }
-        quoted.push(character);
-    }
-    // Likewise before the closing quote.
-    quoted.extend(std::iter::repeat_n('\\', backslashes));
-    quoted.push('"');
-    quoted
-}
-
 /// Joins arguments into one command-line tail.
 fn join_arguments(arguments: &[String]) -> String {
-    arguments.iter().map(|argument| quote_argument(argument)).collect::<Vec<_>>().join(" ")
+    let mut line = String::new();
+    for (index, argument) in arguments.iter().enumerate() {
+        if index > 0 {
+            line.push(' ');
+        }
+        quote_argument(argument, &mut line);
+    }
+    line
 }
 
 /// Whether `link` is a web address the app is willing to open. Links come
@@ -666,21 +648,6 @@ mod tests {
         let icon = scratch.path().join(ICON_FILE);
         std::fs::write(&icon, b"icon").unwrap();
         assert_eq!(icon_beside(&executable).as_deref(), icon.to_str());
-    }
-
-    #[test]
-    fn plain_arguments_stay_as_they_are() {
-        assert_eq!(quote_argument("--instance"), "--instance");
-        assert_eq!(quote_argument(r"C:\Tools\app.exe"), r"C:\Tools\app.exe");
-    }
-
-    #[test]
-    fn arguments_with_spaces_quotes_or_nothing_are_quoted() {
-        assert_eq!(quote_argument(""), r#""""#);
-        assert_eq!(quote_argument("two words"), r#""two words""#);
-        assert_eq!(quote_argument(r#"say "hi""#), r#""say \"hi\"""#);
-        assert_eq!(quote_argument(r"C:\Program Files\"), r#""C:\Program Files\\""#);
-        assert_eq!(quote_argument(r#"a\"b"#), r#""a\\\"b""#);
     }
 
     #[test]

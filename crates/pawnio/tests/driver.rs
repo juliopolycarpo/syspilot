@@ -11,9 +11,7 @@
 
 use std::path::PathBuf;
 
-use syspilot_pawnio::{
-    Error, Executor, MIN_DRIVER_VERSION, PawnIo, Version, installed_version, status,
-};
+use syspilot_pawnio::{Error, Executor, MIN_DRIVER_VERSION, PawnIo, status};
 
 /// `IA32_TEMPERATURE_TARGET`; on the module's read allow-list.
 const MSR_TEMPERATURE_TARGET: u64 = 0x1A2;
@@ -80,13 +78,6 @@ fn driver_opens_and_reports_a_supported_version() {
     assert!(
         version >= MIN_DRIVER_VERSION,
         "(version): expected >= {MIN_DRIVER_VERSION} | received: {version}"
-    );
-    // The uninstall entry and the running driver must agree.
-    let installed = installed_version().expect("(installed_version): expected the uninstall entry");
-    assert_eq!(
-        Version::parse(&installed),
-        Some(version),
-        "(installed_version): expected the running driver's version | received: {installed:?}"
     );
 }
 

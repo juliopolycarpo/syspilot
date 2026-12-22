@@ -17,7 +17,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use syspilot_pawnio::{Error, Executor, INSTALL_URL, PawnIo, Version, status};
+use syspilot_pawnio::{Error, Executor, PawnIo, Version, status};
 use syspilot_proto::message::{DriverState, Feature, FeatureProblem, InfoSection};
 
 use crate::bus::pawn::{PawnMsr, PawnPchThermal, PawnSmbus, PawnSmn, PawnSuperIo};
@@ -28,7 +28,14 @@ use crate::cpu::{
 };
 use crate::dimm::{DimmProvider, describe_controller};
 use crate::hub::Provider;
+use crate::os::registry;
 use crate::pch::{PchThermalProvider, describe_identity};
+
+/// Where users get the driver.
+const INSTALL_URL: &str = "https://pawnio.eu";
+
+/// The uninstall key the PawnIO installer writes.
+const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO";
 
 /// Feature key of the processor sensors.
 pub const CPU_SENSORS: &str = "cpu-sensors";
@@ -261,6 +268,16 @@ pub fn probe_with(platform: &dyn Platform) -> DriverProbe {
         problem: Some(FeatureProblem::NotInBuild),
     });
     DriverProbe { state, features, providers, info, super_io_chip }
+}
+
+/// The PawnIO version its installer recorded, e.g. `2.2.0.0`, or `None` when
+/// the uninstall entry is missing or empty.
+///
+/// This works without elevation and without the device. It tells what was
+/// installed, not what is running: [`PawnIo::driver_version`] is
+/// authoritative.
+pub fn installed_version() -> Option<String> {
+    registry::read_string(UNINSTALL_KEY, "DisplayVersion").filter(|version| !version.is_empty())
 }
 
 /// What opening the driver says about its state.
@@ -570,6 +587,17 @@ mod tests {
     };
     use crate::bus::{FakeBusLocks, Fixture, LogicalCpu, PchRoute, SuperIoSlot, Unlock};
     use crate::cpu::{ManualClock, Package};
+
+    #[test]
+    fn installed_version_when_present_parses_as_a_version() {
+        // Machine-dependent: absent on CI, present where PawnIO is installed.
+        if let Some(text) = installed_version() {
+            assert!(
+                Version::parse(&text).is_some(),
+                "(installed PawnIO version): expected a dotted version | received: {text:?}"
+            );
+        }
+    }
 
     const NCT6779D_FIXTURE: &str = include_str!("../tests/fixtures/nct6779d.txt");
     const INTEL_FIXTURE: &str = include_str!("../tests/fixtures/intel-msr.txt");

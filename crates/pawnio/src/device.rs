@@ -169,19 +169,9 @@ fn open_error(error: &io::Error) -> Error {
     }
 }
 
-/// UTF-16, NUL-terminated, for `…W` APIs.
-pub(crate) fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn wide_strings_are_nul_terminated() {
-        assert_eq!(wide("ab"), [0x61, 0x62, 0]);
-    }
 
     #[test]
     fn an_open_that_fails_is_told_by_its_win32_code() {
