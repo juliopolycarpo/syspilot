@@ -666,8 +666,9 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                 Ok(()) => {
                     let mut profile = self.profile.clone();
                     profile.logging = logging;
-                    effects.logging = true;
-                    self.commit(profile, &mut effects)
+                    let response = self.commit(profile, &mut effects);
+                    effects.logging = response == Response::Ok;
+                    response
                 }
                 Err(problem) => {
                     error(ErrorCode::Invalid, RefusalReason::Invalid(problem.to_string()))
@@ -691,16 +692,21 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             Request::SetUpdates(mode) => {
                 let mut profile = self.profile.clone();
                 profile.updates = mode;
-                effects.updates = true;
-                self.commit(profile, &mut effects)
+                let response = self.commit(profile, &mut effects);
+                effects.updates = response == Response::Ok;
+                response
             }
             Request::SetTuning(tuning) => {
                 let mut profile = self.profile.clone();
                 profile.tuning = tuning;
                 match profile.validate() {
                     Ok(()) => {
-                        effects.tuning = true;
-                        self.commit(profile, &mut effects)
+                        // Also when nothing differs: saving the same settings
+                        // asks for them again. Never when they weren't saved:
+                        // it would end a hold and set the old values.
+                        let response = self.commit(profile, &mut effects);
+                        effects.tuning = response == Response::Ok;
+                        response
                     }
                     Err(problem) => {
                         error(ErrorCode::Invalid, RefusalReason::Invalid(problem.to_string()))
@@ -1007,25 +1013,31 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         if let Some(clash) = clashes(&claimants).into_iter().next() {
             return error(ErrorCode::Invalid, clash_reason(clash, false));
         }
-        effects.logging = profile.logging != self.profile.logging;
-        effects.updates = profile.updates != self.profile.updates;
-        effects.tuning = profile.tuning != self.profile.tuning;
+        let logging_changed = profile.logging != self.profile.logging;
+        let updates_changed = profile.updates != self.profile.updates;
+        let tuning_changed = profile.tuning != self.profile.tuning;
         let power_changed = profile.power != self.profile.power;
         let region_changed = profile.region != self.profile.region;
         let mmagent_changed = profile.mmagent != self.profile.mmagent;
         let response = self.commit(profile, effects);
-        if mmagent_changed && response == Response::Ok {
+        if response != Response::Ok {
+            return response;
+        }
+        effects.logging = logging_changed;
+        effects.updates = updates_changed;
+        effects.tuning = tuning_changed;
+        if mmagent_changed {
             let events = self.mmagent.trigger(&self.profile.mmagent, MmAgentTrigger::ApplyAgain);
             effects.mmagent = true;
             effects.states |= self.note_mmagent_events(events);
         }
-        if power_changed && response == Response::Ok {
+        if power_changed {
             // A profile from elsewhere is applied like a fresh start, and as
             // the user's own change.
             self.apply_power_for_the_user();
             effects.power = true;
         }
-        if region_changed && response == Response::Ok {
+        if region_changed {
             self.apply_region_for_the_user();
             effects.region = true;
         }
@@ -2657,6 +2669,31 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Pac
         assert_eq!(error.code, ErrorCode::Failed);
         assert_eq!(fixture.value("First"), None);
         assert!(fixture.core.profile().enabled.is_empty());
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_has_no_effect() {
+        let logging = LoggingConfig { enabled: true, ..LoggingConfig::default() };
+        let tuning = vec![tuning_setting("gpu.amd-699f.bus-3", -20)];
+        let everything = Profile {
+            logging: logging.clone(),
+            updates: UpdateMode::Automatic,
+            tuning: tuning.clone(),
+            ..Profile::default()
+        };
+        let mut fixture = Fixture::new();
+        fixture.store.fail_saves(true);
+        for request in [
+            Request::SetLogging(logging),
+            Request::SetUpdates(UpdateMode::Automatic),
+            Request::SetTuning(tuning),
+            Request::SetProfile(everything),
+        ] {
+            // `refused` also asserts that the effects are empty.
+            let error = fixture.refused(request, true);
+            assert_eq!(error.code, ErrorCode::Failed);
+        }
+        assert_eq!(*fixture.core.profile(), Profile::default());
     }
 
     #[test]
