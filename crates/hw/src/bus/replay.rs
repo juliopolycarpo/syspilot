@@ -33,8 +33,8 @@ use super::SPD_PAGE_SELECT_ADDRESSES;
 #[cfg(feature = "fan-control")]
 use super::is_permitted_fan_register;
 use super::{
-    BusError, Fixture, LogicalCpu, Msr, PchReading, PchRoute, PchThermal, Smbus, Smn, SuperIo,
-    SuperIoSlot, Unlock, is_permitted_bank,
+    BANK_SELECT_INDEX, BusError, Fixture, LogicalCpu, Msr, PchReading, PchRoute, PchThermal, Smbus,
+    Smn, SuperIo, SuperIoSlot, Unlock, is_permitted_bank,
 };
 
 /// A fixture shared between a recorder and the code that saves it.
@@ -553,7 +553,7 @@ impl SuperIo for ReplaySuperIo {
         self.slot("hwm_set_index")?;
         self.require_discovered_ranges(base.wrapping_add(5))?;
         self.hwm_index = index;
-        self.bank_select_armed = (index == 0x4E).then_some(base);
+        self.bank_select_armed = (index == BANK_SELECT_INDEX).then_some(base);
         self.log(SuperIoWrite::HwmIndex { base, index });
         Ok(())
     }
@@ -637,7 +637,7 @@ impl SuperIo for ReplaySuperIo {
         // writing bank 0 to it, so bank 0 is selected and the index port reads
         // back 0x4E.
         self.hwm_bank = 0;
-        self.hwm_index = 0x4E;
+        self.hwm_index = BANK_SELECT_INDEX;
         self.log(SuperIoWrite::HwmFanRegister { base, address, value });
         Ok(())
     }
@@ -734,7 +734,7 @@ impl<S: SuperIo> SuperIo for RecordingSuperIo<S> {
     fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
         self.inner.hwm_set_index(base, index)?;
         self.hwm_index = index;
-        self.bank_select_armed = index == 0x4E;
+        self.bank_select_armed = index == BANK_SELECT_INDEX;
         Ok(())
     }
 

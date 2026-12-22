@@ -27,8 +27,8 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use crate::bus::{
-    BusError, BusKind, BusLocks, NCT677X_FAN_MODE_REGISTERS, NCT677X_MANUAL_DUTY_REGISTERS,
-    SuperIo, Unlock,
+    BANK_SELECT_INDEX, BusError, BusKind, BusLocks, NCT677X_FAN_MODE_REGISTERS,
+    NCT677X_MANUAL_DUTY_REGISTERS, SuperIo, Unlock,
 };
 use crate::chips::Detected;
 use crate::chips::detect::ConfigMode;
@@ -40,8 +40,6 @@ use super::failsafe::{
     ChannelState, ControlSnapshot, FanChannel, halted_bus_error, panic_path_has_run,
 };
 
-/// Index of the bank-select register of the hardware monitor.
-const BANK_SELECT_INDEX: u8 = 0x4E;
 /// Raw duty counts per percent: `0..=255` is `0..=100 %`.
 const COUNTS_PER_PERCENT: f64 = 2.55;
 /// The duty register value of 100 %: the one write a halted bus still takes

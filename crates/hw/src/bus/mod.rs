@@ -240,6 +240,9 @@ pub fn is_permitted_fan_register(address: u16) -> bool {
         || NCT677X_MANUAL_DUTY_REGISTERS.contains(&address)
 }
 
+/// Index of the Nuvoton hardware monitor's bank-select register.
+pub(crate) const BANK_SELECT_INDEX: u8 = 0x4E;
+
 /// Whether `bank` is a value the hardware monitor's bank-select register may
 /// be given.
 ///

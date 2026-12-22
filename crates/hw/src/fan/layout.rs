@@ -15,11 +15,9 @@ use syspilot_proto::message::{
 };
 
 use crate::chips::Detected;
+use crate::sysinfo::BOARD_SECTION;
 
 use super::board::{Board, BoardCatalog};
-
-/// Title of the inventory section that holds the baseboard's strings.
-const BOARD_SECTION: &str = "Motherboard";
 
 /// The key of the duty sensor of output `pwm`, which names the channel in a
 /// profile and in the status.
