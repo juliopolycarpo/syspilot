@@ -6,10 +6,16 @@ use syspilot_proto::process_policy::{Change, Report, rule_for};
 
 use super::{App, Background, Failure, Link, Message, Page, Work};
 use std::time::Duration;
+use windows_reactor::{Button, ElementRef};
 
 #[derive(Default)]
 pub struct Processes {
     pub editing: Option<ProcessId>,
+    /// The process whose editor closed last, until another opens or a change
+    /// is sent. Its Edit button takes the focus the editor had.
+    pub closed: Option<ProcessId>,
+    /// The Edit button of [`Self::closed`].
+    pub closed_button: ElementRef<Button>,
     pub draft: Settings,
     pub report: Option<Result<Report, Failure>>,
     rule_read: RuleRead,
@@ -30,17 +36,37 @@ enum RuleRead {
     Invalidated,
 }
 
+impl Processes {
+    /// The process whose Edit button should take focus: the one whose editor
+    /// closed, once the button can be used again. It can't while the rules
+    /// are being read, and a disabled button takes no focus.
+    pub fn focus_returns_to(&self) -> Option<ProcessId> {
+        let ready = !self.sending && matches!(self.report, Some(Ok(_)));
+        self.closed.filter(|_| ready)
+    }
+
+    /// Closes the editor and remembers whose it was.
+    fn close_editor(&mut self) {
+        self.closed = self.editing.take();
+    }
+}
+
 impl App {
     pub(super) fn edit_process(&mut self, id: Option<ProcessId>) {
         let report = self.processes.report.as_ref().and_then(|report| report.as_ref().ok());
         if id.is_some() && report.is_none() {
             return;
         }
-        self.processes.editing = id;
-        self.processes.draft = id
+        let draft = id
             .and_then(|id| self.processes.rows.iter().find(|row| row.id == Some(id)))
             .and_then(|row| rule_for(&report?.rules, row.path.as_deref()))
             .map_or_else(Settings::default, |rule| rule.settings);
+        self.processes.draft = draft;
+        self.processes.close_editor();
+        if id.is_some() {
+            self.processes.editing = id;
+            self.processes.closed = None;
+        }
     }
 
     pub(super) fn process_rules_loaded(&mut self, result: Result<Report, Failure>) {
@@ -56,7 +82,7 @@ impl App {
         if let Err(error) = result {
             self.fail(crate::model::refusal::request_failure_text(&error, self.language));
         } else {
-            self.processes.editing = None;
+            self.processes.close_editor();
         }
     }
 
@@ -114,6 +140,7 @@ impl App {
     ) {
         if agreed && self.can_change() && !self.processes.sending {
             self.processes.sending = true;
+            self.processes.closed = None;
             let backend = self.backend.clone();
             background.run(Work::Send, move || {
                 Message::ProcessSent(backend.send(&Request::ChangeProcess(change)))
@@ -129,6 +156,7 @@ impl App {
         if !self.showing_processes() {
             if self.page != Page::Processes || self.link != Link::Ready {
                 self.processes.editing = None;
+                self.processes.closed = None;
                 self.clear_process_report();
                 self.processes.rows.clear();
                 self.processes.loaded = false;
@@ -191,6 +219,38 @@ mod tests {
             panic!("(rules read): expected one rules response | received: {count} messages");
         };
         report
+    }
+
+    /// Regression test for #589: focus went to the top of the window when the
+    /// editor closed.
+    #[test]
+    fn focus_returns_to_the_edit_button_once_it_can_be_used_again() {
+        let mut app = App::showing(Default::default());
+        let background = RecordingBackground::default();
+        let row = app.backend.processes().unwrap()[0].clone();
+        let (id, path) = (row.id.unwrap(), row.path.clone().unwrap());
+        app.go(Page::Processes);
+        app.sampled_processes(Ok(vec![row]), &background);
+        app.processes.report = Some(Ok(Report::default()));
+
+        app.edit_process(Some(id));
+        assert_eq!(app.processes.focus_returns_to(), None, "(focus while editing)");
+        app.edit_process(None);
+        assert_eq!(app.processes.focus_returns_to(), Some(id), "(focus after Cancel)");
+
+        app.edit_process(Some(id));
+        let settings = Settings { priority: Some(Priority::Low), eco: None };
+        app.submit_process(Change::Once { id, path: path.clone(), settings }, &background);
+        app.process_sent(Ok(()));
+        assert_eq!(app.processes.focus_returns_to(), None, "(focus while the rules are read)");
+        app.processes.report = Some(Ok(Report::default()));
+        assert_eq!(app.processes.focus_returns_to(), Some(id), "(focus after Apply once)");
+
+        // A change made elsewhere on the page leaves focus where it is.
+        app.answer_process(Change::Remove { path }, true, &background);
+        app.process_sent(Ok(()));
+        app.processes.report = Some(Ok(Report::default()));
+        assert_eq!(app.processes.focus_returns_to(), None, "(focus after removing a rule)");
     }
 
     #[test]

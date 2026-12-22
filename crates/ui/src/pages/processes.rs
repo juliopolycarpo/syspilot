@@ -104,6 +104,12 @@ pub fn question(change: &Change, l: Language) -> (String, String, &'static str) 
     (title.into(), body, action)
 }
 
+/// What a screen reader calls a button that turns Efficiency mode on or off:
+/// the button shows "On" or "Off" beside the name of the setting.
+fn efficiency_name(eco: Eco, language: Language) -> String {
+    format!("{} · {}", headers(language)[4], eco_label(eco, language))
+}
+
 fn editor(app: &App, row: &ProcessRow, context: &ViewContext<App>) -> View {
     use syspilot_proto::process_policy::Rule;
     let l = app.language;
@@ -171,9 +177,11 @@ fn editor(app: &App, row: &ProcessRow, context: &ViewContext<App>) -> View {
             StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_SMALL).children((
                 Button::new()
                     .content(eco_label(Eco::On, l))
+                    .automation_name(efficiency_name(Eco::On, l))
                     .on_click(context.message(Message::ProcessDraft(preset))),
                 Button::new()
                     .content(eco_label(Eco::Off, l))
+                    .automation_name(efficiency_name(Eco::Off, l))
                     .on_click(context.message(Message::ProcessDraft(reset))),
             )),
         ),
@@ -509,6 +517,11 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                     .automation_name(format!("{label} {} · {}", row.name, row.pid))
                     .is_enabled(!state.sending && report.is_some())
                     .on_click(context.message(Message::EditProcess(row.id)));
+                let edit = if state.closed == row.id {
+                    edit.element_ref(&state.closed_button)
+                } else {
+                    edit
+                };
                 lines.push(KeyedView::new(
                     key.clone(),
                     widgets::beside(
@@ -658,6 +671,15 @@ mod tests {
             settings,
         };
         assert!(question(&once, Language::English).0.contains("once"));
+    }
+
+    #[test]
+    fn efficiency_buttons_are_named_after_the_setting() {
+        assert_eq!(efficiency_name(Eco::On, Language::English), "Efficiency mode · On");
+        for language in Language::ALL {
+            let names = [Eco::On, Eco::Off].map(|eco| efficiency_name(eco, language));
+            assert_ne!(names[0], names[1], "({language:?})");
+        }
     }
 
     #[test]
