@@ -1939,18 +1939,26 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_request_round_trips() {
-        let requests = [
+    /// Every request a signed-in user may send.
+    fn open_requests() -> Vec<Request> {
+        vec![
             Request::Hello { protocol: 1 },
             Request::Status,
             Request::Catalog,
             Request::States,
-            Request::Profile,
-            Request::History { limit: 50 },
             Request::Sensors,
             Request::SystemInfo,
             Request::Subscribe { sensors: true },
+            Request::RefreshTuning,
+            Request::RefreshMmAgent,
+        ]
+    }
+
+    /// Every request only an elevated administrator may send.
+    fn privileged_requests() -> Vec<Request> {
+        vec![
+            Request::Profile,
+            Request::History { limit: 50 },
             Request::SetTweak { id: "privacy.x".into(), enabled: true },
             Request::PutCustom(custom_action()),
             Request::RemoveCustom { id: "custom.scratch".into() },
@@ -1965,7 +1973,6 @@ mod tests {
             Request::InstallUpdate,
             Request::SetTuning(vec![]),
             Request::ApplyTuning,
-            Request::RefreshTuning,
             Request::ChangePower(PowerChange::CreatePlan {
                 from: crate::power::BALANCED_PLAN.into(),
                 name: "Quiet".into(),
@@ -1989,16 +1996,48 @@ mod tests {
             Request::ChangeMmAgent(crate::mmagent::MmAgentChange::MaxOperationApiFiles(512)),
             Request::ChangeMmAgent(crate::mmagent::MmAgentChange::Keep(true)),
             Request::ApplyMmAgent,
-            Request::RefreshMmAgent,
             Request::SetTweaks { ids: vec!["privacy.x".into(), "privacy.y".into()], enabled: true },
+            Request::ProcessRules,
+            Request::ChangeProcess(crate::process_policy::Change::Remove {
+                path: r"C:\Tools\example.exe".into(),
+            }),
             Request::ChangeTweaks(vec![
                 TweakChange { id: "privacy.x".into(), keep: Keep::LeaveAlone },
                 TweakChange { id: "privacy.y".into(), keep: Keep::Default },
                 TweakChange { id: "privacy.z".into(), keep: Keep::Choice("weekly".into()) },
             ]),
-        ];
-        for request in requests {
+        ]
+    }
+
+    #[test]
+    fn every_request_round_trips() {
+        for request in open_requests().into_iter().chain(privileged_requests()) {
             assert_eq!(round_trip(&request), request);
+        }
+    }
+
+    /// The two lists above are kept by hand. Postcard writes a variant as its
+    /// index, and refuses an index the enum doesn't have.
+    #[test]
+    fn the_request_samples_have_every_variant() {
+        let sampled: std::collections::BTreeSet<u8> = open_requests()
+            .iter()
+            .chain(&privileged_requests())
+            .map(|request| postcard::to_stdvec(request).unwrap()[0])
+            .collect();
+        for index in 0..=u8::MAX {
+            let is_variant = !matches!(
+                postcard::from_bytes::<Request>(&[index]),
+                Err(postcard::Error::SerdeDeCustom)
+            );
+            assert_eq!(
+                sampled.contains(&index),
+                is_variant,
+                "(request variant {index}): expected a sample exactly when it exists | exists: {is_variant}"
+            );
+            if !is_variant {
+                break;
+            }
         }
     }
 
@@ -2043,52 +2082,13 @@ mod tests {
 
     #[test]
     fn only_requests_that_neither_change_nor_reveal_configuration_are_open() {
-        let open = [
-            Request::Hello { protocol: 1 },
-            Request::Status,
-            Request::Catalog,
-            Request::States,
-            Request::Sensors,
-            Request::SystemInfo,
-            Request::Subscribe { sensors: false },
-            Request::RefreshTuning,
-            Request::RefreshMmAgent,
-        ];
-        for request in &open {
+        for request in open_requests() {
             assert!(
                 !request.requires_elevation(),
                 "({request:?}): expected it open to every signed-in user"
             );
         }
-
-        let privileged = [
-            Request::SetTweaks { ids: Vec::new(), enabled: false },
-            Request::ChangeTweaks(Vec::new()),
-            Request::Profile,
-            Request::History { limit: 1 },
-            Request::SetTweak { id: String::new(), enabled: false },
-            Request::PutCustom(custom_action()),
-            Request::RemoveCustom { id: String::new() },
-            Request::Reapply { id: String::new() },
-            Request::SetProfile(Profile::default()),
-            Request::SetLogging(LoggingConfig::default()),
-            Request::SetFans(vec![]),
-            Request::ClearHistory,
-            Request::Shutdown,
-            Request::SetUpdates(UpdateMode::Off),
-            Request::CheckForUpdate,
-            Request::InstallUpdate,
-            Request::SetTuning(vec![]),
-            Request::ApplyTuning,
-            Request::ChangePower(PowerChange::Enforce(true)),
-            Request::ApplyPower,
-            Request::ChangeRegion(RegionChange::SyncNow),
-            Request::ChangeRegion(RegionChange::Format("pt-BR".into())),
-            Request::ApplyRegion,
-            Request::ChangeMmAgent(crate::mmagent::MmAgentChange::MemoryCompression(false)),
-            Request::ApplyMmAgent,
-        ];
-        for request in &privileged {
+        for request in privileged_requests() {
             assert!(
                 request.requires_elevation(),
                 "({request:?}): expected it to need an elevated administrator"

@@ -32,11 +32,16 @@ final-status-level = "slow"
 power-plans = { max-threads = 1 }
 
 [[profile.default.overrides]]
-# Exactly the tests that take one_plan_test_at_a_time() there: keep the two
-# lists the same.
+# The tests that take one_plan_test_at_a_time() there, keep the two lists the
+# same, and the ones in crates/engine/src/win/power.rs that read the plans.
 filter = '''binary_id(syspilot-engine::os) & (
     test(=power_setting_is_read_and_rewritten_with_its_own_value)
+    | test(=reading_a_setting_of_a_missing_plan_is_not_found_and_of_a_missing_setting_is_none)
     | test(=a_scratch_plan_is_created_renamed_written_and_deleted)
     | test(=a_power_action_on_a_plan_target_changes_that_plan_and_not_the_active_one)
-)'''
+) | (binary_id(syspilot-engine) & (
+    test(=win::power::tests::a_plan_exists_when_windows_has_it_and_not_when_it_does_not)
+    | test(=win::power::tests::the_plan_guids_are_those_of_the_listed_plans_in_order)
+    | test(=win::power::tests::the_active_plan_is_one_of_the_listed_plans)
+))'''
 test-group = "power-plans"

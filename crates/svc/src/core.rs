@@ -2080,6 +2080,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Pac
             Request::ApplyPower,
             Request::ChangeRegion(RegionChange::Enforce(true)),
             Request::ApplyRegion,
+            Request::ChangeMmAgent(MmAgentChange::Keep(true)),
+            Request::ApplyMmAgent,
+            Request::SetTweaks { ids: vec!["other.first".into()], enabled: true },
+            Request::ChangeTweaks(vec![]),
+            Request::ProcessRules,
         ];
         for request in privileged {
             assert!(
