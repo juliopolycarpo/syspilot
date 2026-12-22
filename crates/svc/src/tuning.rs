@@ -303,11 +303,7 @@ impl ApplyMark for FileApplyMark {
     fn remember_told(&mut self, text: &str) {
         // Told lines are a courtesy: when they cannot be kept, a line is
         // told again at the next start, and nothing else is lost.
-        if text.is_empty() {
-            let _ = std::fs::remove_file(&self.told);
-        } else {
-            let _ = replace_file(&self.told, text);
-        }
+        keep_text(&self.told, text);
     }
 
     fn cards(&self) -> String {
@@ -318,11 +314,17 @@ impl ApplyMark for FileApplyMark {
 
     fn remember_cards(&mut self, text: &str) {
         // When this can't be kept, a change of slots goes unnoticed once.
-        if text.is_empty() {
-            let _ = std::fs::remove_file(&self.cards);
-        } else {
-            let _ = replace_file(&self.cards, text);
-        }
+        keep_text(&self.cards, text);
+    }
+}
+
+/// Keeps `text` in the file at `path`; no text keeps no file. A failure is
+/// for the caller's comment to accept.
+fn keep_text(path: &Path, text: &str) {
+    if text.is_empty() {
+        let _ = std::fs::remove_file(path);
+    } else {
+        let _ = replace_file(path, text);
     }
 }
 

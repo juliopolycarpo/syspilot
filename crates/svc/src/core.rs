@@ -17,9 +17,9 @@ use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{Hive, Os, PowerOptions};
 use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_proto::message::{
-    EntryName, EntryStatus, ErrorCode, Failure, HistoryKind, HistoryNote, Inapplicable, Keep,
-    MMAGENT_HISTORY_ID, POWER_HISTORY_ID, REGION_HISTORY_ID, RefusalReason, Request, Response,
-    StatusProblem, TweakChange,
+    EntryName, EntryStatus, ErrorCode, Failure, Inapplicable, Keep, MMAGENT_HISTORY_ID,
+    POWER_HISTORY_ID, REGION_HISTORY_ID, RefusalReason, Request, Response, StatusProblem,
+    TweakChange,
 };
 use syspilot_proto::mmagent::MmAgentStatus;
 use syspilot_proto::power::PowerStatus;
@@ -27,7 +27,8 @@ use syspilot_proto::profile::{CustomAction, Profile};
 use syspilot_proto::region::RegionStatus;
 
 use crate::catalog::{RENAMED, RETIRED_FAST_STARTUP_OFF};
-use crate::mmagent::{MmAgentEvent, MmAgentKeeper, MmAgentOutcome, MmAgentTrigger};
+use crate::keeper::KeeperEvent;
+use crate::mmagent::{MmAgentKeeper, MmAgentOutcome, MmAgentTrigger};
 use crate::power::{self, CreatedPlan, PowerKeeper, PowerTrigger};
 use crate::region::{RegionKeeper, RegionOutcome, RegionTrigger};
 
@@ -139,6 +140,11 @@ fn save_carried_over(store: &impl StateStore, profile: &Profile) -> Option<Statu
         // later change would be refused for it.
         Err(problem) => Some(StatusProblem::ProfileNotCarriedOver { detail: problem.to_string() }),
     }
+}
+
+/// The refusal of a request whose values are wrong, with `problem` saying how.
+fn invalid(problem: &dyn std::fmt::Display) -> Response {
+    error(ErrorCode::Invalid, RefusalReason::Invalid(problem.to_string()))
 }
 
 fn error(code: ErrorCode, reason: RefusalReason) -> Response {
@@ -326,7 +332,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             profile.mmagent = mmagent;
             let _ = self.commit(profile, &mut effects);
         }
-        effects.states |= self.note_mmagent_events(events);
+        effects.states |= self.note_events(MMAGENT_HISTORY_ID, events);
         effects
     }
 
@@ -351,35 +357,6 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     /// Whether `spec` is one of [`Self::mmagent_watches`].
     pub fn mmagent_watched(&self, spec: &WatchSpec) -> bool {
         self.mmagent.watched(&self.profile.mmagent, spec)
-    }
-
-    fn note_mmagent_events(&mut self, events: Vec<MmAgentEvent>) -> bool {
-        let any = !events.is_empty();
-        for event in events {
-            match event {
-                MmAgentEvent::PutBack { parts, cause } => {
-                    let note = HistoryNote::MmAgentPutBack { parts, cause };
-                    self.enforcer.note_as(MMAGENT_HISTORY_ID, HistoryKind::Restored, "", note);
-                }
-                MmAgentEvent::HeldBack => {
-                    self.enforcer.note_as(
-                        MMAGENT_HISTORY_ID,
-                        HistoryKind::Contested,
-                        "",
-                        HistoryNote::MmAgentHeldBack,
-                    );
-                }
-                MmAgentEvent::Problems(problems) => {
-                    self.enforcer.note_as(
-                        MMAGENT_HISTORY_ID,
-                        HistoryKind::Failed,
-                        "",
-                        HistoryNote::MmAgentProblems(problems),
-                    );
-                }
-            }
-        }
-        any
     }
 
     /// Lets the time and language settings react to `trigger`, and has
@@ -440,29 +417,18 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     /// reported it, and `states` when it queued history lines, which this
     /// writes.
     fn region_effects(&mut self, region: bool) -> Effects {
-        let states = self.note_region_events();
+        let events = self.region.take_events();
+        let states = self.note_events(REGION_HISTORY_ID, events);
         Effects { region, states, ..Effects::default() }
     }
 
-    /// Writes the lines the time and language keeper queued to the history.
-    /// Returns whether there were any.
-    fn note_region_events(&mut self) -> bool {
-        let events = self.region.take_events();
-        let any = !events.is_empty();
-        for event in events {
-            self.enforcer.note_as(REGION_HISTORY_ID, event.kind, "", event.note);
-        }
-        any
-    }
-
-    /// Writes the lines the power keeper queued to the history. Returns
-    /// whether there were any. The keeper doesn't reach the enforcer, which
+    /// Writes what a keeper did on its own to the history under `id`. Returns
+    /// whether there was anything. A keeper doesn't reach the enforcer, which
     /// owns the history.
-    fn note_power_events(&mut self) -> bool {
-        let events = self.power.take_events();
+    fn note_events(&mut self, id: &str, events: Vec<KeeperEvent>) -> bool {
         let any = !events.is_empty();
         for event in events {
-            self.enforcer.note_as(POWER_HISTORY_ID, event.kind, "", event.note);
+            self.enforcer.note_as(id, event.kind, "", event.note);
         }
         any
     }
@@ -492,7 +458,8 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     /// line.
     pub fn power_trigger(&mut self, trigger: PowerTrigger, now: Instant) -> Effects {
         let power = self.power.trigger(trigger, &self.profile.power, now);
-        let states = self.note_power_events();
+        let events = self.power.take_events();
+        let states = self.note_events(POWER_HISTORY_ID, events);
         Effects { power, states, ..Effects::default() }
     }
 
@@ -669,9 +636,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                     effects.logging = response == Response::Ok;
                     response
                 }
-                Err(problem) => {
-                    error(ErrorCode::Invalid, RefusalReason::Invalid(problem.to_string()))
-                }
+                Err(problem) => invalid(&problem),
             },
             Request::SetFans(fans) => {
                 if !self.fan_control && !fans.is_empty() {
@@ -683,9 +648,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                 profile.fans = fans;
                 match profile.validate() {
                     Ok(()) => self.commit(profile, &mut effects),
-                    Err(problem) => {
-                        error(ErrorCode::Invalid, RefusalReason::Invalid(problem.to_string()))
-                    }
+                    Err(problem) => invalid(&problem),
                 }
             }
             Request::SetUpdates(mode) => {
@@ -707,9 +670,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                         effects.tuning = response == Response::Ok;
                         response
                     }
-                    Err(problem) => {
-                        error(ErrorCode::Invalid, RefusalReason::Invalid(problem.to_string()))
-                    }
+                    Err(problem) => invalid(&problem),
                 }
             }
             Request::ChangePower(change) => match self.power.change(change, &self.profile.power) {
@@ -843,7 +804,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             | Request::ChangeProcess(_)
             | Request::RefreshTuning => {
                 let message = "(request): not valid at this point of the connection";
-                error(ErrorCode::Invalid, RefusalReason::Invalid(message.into()))
+                invalid(&message)
             }
         };
         (response, effects)
@@ -874,7 +835,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             };
             if changes[..index].iter().any(|earlier| earlier.id == *id && earlier.keep != *keep) {
                 let message = format!("(request): expected one change per tweak | received: {id}");
-                return error(ErrorCode::Invalid, RefusalReason::Invalid(message));
+                return invalid(&message);
             }
             profile.enabled.retain(|existing| existing != id);
             profile.choices.remove(id);
@@ -920,7 +881,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
 
     fn put_custom(&mut self, custom: CustomAction, effects: &mut Effects) -> Response {
         if let Err(problem) = custom.validate() {
-            return error(ErrorCode::Invalid, RefusalReason::Invalid(problem.to_string()));
+            return invalid(&problem);
         }
         let (id, enabled) = (custom.id.clone(), custom.enabled);
         let mut profile = self.profile.clone();
@@ -974,19 +935,19 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         // A profile exported before an entry was renamed or retired.
         migrate_profile(&mut profile);
         if let Err(problem) = profile.validate() {
-            return error(ErrorCode::Invalid, RefusalReason::Invalid(problem.to_string()));
+            return invalid(&problem);
         }
         for id in &profile.enabled {
             match self.catalog.get(id) {
                 None => {
                     let message =
                         format!("(profile.enabled): expected catalog tweak ids | received: {id:?}");
-                    return error(ErrorCode::Invalid, RefusalReason::Invalid(message));
+                    return invalid(&message);
                 }
                 Some(tweak) if tweak.audit => {
                     let message =
                         format!("(profile.enabled): {id} is a check and can't be turned on");
-                    return error(ErrorCode::Invalid, RefusalReason::Invalid(message));
+                    return invalid(&message);
                 }
                 Some(tweak) => {
                     if let Some(refused) = unknown_choice(tweak, profile.choice(id)) {
@@ -1225,7 +1186,7 @@ fn unknown_choice(tweak: &Tweak, choice: Option<&str>) -> Option<Response> {
         keys.join(" | ")
     };
     let message = format!("(choice of {}): expected {expected} | received: {key:?}", tweak.id);
-    Some(error(ErrorCode::Invalid, RefusalReason::Invalid(message)))
+    Some(invalid(&message))
 }
 
 /// The refusal for turning `id` on in `profile`, which it is already in, when
@@ -1345,7 +1306,9 @@ mod tests {
     };
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_proto::action::{Action, RegData, RegistryAction, Scope, Trigger};
-    use syspilot_proto::message::{ActionState, EntryStatus, HistoryEvent, HistoryKind, Refusal};
+    use syspilot_proto::message::{
+        ActionState, EntryStatus, HistoryEvent, HistoryKind, HistoryNote, Refusal,
+    };
     use syspilot_proto::mmagent::{MmAgentChange, MmAgentFailure};
     use syspilot_proto::power::{BALANCED_PLAN, PowerChange, PowerConfig, power_setting};
     use syspilot_proto::profile::{LoggingConfig, UpdateMode};

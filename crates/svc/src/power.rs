@@ -16,7 +16,7 @@
 //!   until the user applies them again.
 //!
 //! What the keeper does on its own, when a [`PowerTrigger`] makes it act,
-//! is told to the user as [`PowerEvent`]s. The keeper only queues them: the
+//! is told to the user as [`KeeperEvent`]s. The keeper only queues them: the
 //! core takes them with [`PowerKeeper::take_events`] and has the enforcer,
 //! which owns the history, write them. A [`PowerChange`] queues none: the
 //! user made it on the Power page, which shows the result.
@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{
-    FAST_STARTUP_KEY, HIBERNATION_KEY, Hive, OsError, OsErrorKind, POWER_SCHEMES_KEY, PowerOptions,
+    FAST_STARTUP_KEY, HIBERNATION_KEY, Hive, OsError, POWER_SCHEMES_KEY, PowerOptions,
 };
 use syspilot_proto::message::{
     ErrorCode, HistoryCause, HistoryKind, HistoryNote, Refusal, RefusalReason, WindowsAction,
@@ -37,7 +37,7 @@ use syspilot_proto::power::{
     power_setting,
 };
 
-use crate::keeper::{Restores, refused};
+use crate::keeper::{KeeperEvent, Restores, refused, windows_did_not};
 
 /// Something that happened that may call for the power settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,30 +69,6 @@ impl PowerTrigger {
     }
 }
 
-/// One line for the History page: something the keeper did on its own.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PowerEvent {
-    /// What kind of line it is, which picks its badge.
-    pub kind: HistoryKind,
-    /// What happened, with plan names where they could be read.
-    pub note: HistoryNote,
-}
-
-impl PowerEvent {
-    /// The line in English, as the history writes it.
-    #[cfg(test)]
-    fn text(&self) -> String {
-        syspilot_proto::message::HistoryEvent {
-            unix_secs: 0,
-            id: String::new(),
-            kind: self.kind,
-            detail: String::new(),
-            note: Some(self.note.clone()),
-        }
-        .text()
-    }
-}
-
 /// The power options and what is kept of them.
 pub struct PowerKeeper {
     options: Box<dyn PowerOptions>,
@@ -118,7 +94,7 @@ pub struct PowerKeeper {
     /// Windows reports like a source change, costs nothing.
     on_battery: Option<bool>,
     /// What the triggers did since [`PowerKeeper::take_events`], oldest first.
-    events: Vec<PowerEvent>,
+    events: Vec<KeeperEvent>,
     /// The plan the last change created and its source, until
     /// [`PowerKeeper::take_created_plan`]: as Windows named it, not found
     /// again by comparing lists that may fail to load.
@@ -156,22 +132,12 @@ pub struct CreatedPlan {
     pub copy: String,
 }
 
-/// The refusal for Windows not doing `action`: what did not happen, then
-/// Windows' own reason.
-fn failed(action: WindowsAction, error: &OsError) -> Refusal {
-    let code = match error.kind {
-        OsErrorKind::NotFound => ErrorCode::NotFound,
-        _ => ErrorCode::Failed,
-    };
-    refused(code, RefusalReason::WindowsDidNot { action, error: error.system_error() })
-}
-
 /// Queues `problems` as a line of their own unless they are what was `told`
 /// last, or there are none.
-fn queue_failure(events: &mut Vec<PowerEvent>, told: &[PowerProblem], problems: &[PowerProblem]) {
+fn queue_failure(events: &mut Vec<KeeperEvent>, told: &[PowerProblem], problems: &[PowerProblem]) {
     if !problems.is_empty() && told != problems {
         let note = HistoryNote::PowerProblems(problems.to_vec());
-        events.push(PowerEvent { kind: HistoryKind::Failed, note });
+        events.push(KeeperEvent { kind: HistoryKind::Failed, note });
     }
 }
 
@@ -270,7 +236,7 @@ impl PowerKeeper {
 
     /// The lines for the History page that triggers queued since the last
     /// call, oldest first. The caller writes them where the history lives.
-    pub fn take_events(&mut self) -> Vec<PowerEvent> {
+    pub fn take_events(&mut self) -> Vec<KeeperEvent> {
         std::mem::take(&mut self.events)
     }
 
@@ -399,19 +365,20 @@ impl PowerKeeper {
                 next.enforce = true;
                 if next.plugged_in_plan.is_none() {
                     let active = self.options.active_plan();
-                    next.plugged_in_plan = Some(
-                        active.map_err(|error| failed(WindowsAction::ReadActivePlan, &error))?,
-                    );
+                    next.plugged_in_plan =
+                        Some(active.map_err(|error| {
+                            windows_did_not(WindowsAction::ReadActivePlan, &error)
+                        })?);
                 }
                 next.hibernation = Some(
                     self.options
                         .hibernation()
-                        .map_err(|e| failed(WindowsAction::ReadHibernation, &e))?,
+                        .map_err(|e| windows_did_not(WindowsAction::ReadHibernation, &e))?,
                 );
                 next.fast_startup = Some(
                     self.options
                         .fast_startup()
-                        .map_err(|e| failed(WindowsAction::ReadFastStartup, &e))?,
+                        .map_err(|e| windows_did_not(WindowsAction::ReadFastStartup, &e))?,
                 );
                 next.values.clear();
                 self.record_plans_in_use(&mut next);
@@ -430,7 +397,7 @@ impl PowerKeeper {
                 next.battery_plan = battery;
                 if let Some(plan) = next.plan_for(self.options.on_battery()) {
                     self.activate(plan)
-                        .map_err(|error| failed(WindowsAction::SwitchPlan, &error))?;
+                        .map_err(|error| windows_did_not(WindowsAction::SwitchPlan, &error))?;
                 }
                 if next.enforce {
                     self.record_plans_in_use(&mut next);
@@ -445,14 +412,16 @@ impl PowerKeeper {
                 };
                 self.options
                     .write_value(&plan, spec.subgroup, spec.setting, plugged_in, battery)
-                    .map_err(|error| failed(WindowsAction::ChangeSetting, &error))?;
+                    .map_err(|error| windows_did_not(WindowsAction::ChangeSetting, &error))?;
                 if next.enforce {
                     self.record(&mut next, &plan, spec);
                 }
             }
             PowerChange::Hibernation(on) => {
                 let action = WindowsAction::SetHibernation(on);
-                self.options.set_hibernation(on).map_err(|error| failed(action, &error))?;
+                self.options
+                    .set_hibernation(on)
+                    .map_err(|error| windows_did_not(action, &error))?;
                 if next.enforce {
                     next.hibernation = Some(on);
                 }
@@ -464,14 +433,16 @@ impl PowerKeeper {
                     let hibernation = self
                         .options
                         .hibernation()
-                        .map_err(|error| failed(WindowsAction::ReadHibernation, &error))?;
+                        .map_err(|error| windows_did_not(WindowsAction::ReadHibernation, &error))?;
                     if !hibernation {
                         let reason = RefusalReason::FastStartupNeedsHibernation;
                         return Err(refused(ErrorCode::Invalid, reason));
                     }
                 }
                 let action = WindowsAction::SetFastStartup(on);
-                self.options.set_fast_startup(on).map_err(|error| failed(action, &error))?;
+                self.options
+                    .set_fast_startup(on)
+                    .map_err(|error| windows_did_not(action, &error))?;
                 if next.enforce {
                     next.fast_startup = Some(on);
                 }
@@ -481,14 +452,14 @@ impl PowerKeeper {
                 let copy = self
                     .options
                     .create_plan(&from, name.trim())
-                    .map_err(|error| failed(WindowsAction::AddPlan, &error))?;
+                    .map_err(|error| windows_did_not(WindowsAction::AddPlan, &error))?;
                 self.created = Some(CreatedPlan { source: from, copy });
             }
             PowerChange::RenamePlan { plan, name } => {
                 self.require_plan(&plan)?;
                 self.options
                     .rename_plan(&plan, name.trim())
-                    .map_err(|error| failed(WindowsAction::RenamePlan, &error))?;
+                    .map_err(|error| windows_did_not(WindowsAction::RenamePlan, &error))?;
             }
             PowerChange::DeletePlan { plan } => {
                 self.require_plan(&plan)?;
@@ -507,7 +478,7 @@ impl PowerKeeper {
                 }
                 self.options
                     .delete_plan(&plan)
-                    .map_err(|error| failed(WindowsAction::RemovePlan, &error))?;
+                    .map_err(|error| windows_did_not(WindowsAction::RemovePlan, &error))?;
                 next.values.retain(|value| value.plan != plan);
             }
         }
@@ -604,7 +575,7 @@ impl PowerKeeper {
                 if self.held_back {
                     // Not through `problem`, so that it is told once, here.
                     let note = HistoryNote::PowerHeldBack;
-                    self.events.push(PowerEvent { kind: HistoryKind::Contested, note });
+                    self.events.push(KeeperEvent { kind: HistoryKind::Contested, note });
                 }
                 true
             }
@@ -768,7 +739,7 @@ impl PowerKeeper {
             .collect();
         if plan_in_use.is_some() || !settings.is_empty() || !switches.is_empty() {
             let note = HistoryNote::PowerPutBack { plan_in_use, settings, switches, cause };
-            self.events.push(PowerEvent { kind: HistoryKind::Restored, note });
+            self.events.push(KeeperEvent { kind: HistoryKind::Restored, note });
         }
         self.set_problems(named);
         self.not_put_back = not_put_back;
@@ -795,7 +766,7 @@ impl PowerKeeper {
     /// changed.
     fn note_switch(&mut self, plan: &str, on_battery: bool, names: Option<&PlanNames>) {
         let note = HistoryNote::PowerSwitched { plan: plan_ref(plan, names), on_battery };
-        self.events.push(PowerEvent { kind: HistoryKind::Applied, note });
+        self.events.push(KeeperEvent { kind: HistoryKind::Applied, note });
     }
 
     /// The plans by GUID. `None` when the list can't be read: the GUIDs
@@ -827,8 +798,10 @@ impl PowerKeeper {
 
     /// Refuses a plan Windows does not list.
     fn require_plan(&self, plan: &str) -> Result<(), Refusal> {
-        let plans =
-            self.options.plans().map_err(|error| failed(WindowsAction::ListPlans, &error))?;
+        let plans = self
+            .options
+            .plans()
+            .map_err(|error| windows_did_not(WindowsAction::ListPlans, &error))?;
         if plans.iter().any(|listed| listed.guid == plan) {
             Ok(())
         } else {
@@ -2511,7 +2484,7 @@ mod tests {
 
     #[test]
     fn a_problem_is_queued_as_a_line_once_and_never_when_there_is_none() {
-        let line = |name: &str| PowerEvent {
+        let line = |name: &str| KeeperEvent {
             kind: HistoryKind::Failed,
             note: HistoryNote::PowerProblems(failures(&[name])),
         };

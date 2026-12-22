@@ -887,44 +887,9 @@ fn apply_mmagent(
                     "Memory management settings haven't been read yet.".into(),
                 ));
             };
-            match other {
-                MmAgentChange::ApplicationLaunchPrefetching(on) => {
-                    values.application_launch_prefetching = on;
-                    if config.enforce {
-                        config.application_launch_prefetching = Some(on);
-                    }
-                }
-                MmAgentChange::ApplicationPreLaunch(on) => {
-                    values.application_pre_launch = on;
-                    if config.enforce {
-                        config.application_pre_launch = Some(on);
-                    }
-                }
-                MmAgentChange::MemoryCompression(on) => {
-                    values.memory_compression = on;
-                    if config.enforce {
-                        config.memory_compression = Some(on);
-                    }
-                }
-                MmAgentChange::OperationApi(on) => {
-                    values.operation_api = on;
-                    if config.enforce {
-                        config.operation_api = Some(on);
-                    }
-                }
-                MmAgentChange::PageCombining(on) => {
-                    values.page_combining = on;
-                    if config.enforce {
-                        config.page_combining = Some(on);
-                    }
-                }
-                MmAgentChange::MaxOperationApiFiles(count) => {
-                    values.max_operation_api_files = count;
-                    if config.enforce {
-                        config.max_operation_api_files = Some(count);
-                    }
-                }
-                MmAgentChange::Keep(_) => {}
+            values.set(&other);
+            if config.enforce {
+                config.set(&other);
             }
             status.held_back = false;
         }

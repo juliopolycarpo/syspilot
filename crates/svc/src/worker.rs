@@ -53,7 +53,7 @@ pub(crate) fn spawn_sibling(executable: &str) -> io::Result<(Child, ChildStdin, 
 }
 
 /// The full path of `executable` in the service's own directory.
-fn sibling_path(executable: &str) -> io::Result<PathBuf> {
+pub(crate) fn sibling_path(executable: &str) -> io::Result<PathBuf> {
     Ok(std::env::current_exe()?.with_file_name(executable))
 }
 

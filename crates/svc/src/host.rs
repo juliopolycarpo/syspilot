@@ -797,12 +797,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         if effects.profile {
             self.broadcast(ClientEvent::ProfileChanged, false);
         }
-        if effects.power || effects.region || effects.mmagent {
-            self.broadcast(ClientEvent::StatusChanged, false);
-        }
-        if effects.states {
-            self.broadcast(ClientEvent::StatesChanged, false);
-        }
+        self.after_keeper(effects);
         if effects != Effects::default() {
             self.settle();
         }
@@ -1175,43 +1170,6 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         )
     }
 
-    /// The fake registry, counting the key lookups the enforcer makes to
-    /// list what to watch (`Enforcer::watches` looks at each applied
-    /// unit's key). The same registry, so everything else behaves alike.
-    struct CountingRegistry {
-        inner: FakeRegistry,
-        key_lookups: Arc<AtomicUsize>,
-    }
-
-    impl Registry for CountingRegistry {
-        fn read(&self, hive: &Hive, key: &str, name: &str) -> Result<Option<RegValue>, OsError> {
-            self.inner.read(hive, key, name)
-        }
-
-        fn write(
-            &self,
-            hive: &Hive,
-            key: &str,
-            name: &str,
-            value: &RegValue,
-        ) -> Result<(), OsError> {
-            self.inner.write(hive, key, name, value)
-        }
-
-        fn delete_value(&self, hive: &Hive, key: &str, name: &str) -> Result<(), OsError> {
-            self.inner.delete_value(hive, key, name)
-        }
-
-        fn key_exists(&self, hive: &Hive, key: &str) -> Result<bool, OsError> {
-            self.key_lookups.fetch_add(1, Ordering::Relaxed);
-            self.inner.key_exists(hive, key)
-        }
-
-        fn delete_key_if_empty(&self, hive: &Hive, key: &str) -> Result<bool, OsError> {
-            self.inner.delete_key_if_empty(hive, key)
-        }
-    }
-
     /// A host over a fake OS and fake hardware, served on a real pipe and
     /// section under a unique test instance.
     struct RunningHost {
@@ -1219,7 +1177,6 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         queue: Arc<EventQueue>,
         fake: FakeOs,
         /// How often the service looked whether a key exists.
-        key_lookups: Arc<AtomicUsize>,
         power: FakePowerOptions,
         hardware: FakeHardware,
         updater: FakeUpdater,
@@ -1283,7 +1240,6 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             let instance = Instance::named(&name).unwrap();
             let queue = EventQueue::new().unwrap();
             let fake = FakeOs::default();
-            let key_lookups = Arc::new(AtomicUsize::new(0));
             // The enforcer's `Os` and the keeper reach the same machine.
             let power = fake.power.clone();
             power.add_plan(BALANCED_PLAN, "Balanced");
@@ -1302,7 +1258,6 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             let (ready, started) = std::sync::mpsc::channel();
             let thread = std::thread::spawn({
                 let (instance, queue, fake) = (instance.clone(), queue.clone(), fake.clone());
-                let key_lookups = key_lookups.clone();
                 let (hardware, log_dir) = (hardware.clone(), log_dir.clone());
                 let (updater, tuner) = (updater.clone(), tuner.clone());
                 let options = Box::new(power.clone());
@@ -1311,10 +1266,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                     let catalog = Catalog::parse(CATALOG).unwrap();
                     let store = MemoryStateStore::default();
                     let keeper = RegionKeeper::new(Box::new(region), Box::new(region_runner));
-                    let mut os = fake.os();
-                    os.registry =
-                        Box::new(CountingRegistry { inner: fake.registry.clone(), key_lookups });
-                    let mut core = Core::new(os, options, keeper, store, catalog, 26100, true);
+                    let mut core =
+                        Core::new(fake.os(), options, keeper, store, catalog, 26100, true);
                     if fan_curves {
                         core.accept_fan_curves_in_tests();
                     }
@@ -1342,7 +1295,6 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 instance,
                 queue,
                 fake,
-                key_lookups,
                 power,
                 hardware,
                 updater,
@@ -2552,7 +2504,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let mut client = host.client();
         enable_scratch(&mut client);
         // Whatever a status looks up by itself is not the watches' cost.
-        let lookups = || host.key_lookups.load(Ordering::Relaxed);
+        let lookups = || host.fake.registry.key_lookups();
         client.status().unwrap();
         let before = lookups();
         client.status().unwrap();

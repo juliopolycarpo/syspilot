@@ -29,13 +29,13 @@
 //!   that is hours or years off. A sync that fails on its own is tried
 //!   again a few times, as the network may not be up yet.
 //!
-//! What the keeper does on its own is told as [`RegionEvent`]s, which the
+//! What the keeper does on its own is told as [`KeeperEvent`]s, which the
 //! core has the enforcer write to the history, as for the power settings.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use crate::keeper::{Restores, refused};
+use crate::keeper::{KeeperEvent, Restores, refusal_code, refused, windows_did_not};
 use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{
     AUTO_TIME_ZONE_SERVICE, Hive, OsError, OsErrorKind, TIME_SERVICE_PARAMETERS_KEY, TIME_ZONE_KEY,
@@ -162,30 +162,6 @@ impl RegionRunner for NoRegionRunner {
     fn start(&mut self, _job: RegionJob) {}
 }
 
-/// One line for the History page: something the keeper did on its own.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegionEvent {
-    /// What kind of line it is.
-    pub kind: HistoryKind,
-    /// What happened.
-    pub note: HistoryNote,
-}
-
-impl RegionEvent {
-    /// The line in English, as the history writes it.
-    #[cfg(test)]
-    fn text(&self) -> String {
-        syspilot_proto::message::HistoryEvent {
-            unix_secs: 0,
-            id: String::new(),
-            kind: self.kind,
-            detail: String::new(),
-            note: Some(self.note.clone()),
-        }
-        .text()
-    }
-}
-
 /// A job, with the end of its history line: `None` when the user asked
 /// for it, which the page shows, so no line is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,17 +202,7 @@ pub struct RegionKeeper {
     /// The users with kept settings whose hives were last found loaded, by
     /// upper-case SID: their keys are watched.
     signed_in: BTreeSet<String>,
-    events: Vec<RegionEvent>,
-}
-
-/// The refusal for Windows not doing `action`: what did not happen, then
-/// Windows' own reason.
-fn failed(action: WindowsAction, error: &OsError) -> Refusal {
-    let code = match error.kind {
-        OsErrorKind::NotFound => ErrorCode::NotFound,
-        _ => ErrorCode::Failed,
-    };
-    refused(code, RefusalReason::WindowsDidNot { action, error: error.system_error() })
+    events: Vec<KeeperEvent>,
 }
 
 fn same_text(a: Option<&str>, b: Option<&str>) -> bool {
@@ -457,7 +423,7 @@ impl RegionKeeper {
 
     /// The lines for the History page queued since the last call, oldest
     /// first.
-    pub fn take_events(&mut self) -> Vec<RegionEvent> {
+    pub fn take_events(&mut self) -> Vec<KeeperEvent> {
         std::mem::take(&mut self.events)
     }
 
@@ -602,9 +568,9 @@ impl RegionKeeper {
             RegionChange::TimeZone(id) => {
                 let turned_off = self.system.auto_time_zone().unwrap_or(false);
                 if turned_off {
-                    self.system
-                        .set_auto_time_zone(false)
-                        .map_err(|error| failed(WindowsAction::SetAutoTimeZone(false), &error))?;
+                    self.system.set_auto_time_zone(false).map_err(|error| {
+                        windows_did_not(WindowsAction::SetAutoTimeZone(false), &error)
+                    })?;
                 }
                 if let Err(error) = self.system.set_time_zone(&id) {
                     // The pick is all or nothing: what this call turned off
@@ -614,13 +580,9 @@ impl RegionKeeper {
                         .then(|| self.system.set_auto_time_zone(true).err())
                         .flatten()
                         .map(|restore| restore.system_error());
-                    let code = match error.kind {
-                        OsErrorKind::NotFound => ErrorCode::NotFound,
-                        _ => ErrorCode::Failed,
-                    };
                     let reason =
                         RefusalReason::TimeZoneNotSet { error: error.system_error(), still_off };
-                    return Err(refused(code, reason));
+                    return Err(refused(refusal_code(&error), reason));
                 }
                 next.time_zone = Some(id);
                 next.auto_time_zone = Some(false);
@@ -628,14 +590,14 @@ impl RegionKeeper {
             RegionChange::AutoTimeZone(on) => {
                 self.system
                     .set_auto_time_zone(on)
-                    .map_err(|error| failed(WindowsAction::SetAutoTimeZone(on), &error))?;
+                    .map_err(|error| windows_did_not(WindowsAction::SetAutoTimeZone(on), &error))?;
                 next.auto_time_zone = Some(on);
                 next.time_zone = if on { None } else { self.system.time_zone().ok() };
             }
             RegionChange::AutoTime(on) => {
                 self.system
                     .set_auto_time(on)
-                    .map_err(|error| failed(WindowsAction::SetAutoTime(on), &error))?;
+                    .map_err(|error| windows_did_not(WindowsAction::SetAutoTime(on), &error))?;
                 next.auto_time = Some(on);
             }
             RegionChange::Languages { languages, default_keyboard } => {
@@ -682,7 +644,7 @@ impl RegionKeeper {
             Err(error) if error.kind == OsErrorKind::NotFound => {
                 return Err(refused(ErrorCode::NotFound, RefusalReason::NoSession));
             }
-            Err(error) => return Err(failed(WindowsAction::FindLanguageSettings, &error)),
+            Err(error) => return Err(windows_did_not(WindowsAction::FindLanguageSettings, &error)),
         }
         if next.enforce {
             if !make_room_for(next, sid) {
@@ -820,7 +782,7 @@ impl RegionKeeper {
     fn count_restore(&mut self, now: Instant) {
         if self.restores.count(now) {
             self.held_back = true;
-            self.events.push(RegionEvent {
+            self.events.push(KeeperEvent {
                 kind: HistoryKind::Contested,
                 note: HistoryNote::RegionHeldBack,
             });
@@ -830,48 +792,38 @@ impl RegionKeeper {
     /// Makes the time settings match what `config` keeps. Returns whether
     /// it changed anything; what failed is left in `problem`.
     fn restore_time(&mut self, config: &RegionConfig, cause: Option<HistoryCause>) -> bool {
+        let system = &self.system;
         let mut put_back = Vec::new();
         let mut failures = Vec::new();
-        if let Some(on) = config.auto_time_zone {
-            match self.system.auto_time_zone() {
-                Ok(now) if now == on => {}
-                _ => match self.system.set_auto_time_zone(on) {
-                    Ok(()) => put_back.push(TimePart::AutoTimeZone),
-                    Err(error) => failures.push(RegionProblem::TimeNotPutBack {
-                        part: TimePart::AutoTimeZone,
-                        error: error.system_error(),
-                    }),
-                },
+        // One that can't be read is set, as one that differs is.
+        let mut settle = |part, in_place: bool, set: &dyn Fn() -> Result<(), OsError>| {
+            if in_place {
+                return;
             }
+            match set() {
+                Ok(()) => put_back.push(part),
+                Err(error) => {
+                    let error = error.system_error();
+                    failures.push(RegionProblem::TimeNotPutBack { part, error });
+                }
+            }
+        };
+        if let Some(on) = config.auto_time_zone {
+            let in_place = system.auto_time_zone().is_ok_and(|now| now == on);
+            settle(TimePart::AutoTimeZone, in_place, &|| system.set_auto_time_zone(on));
         }
         if let Some(id) = &config.time_zone {
-            match self.system.time_zone() {
-                Ok(now) if now == *id => {}
-                _ => match self.system.set_time_zone(id) {
-                    Ok(()) => put_back.push(TimePart::TimeZone),
-                    Err(error) => failures.push(RegionProblem::TimeNotPutBack {
-                        part: TimePart::TimeZone,
-                        error: error.system_error(),
-                    }),
-                },
-            }
+            let in_place = system.time_zone().is_ok_and(|now| now == *id);
+            settle(TimePart::TimeZone, in_place, &|| system.set_time_zone(id));
         }
         if let Some(on) = config.auto_time {
-            match self.system.auto_time() {
-                Ok(now) if now == on => {}
-                _ => match self.system.set_auto_time(on) {
-                    Ok(()) => put_back.push(TimePart::AutoTime),
-                    Err(error) => failures.push(RegionProblem::TimeNotPutBack {
-                        part: TimePart::AutoTime,
-                        error: error.system_error(),
-                    }),
-                },
-            }
+            let in_place = system.auto_time().is_ok_and(|now| now == on);
+            settle(TimePart::AutoTime, in_place, &|| system.set_auto_time(on));
         }
         let any = !put_back.is_empty();
         if any {
             let note = HistoryNote::RegionPutBack { time: put_back, user: Vec::new(), cause };
-            self.events.push(RegionEvent { kind: HistoryKind::Restored, note });
+            self.events.push(KeeperEvent { kind: HistoryKind::Restored, note });
         }
         self.set_problems(failures);
         any
@@ -908,7 +860,7 @@ impl RegionKeeper {
     fn set_problems(&mut self, problems: Vec<RegionProblem>) {
         if !problems.is_empty() && self.told != problems {
             let note = HistoryNote::RegionProblems(problems.clone());
-            self.events.push(RegionEvent { kind: HistoryKind::Failed, note });
+            self.events.push(KeeperEvent { kind: HistoryKind::Failed, note });
         }
         self.told.clone_from(&problems);
         self.problems = problems;
@@ -984,7 +936,7 @@ impl RegionKeeper {
                     let user = parts_of(settings);
                     let note =
                         HistoryNote::RegionPutBack { time: Vec::new(), user, cause: Some(cause) };
-                    self.events.push(RegionEvent { kind: HistoryKind::Restored, note });
+                    self.events.push(KeeperEvent { kind: HistoryKind::Restored, note });
                 }
                 look_at = Some(RegionTrigger::Changed(Some(sid.clone())));
             }
@@ -993,7 +945,7 @@ impl RegionKeeper {
                 let key = sid.to_ascii_uppercase();
                 if running.cause.is_some() && self.user_problems.get(&key) != Some(&problem) {
                     let note = HistoryNote::RegionProblems(vec![problem.clone()]);
-                    self.events.push(RegionEvent { kind: HistoryKind::Failed, note });
+                    self.events.push(KeeperEvent { kind: HistoryKind::Failed, note });
                 }
                 self.user_problems.insert(key, problem);
             }
@@ -1001,7 +953,7 @@ impl RegionKeeper {
                 self.clock = Clock { synced_unix: Some(unix_secs), ..Clock::default() };
                 if let Some(cause) = running.cause {
                     let note = HistoryNote::ClockSynced { cause };
-                    self.events.push(RegionEvent { kind: HistoryKind::Applied, note });
+                    self.events.push(KeeperEvent { kind: HistoryKind::Applied, note });
                 }
             }
             (RegionJob::SyncClock, Err(problem)) => {
@@ -1022,7 +974,7 @@ impl RegionKeeper {
                         self.clock.retry_at = None;
                         self.clock.retry_cause = None;
                         let note = HistoryNote::ClockNotSynced(problem.clone());
-                        self.events.push(RegionEvent { kind: HistoryKind::Failed, note });
+                        self.events.push(KeeperEvent { kind: HistoryKind::Failed, note });
                     }
                     None => {}
                 }
@@ -2769,7 +2721,7 @@ mod tests {
             location: Some(32),
             ..UserRegion::default()
         };
-        let event = RegionEvent {
+        let event = KeeperEvent {
             kind: HistoryKind::Restored,
             note: HistoryNote::RegionPutBack {
                 time: Vec::new(),

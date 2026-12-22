@@ -1,11 +1,15 @@
-//! What the power keeper and the time and language keeper have in common:
-//! how they refuse a request, and when they decide that something keeps
-//! changing their settings back.
+//! What the keepers of the power, time and language and memory management
+//! settings have in common: how they refuse a request, what they say in the
+//! history, and when they decide that something keeps changing their settings
+//! back.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use syspilot_proto::message::{ErrorCode, Refusal, RefusalReason};
+use syspilot_engine::os::{OsError, OsErrorKind};
+use syspilot_proto::message::{
+    ErrorCode, HistoryKind, HistoryNote, Refusal, RefusalReason, WindowsAction,
+};
 
 /// Restores within [`CONTEST_WINDOW`] after which the settings are held back.
 pub const CONTEST_THRESHOLD: usize = 3;
@@ -15,6 +19,45 @@ const CONTEST_WINDOW: Duration = Duration::from_secs(60);
 /// A request the service won't carry out, with why.
 pub fn refused(code: ErrorCode, reason: RefusalReason) -> Refusal {
     Refusal::new(code, reason)
+}
+
+/// The code of a refusal that Windows' `error` is the reason for.
+pub fn refusal_code(error: &OsError) -> ErrorCode {
+    match error.kind {
+        OsErrorKind::NotFound => ErrorCode::NotFound,
+        _ => ErrorCode::Failed,
+    }
+}
+
+/// The refusal for Windows not doing `action`: what did not happen, then
+/// Windows' own reason.
+pub fn windows_did_not(action: WindowsAction, error: &OsError) -> Refusal {
+    let reason = RefusalReason::WindowsDidNot { action, error: error.system_error() };
+    refused(refusal_code(error), reason)
+}
+
+/// One line for the History page: something a keeper did on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeeperEvent {
+    /// What kind of line it is, which picks its badge.
+    pub kind: HistoryKind,
+    /// What happened.
+    pub note: HistoryNote,
+}
+
+impl KeeperEvent {
+    /// The line in English, as the history writes it.
+    #[cfg(test)]
+    pub fn text(&self) -> String {
+        syspilot_proto::message::HistoryEvent {
+            unix_secs: 0,
+            id: String::new(),
+            kind: self.kind,
+            detail: String::new(),
+            note: Some(self.note.clone()),
+        }
+        .text()
+    }
 }
 
 /// When the settings were put back after something else made a change,
@@ -53,6 +96,22 @@ mod tests {
             (ErrorCode::Invalid, RefusalReason::PlanInUse),
             "(refusal): expected the code and reason given"
         );
+    }
+
+    #[test]
+    fn what_windows_did_not_do_is_refused_with_its_reason() {
+        for (kind, code) in [
+            (OsErrorKind::NotFound, ErrorCode::NotFound),
+            (OsErrorKind::AccessDenied, ErrorCode::Failed),
+        ] {
+            let error = OsError::new(kind, "set it", 5);
+            let refusal = windows_did_not(WindowsAction::SetAutoTimeZone(true), &error);
+            let reason = RefusalReason::WindowsDidNot {
+                action: WindowsAction::SetAutoTimeZone(true),
+                error: error.system_error(),
+            };
+            assert_eq!(refusal, Refusal::new(code, reason), "({kind:?})");
+        }
     }
 
     #[test]
