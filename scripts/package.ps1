@@ -52,9 +52,6 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'wix.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
 $release = Join-Path $repository 'target\x86_64-pc-windows-msvc\release'
-# The WiX version the installer source is written for. Version 5 is the last
-# one without the maintenance-fee licence terms of later versions.
-$wixVersion = '5.0.2'
 
 if ($Instance -ne 'SysPilot' -and -not $Instance.StartsWith('SysPilot-Test')) {
     throw "(instance): expected SysPilot or a name starting with SysPilot-Test | received: $Instance"
@@ -175,35 +172,12 @@ $env:DOTNET_ROLL_FORWARD = 'Major'
 $wix = Find-PathWix $wixVersion
 if (-not $wix) {
     $toolRoot = if ($env:RUNNER_TOOL_CACHE) { $env:RUNNER_TOOL_CACHE } else { $env:LOCALAPPDATA }
-    $tools = Join-Path $toolRoot "syspilot-wix\$wixVersion"
-    $wix = Join-Path $tools 'wix.exe'
-    # The directory is kept only if it holds the pinned version, which a
-    # directory named after the version does unless its install was cut
-    # short.
-    $installed = if (Test-Path -LiteralPath $wix) { "$(& $wix --version)".Split('+')[0] }
-    if ($installed -ne $wixVersion) {
-        $dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
-        if (-not $dotnet) {
-            $dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
-        }
-        if (-not (Test-Path -LiteralPath $dotnet)) {
-            throw '(wix): expected the WiX toolset or the .NET SDK to install it with | received: neither'
-        }
-        # A tool directory without wix.exe is a broken install, such as an
-        # interrupted one. dotnet refuses to install over what is left, so
-        # it goes first.
-        if (Test-Path -LiteralPath $tools) {
-            Remove-Item -LiteralPath $tools -Recurse -Force
-        }
-        & $dotnet tool install wix --version $wixVersion --tool-path $tools
-        if ($LASTEXITCODE -ne 0) {
-            throw "(wix): expected dotnet to install WiX $wixVersion | received: exit code $LASTEXITCODE"
-        }
-    }
+    $wix = Install-PinnedWix -Version $wixVersion -ToolRoot $toolRoot
 }
-$found = (& $wix --version).Split('+')[0]
+$found = Get-WixVersion $wix
 if ($found -ne $wixVersion) {
-    throw "(wix): expected version $wixVersion | received: $found from $wix"
+    $received = if ($found) { $found } else { 'no version' }
+    throw "(wix): expected version $wixVersion | received: $received from $wix"
 }
 & $wix extension add --global "WixToolset.Util.wixext/$wixVersion"
 if ($LASTEXITCODE -ne 0) {
