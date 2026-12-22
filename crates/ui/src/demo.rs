@@ -35,18 +35,6 @@ use syspilot_proto::tuning::{
 use crate::backend::{Backend, Change, Failure, Listener};
 use crate::model::{Hardware, Snapshot, unix_now};
 
-/// The built-in catalog, so the demo shows the real texts.
-const CATALOG_SOURCES: [&str; 8] = [
-    include_str!("../../../catalog/tweaks/performance.toml"),
-    include_str!("../../../catalog/tweaks/power.toml"),
-    include_str!("../../../catalog/tweaks/privacy.toml"),
-    include_str!("../../../catalog/tweaks/security.toml"),
-    include_str!("../../../catalog/tweaks/reliability.toml"),
-    include_str!("../../../catalog/tweaks/other.toml"),
-    include_str!("../../../catalog/tweaks/edge.toml"),
-    include_str!("../../../catalog/tweaks/region.toml"),
-];
-
 /// Which situation the demo plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scenario {
@@ -1406,9 +1394,7 @@ fn system() -> SystemInfo {
 impl DemoState {
     /// The state a demo of `scenario` starts from.
     fn new(scenario: Scenario) -> Self {
-        // The catalog is validated by its own tests; a broken one shows an
-        // empty demo instead of taking the app down.
-        let catalog = Catalog::parse_all(CATALOG_SOURCES).unwrap_or_default();
+        let catalog = syspilot_text::catalog::english().clone();
         let states = states_for(&catalog);
         let elevated = scenario != Scenario::StandardUser;
         let snapshot = Snapshot {

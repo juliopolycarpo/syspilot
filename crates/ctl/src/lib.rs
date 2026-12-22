@@ -876,7 +876,8 @@ pub fn run_client_command(instance: &Instance, command: Command) -> Result<Strin
             Ok(render_list(&catalog, &states, &custom_titles, enabled_only))
         }
         Command::Show { id } => {
-            let catalog = client.catalog().map_err(client_problem)?;
+            let mut catalog = client.catalog().map_err(client_problem)?;
+            catalog.take_texts(syspilot_text::catalog::english());
             let tweak = catalog
                 .get(&id)
                 .ok_or_else(|| format!("There is no tweak with the ID {id}. See `list`."))?;

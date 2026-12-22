@@ -2,6 +2,8 @@
 
 The built-in tweaks live in `catalog/tweaks/` as TOML. They are plain data: the
 service loads them, the UI lists them, and the engine applies and keeps them.
+The service's copy has no texts but the titles; the app and the command line
+have the rest ([decision 100](decisions.md#100-the-service-carries-the-catalog-without-its-descriptions)).
 This page is the authoring guide. The schema itself is in
 `crates/proto/src/catalog.rs` and `crates/proto/src/action.rs`.
 

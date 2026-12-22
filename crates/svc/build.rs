@@ -20,7 +20,7 @@ fn main() {
 }
 
 /// Parses every catalog file, encodes the resulting [`Catalog`] as
-/// `postcard`, deflates it into `OUT_DIR/catalog.postcard.deflate`, and
+/// `postcard` without its descriptions (decision 100), deflates it into `OUT_DIR/catalog.postcard.deflate`, and
 /// stops on any error, naming the file when one is at fault, so an executable
 /// never carries a missing or broken catalog (decision 91).
 fn pack_catalog() {
@@ -47,7 +47,9 @@ fn pack_catalog() {
     catalog.validate().unwrap_or_else(|error| {
         panic!("(catalog): expected IDs unique across catalog/tweaks | received: {error}");
     });
-    let bytes = postcard::to_stdvec(&catalog).unwrap_or_else(|error| {
+    // Checked with its texts, carried without them: the app and the command
+    // line have the descriptions.
+    let bytes = postcard::to_stdvec(&catalog.without_texts()).unwrap_or_else(|error| {
         panic!("(catalog): expected postcard encoding to succeed | received: {error}");
     });
     let packed_path = Path::new(&out).join("catalog.postcard.deflate");

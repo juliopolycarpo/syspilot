@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_text::Language;
-use syspilot_text::catalog::{TweakText, overlay_for};
+use syspilot_text::catalog::{TweakText, english, overlay_for};
 
 fn load_builtin_catalog() -> Catalog {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog/tweaks");
@@ -141,6 +141,17 @@ fn every_overlay_covers_every_builtin_tweak_and_nothing_else() {
         "(catalog overlays): expected every tweak translated in every language:\n{}",
         problems.join("\n")
     );
+}
+
+#[test]
+fn the_embedded_english_catalog_has_every_file() {
+    let (mut embedded, mut on_disk) = (english().clone(), load_builtin_catalog());
+    // The folder is read by name, the embedded files are in display order.
+    for catalog in [&mut embedded, &mut on_disk] {
+        catalog.tweaks.sort_by(|a, b| a.id.cmp(&b.id));
+    }
+    assert_eq!(embedded.tweaks.len(), on_disk.tweaks.len(), "(entries of catalog/tweaks)");
+    assert!(embedded == on_disk, "(embedded catalog): expected it to match catalog/tweaks");
 }
 
 #[test]

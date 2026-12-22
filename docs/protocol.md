@@ -49,7 +49,8 @@ settings, status, requests and history notes; version 24 the
 added `SetTweaks`, the `Requires` and `RequiredBy` refusals and
 `Inapplicable::RequirementOff`. Version 27 adds `ProcessRules` and
 `ChangeProcess` and the `ProcessRules` reply. Version 28 adds `keep` to each saved
-rule and the paused process identities to the report.
+rule and the paused process identities to the report. Version 29 sends the
+catalog without its descriptions.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first
@@ -143,6 +144,12 @@ The reason is data (`RefusalReason`: which entry, which plan, what Windows
 didn't do and its error), and the app words it in its own language; its
 English `Display` is what the command line prints. A reason in technical words
 (`Invalid`) is for a request the app wouldn't send.
+
+`Catalog` answers with every entry's ID, title, actions and conditions, and
+with empty texts for the rest (`summary`, `detail`, `side_effects`, `source`,
+and `risk`, which stays present and empty for an entry that has one). A client
+fills them in by ID with `Catalog::take_texts` from its own copy,
+`syspilot_text::catalog::english` ([decision 100](decisions.md#100-the-service-carries-the-catalog-without-its-descriptions)).
 
 `Error { code, message }` refuses the connection itself, before or at the
 handshake: a protocol mismatch, a first frame that is not `Hello`, too many
