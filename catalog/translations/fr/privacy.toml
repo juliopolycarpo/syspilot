@@ -201,7 +201,8 @@ side-effects = "Les appareils connectés affichent des icônes et des noms gén�
 [[tweak]]
 id = "privacy.paint-ai"
 title = "Désactiver les fonctionnalités d'IA dans Paint"
-summary = "Paint ne propose plus Cocreator, Image Creator ni le remplissage génératif."
+summary = "Paint ne propose plus Cocréateur, Image Creator ni le remplissage génératif."
+side-effects = "Sans effet sur les éditions Famille."
 
 [[tweak]]
 id = "privacy.notepad-ai"
@@ -229,7 +230,7 @@ side-effects = "Le texte qui utilise une telle police s'affiche dans une autre."
 id = "privacy.offline-maps"
 title = "Ne plus mettre à jour les cartes hors connexion"
 summary = "Windows ne télécharge ni ne met plus à jour les données cartographiques de lui-même."
-side-effects = "Les cartes que vous avez téléchargées pour une utilisation hors connexion deviennent obsolètes."
+side-effects = "Les cartes que vous avez téléchargées pour une utilisation hors connexion deviennent obsolètes. La page Cartes hors connexion de Paramètres peut devenir indisponible."
 
 [[tweak]]
 id = "privacy.app-diagnostic-info"
@@ -240,13 +241,13 @@ summary = "Les applications du Microsoft Store ne peuvent pas lire les informati
 id = "privacy.app-camera"
 title = "Bloquer l'accès des applications à la caméra"
 summary = "Les applications du Microsoft Store ne peuvent pas utiliser la caméra."
-side-effects = "La caméra et les appels vidéo de ces applications cessent de fonctionner."
+side-effects = "La caméra et les appels vidéo de ces applications cessent de fonctionner. Dans les versions plus récentes de Windows, les applications de bureau peuvent aussi perdre l'accès à la caméra."
 
 [[tweak]]
 id = "privacy.app-microphone"
 title = "Bloquer l'accès des applications au microphone"
 summary = "Les applications du Microsoft Store ne peuvent pas utiliser le microphone."
-side-effects = "Les appels, l'enregistrement du son et la dictée de ces applications cessent de fonctionner."
+side-effects = "Les appels, l'enregistrement du son et la dictée de ces applications cessent de fonctionner. Dans les versions plus récentes de Windows, les applications de bureau peuvent aussi perdre l'accès au microphone."
 
 [[tweak]]
 id = "privacy.app-voice-activation"
@@ -262,7 +263,7 @@ side-effects = "Les applications de messagerie et de calendrier peuvent ne rien 
 [[tweak]]
 id = "privacy.app-messages-calls"
 title = "Bloquer l'accès aux e-mails, aux messages et aux appels"
-summary = "Les applications du Microsoft Store ne peuvent pas lire les e-mails, les SMS ou l'historique des appels, ni passer des appels."
+summary = "Les applications du Microsoft Store ne peuvent pas lire ni envoyer d'e-mails et de SMS, voir l'historique des appels ou passer des appels."
 side-effects = "Mobile connecté et les applications de messagerie peuvent perdre des fonctionnalités."
 
 [[tweak]]
@@ -278,7 +279,7 @@ summary = "Les applications du Microsoft Store ne peuvent pas lire votre nom, vo
 [[tweak]]
 id = "privacy.app-devices"
 title = "Bloquer l'accès aux appareils connectés et à proximité"
-summary = "Les applications du Microsoft Store ne peuvent pas utiliser les appareils que vous avez connectés ni échanger de données avec des appareils sans fil à proximité."
+summary = "Les applications du Microsoft Store ne peuvent pas utiliser les appareils approuvés, que vous avez connectés ou qui sont fournis avec le PC, ni échanger de données avec des appareils sans fil à proximité."
 side-effects = "Les applications fournies avec un appareil, comme une montre ou un casque, peuvent ne plus fonctionner avec lui."
 
 [[tweak]]

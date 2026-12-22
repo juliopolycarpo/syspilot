@@ -202,6 +202,7 @@ side-effects = "Los dispositivos conectados muestran iconos y nombres genéricos
 id = "privacy.paint-ai"
 title = "Desactivar las funciones de IA en Paint"
 summary = "Paint deja de ofrecer Cocreator, Image Creator y el relleno generativo."
+side-effects = "No tiene efecto en las ediciones Home."
 
 [[tweak]]
 id = "privacy.notepad-ai"
@@ -229,7 +230,7 @@ side-effects = "El texto que usa una de esas fuentes se muestra con otra."
 id = "privacy.offline-maps"
 title = "Dejar de actualizar los mapas sin conexión"
 summary = "Windows ya no descarga ni actualiza los datos de mapas por su cuenta."
-side-effects = "Los mapas que descargaste para usar sin conexión se quedan desactualizados."
+side-effects = "Los mapas que descargaste para usar sin conexión se quedan desactualizados. La página Mapas sin conexión de Configuración puede dejar de estar disponible."
 
 [[tweak]]
 id = "privacy.app-diagnostic-info"
@@ -240,13 +241,13 @@ summary = "Las aplicaciones de Microsoft Store no pueden leer información de di
 id = "privacy.app-camera"
 title = "Bloquear el acceso de las aplicaciones a la cámara"
 summary = "Las aplicaciones de Microsoft Store no pueden usar la cámara."
-side-effects = "La cámara y las videollamadas de esas aplicaciones dejan de funcionar."
+side-effects = "La cámara y las videollamadas de esas aplicaciones dejan de funcionar. En versiones más recientes de Windows, las aplicaciones de escritorio también pueden perder el acceso a la cámara."
 
 [[tweak]]
 id = "privacy.app-microphone"
 title = "Bloquear el acceso de las aplicaciones al micrófono"
 summary = "Las aplicaciones de Microsoft Store no pueden usar el micrófono."
-side-effects = "Las llamadas, la grabación de sonido y el dictado de esas aplicaciones dejan de funcionar."
+side-effects = "Las llamadas, la grabación de sonido y el dictado de esas aplicaciones dejan de funcionar. En versiones más recientes de Windows, las aplicaciones de escritorio también pueden perder el acceso al micrófono."
 
 [[tweak]]
 id = "privacy.app-voice-activation"
@@ -262,7 +263,7 @@ side-effects = "Las aplicaciones de correo y calendario pueden no mostrar nada."
 [[tweak]]
 id = "privacy.app-messages-calls"
 title = "Bloquear el acceso a correos, mensajes y llamadas"
-summary = "Las aplicaciones de Microsoft Store no pueden leer correos, mensajes de texto ni el historial de llamadas, ni hacer llamadas."
+summary = "Las aplicaciones de Microsoft Store no pueden leer ni enviar correos y mensajes de texto, ver el historial de llamadas ni hacer llamadas."
 side-effects = "Enlace Móvil y las aplicaciones de correo pueden perder funciones."
 
 [[tweak]]
@@ -278,7 +279,7 @@ summary = "Las aplicaciones de Microsoft Store no pueden leer tu nombre, tu foto
 [[tweak]]
 id = "privacy.app-devices"
 title = "Bloquear el acceso a dispositivos conectados y cercanos"
-summary = "Las aplicaciones de Microsoft Store no pueden usar dispositivos que conectaste ni intercambiar datos con dispositivos inalámbricos cercanos."
+summary = "Las aplicaciones de Microsoft Store no pueden usar dispositivos de confianza, que conectaste o que venían con el PC, ni intercambiar datos con dispositivos inalámbricos cercanos."
 side-effects = "Las aplicaciones de un dispositivo, como un reloj o unos auriculares, pueden dejar de funcionar con él."
 
 [[tweak]]

@@ -202,6 +202,7 @@ side-effects = "Dispositivos conectados mostram ícones e nomes genéricos em ve
 id = "privacy.paint-ai"
 title = "Desativar recursos de IA no Paint"
 summary = "O Paint deixa de oferecer o Cocriador, o Criador de Imagens e o preenchimento generativo."
+side-effects = "Sem efeito nas edições Home."
 
 [[tweak]]
 id = "privacy.notepad-ai"
@@ -229,7 +230,7 @@ side-effects = "Textos que usam uma dessas fontes aparecem em outra."
 id = "privacy.offline-maps"
 title = "Parar de atualizar mapas offline"
 summary = "O Windows deixa de baixar ou atualizar dados de mapas sozinho."
-side-effects = "Os mapas que você baixou para usar sem conexão ficam desatualizados."
+side-effects = "Os mapas que você baixou para usar sem conexão ficam desatualizados. A página Mapas offline nas Configurações pode ficar indisponível."
 
 [[tweak]]
 id = "privacy.app-diagnostic-info"
@@ -240,13 +241,13 @@ summary = "Aplicativos da Microsoft Store não conseguem ler informações de di
 id = "privacy.app-camera"
 title = "Bloquear o acesso de aplicativos à câmera"
 summary = "Aplicativos da Microsoft Store não podem usar a câmera."
-side-effects = "A câmera e as chamadas de vídeo desses aplicativos param de funcionar."
+side-effects = "A câmera e as chamadas de vídeo desses aplicativos param de funcionar. Em versões mais recentes do Windows, aplicativos da área de trabalho também podem perder o acesso à câmera."
 
 [[tweak]]
 id = "privacy.app-microphone"
 title = "Bloquear o acesso de aplicativos ao microfone"
 summary = "Aplicativos da Microsoft Store não podem usar o microfone."
-side-effects = "Chamadas, gravação de som e ditado desses aplicativos param de funcionar."
+side-effects = "Chamadas, gravação de som e ditado desses aplicativos param de funcionar. Em versões mais recentes do Windows, aplicativos da área de trabalho também podem perder o acesso ao microfone."
 
 [[tweak]]
 id = "privacy.app-voice-activation"
@@ -262,7 +263,7 @@ side-effects = "Aplicativos de email e calendário podem não mostrar nada."
 [[tweak]]
 id = "privacy.app-messages-calls"
 title = "Bloquear o acesso a emails, mensagens e chamadas"
-summary = "Aplicativos da Microsoft Store não podem ler emails, mensagens de texto ou o histórico de chamadas, nem fazer chamadas."
+summary = "Aplicativos da Microsoft Store não podem ler nem enviar emails e mensagens de texto, ver o histórico de chamadas ou fazer chamadas."
 side-effects = "O Vincular ao Celular e os aplicativos de email podem perder recursos."
 
 [[tweak]]
@@ -278,7 +279,7 @@ summary = "Aplicativos da Microsoft Store não podem ler seu nome, sua foto e ou
 [[tweak]]
 id = "privacy.app-devices"
 title = "Bloquear o acesso a dispositivos conectados e próximos"
-summary = "Aplicativos da Microsoft Store não podem usar dispositivos que você conectou nem trocar dados com dispositivos sem fio próximos."
+summary = "Aplicativos da Microsoft Store não podem usar dispositivos confiáveis, que você conectou ou que vieram com o PC, nem trocar dados com dispositivos sem fio próximos."
 side-effects = "Aplicativos que acompanham um dispositivo, como um relógio ou um headset, podem parar de funcionar com ele."
 
 [[tweak]]
