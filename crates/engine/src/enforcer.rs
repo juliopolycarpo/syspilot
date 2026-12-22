@@ -1886,12 +1886,19 @@ impl Enforcer {
     }
 
     /// Updates a unit's problem and logs it when it is new. Returns whether
-    /// it changed.
+    /// it changed. A plan deleted since the pass listed it has no problem:
+    /// there is nothing left to set, as in [`Enforcer::forget_deleted_plans`].
     fn set_problem(&mut self, key: &UnitKey, action: &Action, problem: Option<Problem>) -> bool {
         let runtime = self.runtime.entry(key.clone()).or_default();
         if runtime.problem == problem {
             return false;
         }
+        let had_problem = runtime.problem.is_some();
+        if problem.is_some() && self.plan_is_gone(&key.2) {
+            self.runtime.remove(key);
+            return had_problem;
+        }
+        let runtime = self.runtime.entry(key.clone()).or_default();
         runtime.problem = problem.clone();
         if let Some(problem) = problem {
             let note = match &problem {
@@ -1902,6 +1909,13 @@ impl Enforcer {
             self.record_note(&key.0, problem.history_kind(), described, note);
         }
         true
+    }
+
+    /// Whether `target` is a power plan Windows no longer lists. A listing
+    /// that fails or is empty says nothing about the plan.
+    fn plan_is_gone(&self, target: &Target) -> bool {
+        let Target::Plan(guid) = target else { return false };
+        self.os.power.plan_guids().is_ok_and(|listed| !listed.is_empty() && !listed.contains(guid))
     }
 
     /// The targets `action` is evaluated against now: every logged-on user
@@ -3719,6 +3733,42 @@ mod tests {
             failed_lines(&fixture.enforcer),
             Vec::<String>::new(),
             "(history): expected no failure for a deleted plan"
+        );
+    }
+
+    /// Regression test for #606: a plan that went away between the listing and
+    /// the read left a Failed line for every power tweak.
+    #[test]
+    fn a_plan_deleted_after_it_was_listed_leaves_no_failure() {
+        let mut fixture = PowerFixture::new();
+        fixture.fake.power.delete_after_next_listing(SAVER);
+        fixture.enforcer.reconcile();
+
+        assert_eq!(
+            failed_lines(&fixture.enforcer),
+            Vec::<String>::new(),
+            "(history): expected no failure for a plan deleted during the pass"
+        );
+        assert_eq!(fixture.unit_plans(), [Some(BALANCED.to_owned())]);
+        assert_eq!(fixture.enforcer.status()[0].state, ActionState::Compliant);
+        fixture.assert_ac(BALANCED, "balanced", 100);
+    }
+
+    /// A plan that is still there keeps its problem.
+    #[test]
+    fn a_plan_that_cannot_be_read_but_is_listed_still_says_so() {
+        let mut fixture = PowerFixture::new();
+        fixture.fake.power.add_plan("00000000-0000-4000-8000-0000000000aa", "Bare");
+        fixture.fake.power.fail_value_reads(
+            "00000000-0000-4000-8000-0000000000aa",
+            SUBGROUP,
+            SETTING,
+        );
+        fixture.enforcer.reconcile();
+        assert!(
+            matches!(fixture.enforcer.status()[0].state, ActionState::NotEnforceable { .. }),
+            "(unreadable plan): expected the problem kept | received: {:?}",
+            fixture.enforcer.status()[0].state
         );
     }
 

@@ -449,6 +449,8 @@ struct PowerOptionsState {
     activation_refused: bool,
     /// Whether adding, renaming and removing a plan is refused.
     plan_changes_refused: bool,
+    /// A plan that goes away once the plans have been listed again.
+    deleted_after_listing: Option<String>,
 }
 
 impl PowerOptionsState {
@@ -574,6 +576,12 @@ impl FakePowerOptions {
         }
     }
 
+    /// Deletes `plan` right after the next listing, as another program can
+    /// while a pass works through the plans.
+    pub fn delete_after_next_listing(&self, plan: &str) {
+        lock(&self.0).deleted_after_listing = Some(plan.to_owned());
+    }
+
     /// The values of a setting in a plan.
     pub fn value(&self, plan: &str, subgroup: &str, setting: &str) -> Option<PowerValues> {
         let state = lock(&self.0);
@@ -597,11 +605,15 @@ impl PowerOptions for FakePowerOptions {
         let mut state = lock(&self.0);
         state.listings += 1;
         state.check_read(PowerRead::Plans, "list the power plans")?;
-        Ok(state
+        let listed = state
             .plans
             .iter()
             .map(|plan| crate::os::PowerPlan { guid: plan.guid.clone(), name: plan.name.clone() })
-            .collect())
+            .collect();
+        if let Some(deleted) = state.deleted_after_listing.take() {
+            state.plans.retain(|plan| plan.guid != deleted);
+        }
+        Ok(listed)
     }
 
     fn active_plan(&self) -> Result<String, OsError> {
