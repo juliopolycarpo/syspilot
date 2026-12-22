@@ -13,6 +13,7 @@ use syspilot_proto::sensor::{DeviceClass, SensorKind};
 
 use crate::backoff::Backoff;
 use crate::bus::{BusError, BusKind, BusLocks, SuperIo, SuperIoSlot, Unlock};
+use crate::driver::BOARD_SENSORS;
 use crate::hub::{Provider, SensorSpec};
 
 use super::detect::{ConfigMode, Detected};
@@ -216,6 +217,10 @@ impl Provider for SuperIoProvider {
 
     fn last_problem(&self) -> Option<String> {
         self.backoff.last_problem()
+    }
+
+    fn failing_feature(&self) -> Option<&'static str> {
+        self.backoff.is_failing().then_some(BOARD_SENSORS)
     }
 }
 
@@ -433,6 +438,24 @@ mod tests {
         let values = sampled(&mut provider);
         assert!(values.iter().any(Option::is_some), "{values:?}");
         assert_eq!(provider.last_problem(), None);
+    }
+
+    #[test]
+    fn a_bus_held_for_three_reads_marks_the_board_failing() {
+        let Opened { mut provider, .. } = open_reference();
+        provider.locks = Arc::new(FakeBusLocks::held_by_another_program(&[BusKind::Isa]));
+        sampled(&mut provider);
+        sampled(&mut provider);
+        assert_eq!(provider.failing_feature(), None, "(two held reads): expected none yet");
+        sampled(&mut provider);
+        assert_eq!(
+            provider.failing_feature(),
+            Some(BOARD_SENSORS),
+            "(three held reads): expected board-sensors | received: none"
+        );
+        provider.locks = Arc::new(FakeBusLocks::free());
+        sampled(&mut provider);
+        assert_eq!(provider.failing_feature(), None, "(a good read): expected none");
     }
 
     #[test]

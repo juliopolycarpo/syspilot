@@ -34,6 +34,12 @@ pub trait Hardware {
     /// started.
     fn driver(&mut self) -> DriverReport;
 
+    /// Whether [`Hardware::driver`]'s features changed since the last call
+    /// because sensors stopped or started reading. Asked after every sample.
+    fn take_features_changed(&mut self) -> bool {
+        false
+    }
+
     /// Opens every sensor provider that works on this machine. Called when
     /// sampling starts; the providers are dropped when it stops.
     fn providers(&mut self) -> Vec<Box<dyn Provider>>;
@@ -127,6 +133,7 @@ mod fake {
     struct FakeFans {
         layout: FanStatus,
         runtime: Vec<FanRuntime>,
+        features_changed: bool,
         plans: Vec<FanPlan>,
         suspensions: Vec<bool>,
         /// How many times the service asked for a copy of the report.
@@ -226,6 +233,11 @@ mod fake {
         /// What the fake controller reports from now on.
         pub fn set_fan_runtime(&self, runtime: Vec<FanRuntime>) {
             self.fans().runtime = runtime;
+        }
+
+        /// Says once that sensors stopped or started reading.
+        pub fn change_features(&self) {
+            self.fans().features_changed = true;
         }
 
         /// How many copies of the controller's report the service asked for,
@@ -352,6 +364,10 @@ mod fake {
                 ));
             }
             providers
+        }
+
+        fn take_features_changed(&mut self) -> bool {
+            std::mem::take(&mut self.fans().features_changed)
         }
 
         fn system_info(&mut self) -> SystemInfo {

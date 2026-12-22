@@ -9,19 +9,33 @@
 
 use crate::bus::BusError;
 
+/// How many reads in a row must fail before a provider counts as failing. A
+/// skipped sample is not a read. With the pauses below, a device that keeps
+/// failing gets there on its first, third and sixth sample, so one timeout or
+/// a short hold of the bus, followed by a good read, never counts.
+pub const LASTING_FAILED_READS: u32 = 3;
+
 /// Skip counter shared by the providers that touch a shared bus.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Backoff {
     cap_samples: u32,
     failures: u32,
     skip: u32,
+    /// Reads in a row without a value, contention included.
+    failed_reads: u32,
     last_problem: Option<BusError>,
 }
 
 impl Backoff {
     /// A backoff that never skips more than `cap_samples` samples in a row.
     pub fn new(cap_samples: u32) -> Self {
-        Self { cap_samples: cap_samples.max(1), failures: 0, skip: 0, last_problem: None }
+        Self {
+            cap_samples: cap_samples.max(1),
+            failures: 0,
+            skip: 0,
+            failed_reads: 0,
+            last_problem: None,
+        }
     }
 
     /// Whether this sample must be skipped. Consumes one skipped sample.
@@ -39,10 +53,12 @@ impl Backoff {
         match result {
             Ok(value) => {
                 self.record_success();
+                self.failed_reads = 0;
                 self.last_problem = None;
                 Some(value)
             }
             Err(error) => {
+                self.failed_reads = self.failed_reads.saturating_add(1);
                 if !error.is_contended() {
                     self.record_failure();
                 }
@@ -50,6 +66,11 @@ impl Backoff {
                 None
             }
         }
+    }
+
+    /// Whether the last [`LASTING_FAILED_READS`] reads all failed.
+    pub fn is_failing(&self) -> bool {
+        self.failed_reads >= LASTING_FAILED_READS
     }
 
     /// Why the most recent recorded sample failed, if it did.
@@ -116,6 +137,22 @@ mod tests {
         assert_eq!(backoff.record::<u8>(Err(held.clone())), None);
         assert_eq!((backoff.failures(), backoff.pending_skips()), (0, 0));
         assert_eq!(backoff.last_problem(), Some(held.to_string()));
+    }
+
+    #[test]
+    fn only_reads_that_keep_failing_count_and_one_good_read_clears_it() {
+        let mut backoff = Backoff::new(8);
+        let held = BusError::Contended(BusKind::Isa);
+        let mut failing = Vec::new();
+        for result in [Err(held.clone()), Err(fault()), Err(held), Ok(())] {
+            backoff.record(result);
+            failing.push(backoff.is_failing());
+        }
+        assert_eq!(
+            failing,
+            [false, false, true, false],
+            "(failing after held, fault, held, good): expected only the third | received: {failing:?}"
+        );
     }
 
     #[test]

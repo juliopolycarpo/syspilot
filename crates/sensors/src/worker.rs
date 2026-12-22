@@ -20,6 +20,7 @@ use syspilot_proto::worker::{
 };
 
 use crate::fans::{Access, Fans, Sample};
+use crate::health::ReadHealth;
 
 /// How long the worker waits for a sample request while a curve holds a fan
 /// before it reads the sensors and steps by itself. The service asks once a
@@ -138,6 +139,7 @@ fn run_clocked(
     let mut hub = Hub::new(machine.providers, 0);
     let keys: Vec<String> = hub.list().sensors.iter().map(|sensor| sensor.key.clone()).collect();
     let mut fans = Fans::new(machine.fan_access, keys);
+    let mut health = ReadHealth::new(machine.features.clone());
     let probed = Probed {
         driver: machine.driver,
         features: machine.features,
@@ -152,7 +154,8 @@ fn run_clocked(
     // for it, because the input may stay open while a write has failed.
     std::thread::spawn(move || read_requests(requests, forward));
 
-    let outcome = serve(&mut hub, &mut fans, &mut frames, &incoming, step_interval, &clock);
+    let outcome =
+        serve(&mut hub, &mut fans, &mut health, &mut frames, &incoming, step_interval, &clock);
     // Whatever ended the loop, the fans go back first.
     fans.stop();
     outcome
@@ -161,6 +164,7 @@ fn run_clocked(
 fn serve(
     hub: &mut Hub,
     fans: &mut Fans,
+    health: &mut ReadHealth,
     frames: &mut impl Write,
     incoming: &Receiver<Request>,
     step_interval: Duration,
@@ -198,8 +202,13 @@ fn serve(
                 // keeps a provider that is read every few seconds in phase
                 // when told how many have passed.
                 let now = clock();
-                let values = hub.sample_after(seconds_between(last_read, now));
+                hub.sample_after(seconds_between(last_read, now));
                 last_read = Some(now);
+                // Before the sample, which ends the service's wait.
+                if let Some(features) = health.changed(hub.failing()) {
+                    write_frame(frames, &WorkerFrame::Features(features))?;
+                }
+                let values = hub.values();
                 // The frame owns its values, so this is the one copy; the
                 // fans then read the hub's slice. The frame goes out before
                 // the fans step, as it always has.
@@ -366,6 +375,55 @@ mod tests {
 
         let written: WorkerFrame = read_frame(&mut File::open(&scratch.0).unwrap()).unwrap();
         assert_eq!(written, frame);
+    }
+
+    /// A provider that reads nothing and already counts as failing.
+    struct FakeDeadProvider;
+
+    impl Provider for FakeDeadProvider {
+        fn sensors(&self) -> Vec<syspilot_hw::SensorSpec> {
+            Vec::new()
+        }
+        fn sample(&mut self, _out: &mut Vec<Option<f64>>) {}
+        fn last_problem(&self) -> Option<String> {
+            Some("the chip is silent".into())
+        }
+        fn failing_feature(&self) -> Option<&'static str> {
+            Some("board-sensors")
+        }
+    }
+
+    #[test]
+    fn a_failing_provider_is_told_once_and_ahead_of_the_sample() {
+        let mut machine = fake_machine();
+        machine.features = vec![Feature {
+            key: "board-sensors".into(),
+            title: "Motherboard fans and temperatures".into(),
+            available: true,
+            detail: "Fake chip".into(),
+            problem: None,
+        }];
+        machine.providers = vec![Box::new(FakeDeadProvider)];
+        let requests = Cursor::new(vec![SAMPLE_REQUEST; 2]);
+        let mut output = Vec::new();
+        run(move || machine, requests, &mut output).unwrap();
+
+        let mut frames = Cursor::new(output);
+        assert!(matches!(read_frame(&mut frames).unwrap(), WorkerFrame::Probed(_)));
+        let told = read_frame::<_, WorkerFrame>(&mut frames).unwrap();
+        let WorkerFrame::Features(features) = &told else {
+            panic!("(failing provider): expected the features first | received: {told:?}");
+        };
+        assert_eq!(
+            (features[0].available, features[0].detail.as_str()),
+            (false, "the chip is silent"),
+            "(failing board): expected unavailable with the reason | received: {features:?}"
+        );
+        for _ in 0..2 {
+            let sample: WorkerFrame = read_frame(&mut frames).unwrap();
+            assert_eq!(sample, WorkerFrame::Sample(Vec::new()));
+        }
+        assert_no_more_frames(&mut frames, "worker with an unchanged failing provider");
     }
 
     #[test]

@@ -949,15 +949,17 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         self.parts.hardware.set_fan_plan(plan);
     }
 
-    /// Looks at what the controller reports and tells subscribers when
-    /// something they show has changed.
+    /// Looks at what the controller reports, and whether sensors stopped or
+    /// started reading, and tells subscribers when something they show has
+    /// changed.
     fn poll_fans(&mut self) {
         // Compared where the report is kept: this runs after every sample
         // and almost always finds the same report.
         let mut changed = false;
         let watch = &mut self.fan_watch;
         self.parts.hardware.with_fan_runtime(&mut |runtime| changed = watch.changed(runtime));
-        if changed {
+        // Taken even when the fans changed too, or it would be told again.
+        if self.parts.hardware.take_features_changed() | changed {
             self.broadcast(ClientEvent::StatusChanged, false);
         }
     }
@@ -2372,6 +2374,16 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             "(fan phase on a read-only board): expected Bios | received: {:?}",
             channel.phase
         );
+    }
+
+    #[test]
+    fn sensors_that_stop_reading_reach_the_subscribers() {
+        let host = RunningHost::start_sampling_every(true, FAST_TICK);
+        let mut events = host.subscribe(false);
+        let _sensors = host.subscribe(true);
+        host.hardware.change_features();
+        // The next sample asks the hardware.
+        wait_for(&mut events, ClientEvent::StatusChanged);
     }
 
     #[test]

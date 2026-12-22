@@ -41,6 +41,7 @@ use syspilot_proto::sensor::{DeviceClass, SensorKind};
 
 use crate::backoff::Backoff;
 use crate::bus::{BusError, BusKind, BusLocks, Smbus};
+use crate::driver::MEMORY_SENSORS;
 use crate::hub::{Provider, SensorSpec};
 
 /// SMBus address of slot 0.
@@ -906,6 +907,10 @@ impl Provider for DimmProvider {
     fn last_problem(&self) -> Option<String> {
         self.backoff.last_problem()
     }
+
+    fn failing_feature(&self) -> Option<&'static str> {
+        self.backoff.is_failing().then_some(MEMORY_SENSORS)
+    }
 }
 
 #[cfg(test)]
@@ -1622,6 +1627,14 @@ mod tests {
         assert_eq!(out, [None]);
         assert_eq!(provider.backoff.failures(), 0, "contention is not a fault");
         assert!(provider.last_problem().unwrap().contains("held by another program"));
+        provider.sample(&mut Vec::new());
+        assert_eq!(provider.failing_feature(), None, "(two held reads): expected none yet");
+        provider.sample(&mut Vec::new());
+        assert_eq!(
+            provider.failing_feature(),
+            Some(MEMORY_SENSORS),
+            "(three held reads): expected memory-sensors | received: none"
+        );
     }
 
     #[test]

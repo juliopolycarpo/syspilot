@@ -59,6 +59,13 @@ pub trait Provider: Send {
     fn last_problem(&self) -> Option<String> {
         None
     }
+
+    /// The key of the driver feature this provider reads for, while its reads
+    /// keep failing ([`crate::backoff::LASTING_FAILED_READS`]). Then
+    /// [`Provider::last_problem`] says why.
+    fn failing_feature(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 struct Slot {
@@ -112,6 +119,14 @@ impl Hub {
     /// Metadata for every sensor.
     pub fn list(&self) -> &SensorList {
         &self.list
+    }
+
+    /// The providers whose reads keep failing, each with the key of its
+    /// feature ([`Provider::failing_feature`]).
+    pub fn failing(&self) -> impl Iterator<Item = (&'static str, &dyn Provider)> + Clone {
+        self.slots.iter().filter_map(|slot| -> Option<(&'static str, &dyn Provider)> {
+            Some((slot.provider.failing_feature()?, slot.provider.as_ref()))
+        })
     }
 
     /// Reads the providers that are due on this tick (one tick per second)
@@ -240,6 +255,35 @@ mod tests {
     fn a_provider_that_does_not_track_failures_reports_no_problem() {
         let provider: Box<dyn Provider> = Box::new(FakeProvider::temperatures(&[("a.temp", None)]));
         assert_eq!(provider.last_problem(), None);
+        assert_eq!(provider.failing_feature(), None);
+    }
+
+    /// A provider whose reads always count as failing.
+    struct FailingFakeProvider(FakeProvider);
+
+    impl Provider for FailingFakeProvider {
+        fn sensors(&self) -> Vec<SensorSpec> {
+            self.0.sensors()
+        }
+        fn sample(&mut self, out: &mut Vec<Option<f64>>) {
+            self.0.sample(out);
+        }
+        fn failing_feature(&self) -> Option<&'static str> {
+            Some("board-sensors")
+        }
+    }
+
+    #[test]
+    fn the_hub_lists_only_the_providers_that_keep_failing() {
+        let failing = FailingFakeProvider(FakeProvider::temperatures(&[("a.temp", None)]));
+        let working = FakeProvider::temperatures(&[("b.temp", Some(1.0))]);
+        let hub = Hub::new(vec![Box::new(failing), Box::new(working)], 1);
+        let keys: Vec<_> = hub.failing().map(|(key, _)| key).collect();
+        assert_eq!(
+            keys,
+            ["board-sensors"],
+            "(failing providers): expected board-sensors alone | received: {keys:?}"
+        );
     }
 
     #[test]

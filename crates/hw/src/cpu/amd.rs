@@ -35,6 +35,7 @@ use super::rapl::{COUNTER_MASK, Clock, EnergyMeter, energy_unit};
 use super::topology::CpuTopology;
 use crate::backoff::Backoff;
 use crate::bus::{BusError, BusKind, BusLocks, LogicalCpu, Msr, Smn};
+use crate::driver::CPU_SENSORS;
 use crate::hub::{Provider, SensorSpec};
 
 /// `THM_TCON_CUR_TMP`: the reported temperature (Tctl).
@@ -452,6 +453,10 @@ impl Provider for AmdCpuProvider {
     /// Why the most recent temperature read had no values, if it had none.
     fn last_problem(&self) -> Option<String> {
         self.backoff.last_problem()
+    }
+
+    fn failing_feature(&self) -> Option<&'static str> {
+        self.backoff.is_failing().then_some(CPU_SENSORS)
     }
 }
 
@@ -877,6 +882,13 @@ mod tests {
         );
         assert_eq!(provider.backoff.failures(), 0);
         assert!(provider.last_problem().unwrap().contains("held by another program"));
+        assert_eq!(provider.failing_feature(), None, "(two held reads): expected none yet");
+        sampled(&mut provider);
+        assert_eq!(
+            provider.failing_feature(),
+            Some(CPU_SENSORS),
+            "(three held reads): expected cpu-sensors | received: none"
+        );
     }
 
     /// An SMN that records every address and can be made to fail.
