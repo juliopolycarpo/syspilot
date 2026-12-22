@@ -110,7 +110,8 @@ dependency, never linked).
   app's tests. `model.rs` is plain data and pure functions; wording and state mapping are tested
   there without a window.
 - The catalog (`catalog/tweaks/*.toml`, one file per category) is compiled into the service
-  (`crates/svc/src/catalog.rs`) and demo (`crates/ui/src/demo.rs`). Data on disk is
+  (`crates/svc/src/catalog.rs`) without its texts, and with them into `text`
+  (`crates/text/src/catalog.rs`) for the app and `ctl` (decision 100). Data on disk is
   `%ProgramData%\<instance>\` (`profile.toml`, `state\`), replaced atomically.
 - Every name (service, pipe, section, data directory) derives from an instance. The product is
   `SysPilot`; tests and development use names that start with `SysPilot-Test`.

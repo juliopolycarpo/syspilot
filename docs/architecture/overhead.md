@@ -69,9 +69,12 @@ read and saved. That is the state the service is in almost all the time.
 - **Few dependencies.** The service links `windows-sys` directly, and
   `serde`, `toml` and `postcard` through `proto` and `engine`. No async runtime, no COM, no WMI. It is built for size
   (`opt-level = "z"`, fat LTO, `panic = "abort"`, static CRT), and so are
-  `proto` and `engine`, the two libraries that make up most of it, and the
+  `proto` and `engine`, the two libraries that make up most of it, the
   TOML parser (`toml`, `toml_parser`, `winnow`)
-  ([decision 26](../decisions.md#26-the-service-is-built-with-opt-level--z)).
+  ([decision 26](../decisions.md#26-the-service-is-built-with-opt-level--z))
+  and the serialization crates (`serde_core`, `serde`, `postcard`,
+  `toml_writer`, `toml_datetime`)
+  ([decision 99](../decisions.md#99-build-the-serialization-crates-for-size-in-release)).
   The built-in catalog is checked at build time and embedded as deflated
   `postcard`, decoded once at start
   ([decision 91](../decisions.md#91-the-built-in-catalog-is-checked-at-build-time-and-embedded-as-deflated-postcard)).
