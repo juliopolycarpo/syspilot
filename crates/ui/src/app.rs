@@ -298,7 +298,13 @@ impl Page {
     pub fn needs_hardware(self) -> bool {
         matches!(
             self,
-            Self::Power | Self::Region | Self::Sensors | Self::Fans | Self::Tuning | Self::System
+            Self::Performance
+                | Self::Power
+                | Self::Region
+                | Self::Sensors
+                | Self::Fans
+                | Self::Tuning
+                | Self::System
         )
     }
 }
@@ -655,6 +661,9 @@ pub enum Message {
     Region(RegionInput),
     /// Something in the Memory management section of the Performance page.
     MmAgent(MmAgentInput),
+    /// The service answered a save of the maximum number of operation recorder
+    /// files: what was in the box when it was sent, and the answer.
+    MaxFilesSent(String, Result<(), Failure>),
     /// The lists of the Time and language page arrived, or didn't.
     RegionChoicesLoaded(Result<Box<RegionChoices>, Failure>),
 }
@@ -1462,6 +1471,17 @@ impl App {
         self.wants_readings.store(wanted, Ordering::Relaxed);
     }
 
+    /// A theme was picked in Settings. The selector echoes the current one
+    /// when it is drawn, which is nothing to save.
+    fn pick_theme(&mut self, index: Option<usize>) {
+        if let Some(theme) = index.and_then(|index| Theme::ALL.get(index))
+            && *theme != self.preferences.theme
+        {
+            self.preferences.theme = *theme;
+            self.save_preferences();
+        }
+    }
+
     fn set_level(&mut self, level: ViewLevel) {
         self.preferences.level = level;
         self.refresh_home();
@@ -1792,6 +1812,8 @@ impl App {
             Ok(hardware) if !failed_before => {
                 self.snapshot = std::mem::take(&mut self.snapshot).with_hardware(*hardware);
                 self.refresh_home();
+                // The number may have been waiting for the status.
+                self.sync_mmagent_draft();
             }
             Ok(_) => {}
             // The first failure of the load is the one told; a second one is
@@ -1891,6 +1913,9 @@ impl Component for App {
             }
             Message::Sent(entry, result) => self.request_done(entry, result, context),
             Message::PlanSent(draft, result) => self.plan_sent(draft, result, context),
+            Message::MaxFilesSent(entered, result) => {
+                self.max_files_sent(&entered, result, context);
+            }
             Message::CustomSent(entered, result) => {
                 if result.is_err() {
                     self.form.refused(entered);
@@ -1917,12 +1942,7 @@ impl Component for App {
                     self.set_level(level);
                 }
             }
-            Message::PickTheme(index) => {
-                if let Some(theme) = index.and_then(|index| Theme::ALL.get(index)) {
-                    self.preferences.theme = *theme;
-                    self.save_preferences();
-                }
-            }
+            Message::PickTheme(index) => self.pick_theme(index),
             Message::PickLanguage(index) => {
                 if let Some(choice) = index.and_then(|index| LanguageChoice::ALL.get(index))
                     && *choice != self.preferences.language
@@ -3135,8 +3155,11 @@ mod tests {
             Message::HardwareLoaded(result) => app.hardware_arrived(result, background),
             Message::Sent(entry, result) => app.request_done(entry, result, background),
             Message::PlanSent(draft, result) => app.plan_sent(draft, result, background),
+            Message::MaxFilesSent(entered, result) => {
+                app.max_files_sent(&entered, result, background);
+            }
             other => panic!(
-                "(message to deliver): expected Loaded, HardwareLoaded, Signal, Sent or PlanSent | received: {}",
+                "(message to deliver): expected Loaded, HardwareLoaded, Signal, Sent, PlanSent or MaxFilesSent | received: {}",
                 describe(&other)
             ),
         }
@@ -3523,10 +3546,42 @@ mod tests {
         );
     }
 
+    /// The theme selector echoes the current theme when it is drawn, which
+    /// wrote the preferences file on each visit to Settings.
+    #[test]
+    fn only_another_theme_than_the_current_one_is_saved() {
+        let scratch = crate::scratch::ScratchDirectory::new("picked-theme");
+        let file = scratch.path().join("preferences.toml");
+        let session =
+            crate::session_user::FakeSessionUser { signed_in: None, profiles: Default::default() };
+        let (backend, _release, _feed) = HeldBackend::new();
+        let mut app = launched_on(backend, Page::Settings);
+        app.preferences_store =
+            Store::choose(Some(file.clone()), "SysPilot-Test", None, &session, || None);
+        let current = Theme::ALL.iter().position(|theme| *theme == app.preferences.theme);
+
+        app.pick_theme(current);
+        app.pick_theme(None);
+        assert!(!file.exists(), "(current theme picked): expected no file written | received: one");
+
+        app.pick_theme(current.map(|index| (index + 1) % Theme::ALL.len()));
+        assert!(
+            file.exists(),
+            "(another theme picked): expected the file written | received: none"
+        );
+    }
+
     #[test]
     fn a_page_that_needs_the_hardware_answers_waits_for_them_and_the_others_do_not() {
-        let waiting =
-            [Page::Power, Page::Region, Page::Sensors, Page::Fans, Page::Tuning, Page::System];
+        let waiting = [
+            Page::Performance,
+            Page::Power,
+            Page::Region,
+            Page::Sensors,
+            Page::Fans,
+            Page::Tuning,
+            Page::System,
+        ];
         let not_waiting = [
             Page::Home,
             Page::Settings,
@@ -4006,6 +4061,7 @@ mod tests {
             Message::Sent(..) => "Sent",
             Message::TuningSent(..) => "TuningSent",
             Message::PlanSent(..) => "PlanSent",
+            Message::MaxFilesSent(..) => "MaxFilesSent",
             Message::CustomSent(..) => "CustomSent",
             Message::UpdateStarted(..) => "UpdateStarted",
             Message::RegionChoicesLoaded(_) => "RegionChoicesLoaded",

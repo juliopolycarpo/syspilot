@@ -1,9 +1,12 @@
 //! What the Memory management controls on the Performance page do.
 
+use std::sync::Arc;
+
 use syspilot_proto::message::Request;
 use syspilot_proto::mmagent::{MmAgentChange, MmAgentConfig, MmAgentStatus};
 
-use super::{Action, App, Background};
+use super::{Action, App, Background, Message, Work};
+use crate::backend::Failure;
 use crate::model::mmagent::{
     self as mmagent_model, ALP_SWITCH, APL_SWITCH, KEEP_SWITCH, MAX_FILES_REQUEST, MC_SWITCH,
     OA_SWITCH, PC_SWITCH,
@@ -74,6 +77,21 @@ impl App {
             self.mmagent_draft.text = values.max_operation_api_files.to_string();
             self.mmagent_draft.error = None;
         }
+    }
+
+    /// A save of `MaxOperationAPIFiles` finished. Once taken, the box follows
+    /// the service again, unless something else was typed since `entered` was
+    /// sent. Refused, it keeps what was typed.
+    pub(super) fn max_files_sent(
+        &mut self,
+        entered: &str,
+        result: Result<(), Failure>,
+        background: &impl Background,
+    ) {
+        if result.is_ok() && self.mmagent_draft.text == entered {
+            self.mmagent_draft.dirty = false;
+        }
+        self.request_done(Some(MAX_FILES_REQUEST.to_owned()), result, background);
     }
 
     /// Handles a user action in the Memory management section.
@@ -152,12 +170,16 @@ impl App {
                 match mmagent_model::parse_max_files(&self.mmagent_draft.text, self.language) {
                     Ok(count) => {
                         self.mmagent_draft.error = None;
-                        self.mmagent_draft.dirty = false;
-                        self.send(
-                            Some(MAX_FILES_REQUEST.to_owned()),
-                            Request::ChangeMmAgent(MmAgentChange::MaxOperationApiFiles(count)),
-                            background,
-                        );
+                        // The box stays the user's until the service takes
+                        // the number (see `max_files_sent`).
+                        self.settling.sent(MAX_FILES_REQUEST);
+                        let entered = self.mmagent_draft.text.clone();
+                        let backend = Arc::clone(&self.backend);
+                        let request =
+                            Request::ChangeMmAgent(MmAgentChange::MaxOperationApiFiles(count));
+                        background.run(Work::Send, move || {
+                            Message::MaxFilesSent(entered, backend.send(&request))
+                        });
                     }
                     Err(message) => {
                         self.mmagent_draft.error = Some(message);
@@ -173,13 +195,9 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use crate::backend::Failure;
-
     use super::super::Page;
     use super::super::tests::{
-        RecordingBackground, RecordingService, answer_sent, app_on, demo_snapshot,
+        RecordingBackground, RecordingService, answer_sent, app_on, deliver, demo_snapshot,
     };
     use super::*;
 
@@ -361,6 +379,61 @@ mod tests {
         assert_eq!(
             app.mmagent_draft.text, "77",
             "(edited): expected the typed text kept | received: {:?}",
+            app.mmagent_draft.text
+        );
+    }
+
+    /// Issue #622: the box forgot it was edited when the number was sent, so
+    /// the load after a refusal wrote the old number over it.
+    #[test]
+    fn a_number_the_service_refuses_stays_in_the_box() {
+        let refusal = Failure::Other("refused".to_owned());
+        let (mut app, _service, background) = on_performance(Err(refusal));
+        app.mmagent_input(MmAgentInput::MaxFilesText("77".to_owned()), &background);
+        app.mmagent_input(MmAgentInput::SaveMaxFiles, &background);
+        answer_sent(&mut app, &background);
+        app.sync_mmagent_draft();
+        assert_eq!(
+            app.mmagent_draft.text, "77",
+            "(refused save, then a load): expected the typed 77 | received: {:?}",
+            app.mmagent_draft.text
+        );
+    }
+
+    #[test]
+    fn a_number_the_service_takes_hands_the_box_back_unless_it_changed_since() {
+        for (typed_since, expected_dirty) in [(None, false), (Some("78"), true)] {
+            let (mut app, _service, background) = on_performance(Ok(()));
+            app.mmagent_input(MmAgentInput::MaxFilesText("77".to_owned()), &background);
+            app.mmagent_input(MmAgentInput::SaveMaxFiles, &background);
+            if let Some(text) = typed_since {
+                app.mmagent_input(MmAgentInput::MaxFilesText(text.to_owned()), &background);
+            }
+            answer_sent(&mut app, &background);
+            assert_eq!(
+                app.mmagent_draft.dirty, expected_dirty,
+                "(77 taken, typed since: {typed_since:?}): expected dirty {expected_dirty} | received: {}",
+                app.mmagent_draft.dirty
+            );
+        }
+    }
+
+    /// The box stayed empty when the status came in after the rest of the
+    /// first load.
+    #[test]
+    fn the_box_is_filled_by_a_status_that_arrives_after_the_rest() {
+        let (mut app, _service, background) = on_performance(Ok(()));
+        app.snapshot = std::mem::take(&mut app.snapshot).without_hardware();
+        app.load(&background);
+        for name in ["load", "hardware"] {
+            for message in background.run_named(name) {
+                deliver(&mut app, message, &background);
+            }
+        }
+        let reported = reported_files(&app).to_string();
+        assert_eq!(
+            app.mmagent_draft.text, reported,
+            "(status in last): expected {reported} in the box | received: {:?}",
             app.mmagent_draft.text
         );
     }
