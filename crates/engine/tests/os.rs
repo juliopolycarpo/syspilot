@@ -349,6 +349,7 @@ fn unused_guid() -> String {
 /// and for a plan that doesn't exist; the contract keeps the two apart.
 #[test]
 fn reading_a_setting_of_a_missing_plan_is_not_found_and_of_a_missing_setting_is_none() {
+    let _turn = one_plan_test_at_a_time();
     let options = WinPowerOptions;
     let missing_plan = unused_guid();
     let error = options

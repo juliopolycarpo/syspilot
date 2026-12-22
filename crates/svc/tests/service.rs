@@ -18,7 +18,9 @@ use syspilot_engine::os::{Hive, RegValue, Registry, Sessions};
 use syspilot_engine::win::{WinRegistry, WinSessions, process_user_sid};
 use syspilot_proto::message::{ErrorCode, Request};
 use syspilot_proto::profile::Profile;
-use syspilot_proto::win::{OwnedHandle, current_process_token_with};
+use syspilot_proto::win::{
+    OwnedHandle, current_process_token, current_process_token_with, token_is_elevated,
+};
 use syspilot_proto::{Client, ClientError, Instance};
 use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::Security::{
@@ -31,12 +33,9 @@ const SCRATCH_ROOT: &str = r"Software\SysPilot-Test";
 const PATIENCE: Duration = Duration::from_secs(20);
 
 fn require_elevation() {
-    // Only an elevated process may write the machine hive.
-    let probe = format!("Probe-{}", std::process::id());
-    let elevated =
-        WinRegistry.write(&Hive::Machine, SCRATCH_ROOT, &probe, &RegValue::from_dword(1)).is_ok();
-    let _ = WinRegistry.delete_value(&Hive::Machine, SCRATCH_ROOT, &probe);
-    let _ = WinRegistry.delete_key_if_empty(&Hive::Machine, SCRATCH_ROOT);
+    let elevated = current_process_token()
+        .and_then(|token| token_is_elevated(&token))
+        .expect("(test environment): expected this process's token to be readable");
     assert!(
         elevated,
         "(test environment): expected an elevated process (the tests install a service) | received: a standard user"
