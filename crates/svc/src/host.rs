@@ -1178,7 +1178,6 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         instance: Instance,
         queue: Arc<EventQueue>,
         fake: FakeOs,
-        /// How often the service looked whether a key exists.
         power: FakePowerOptions,
         hardware: FakeHardware,
         updater: FakeUpdater,
