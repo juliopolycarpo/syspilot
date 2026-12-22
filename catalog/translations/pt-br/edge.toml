@@ -9,6 +9,10 @@
 "Privacy" = "Privacidade"
 "System" = "Sistema"
 "Performance" = "Desempenho"
+"AI features" = "Recursos de IA"
+"Site permissions" = "Permissões de sites"
+"Connections and protection" = "Conexões e proteção"
+"Prompts and menus" = "Avisos e menus"
 
 [[tweak]]
 id = "edge.sync"
@@ -62,6 +66,85 @@ title = "Pedir aos sites que não rastreiem você no Edge"
 summary = "O Edge envia uma solicitação Do Not Track em cada página carregada. Os sites decidem se a respeitam."
 
 [[tweak]]
+id = "edge.third-party-cookies"
+title = "Bloquear cookies de terceiros no Edge"
+summary = "Os sites que você visita não podem deixar outras empresas armazenarem cookies no Edge para reconhecer você em outros lugares."
+side-effects = "Alguns sites não conseguem conectar você por meio de outro site, nem mostrar partes que vêm de outro."
+
+[[tweak]]
+id = "edge.enhanced-security"
+title = "Segurança aprimorada no Edge"
+summary = "Define em quais sites o Edge usa proteção extra contra ataques que exploram o navegador."
+
+[[tweak.choice]]
+key = "balanced"
+label = "Equilibrada"
+effect = "O Edge adiciona a proteção em sites que você não visita com frequência. Alguns deles podem não funcionar."
+
+[[tweak.choice]]
+key = "strict"
+label = "Estrita"
+effect = "O Edge adiciona a proteção em todos os sites. Partes de alguns sites podem não funcionar."
+
+[[tweak]]
+id = "edge.https-only"
+title = "Sempre usar conexões seguras no Edge"
+summary = "O Edge tenta abrir todos os sites por HTTPS, para que outras pessoas na rede não possam ler nem alterar o que você vê."
+side-effects = "O Edge pode perguntar antes de abrir um site sem conexão segura. Se você escolheu o modo estrito no Edge, ele é substituído pelo modo equilibrado."
+
+[[tweak]]
+id = "edge.secure-dns"
+title = "Usar DNS seguro no Edge quando disponível"
+summary = "O Edge criptografa as consultas de endereços de sites se o seu provedor de DNS permitir e, se não, usa as normais."
+side-effects = "Se você configurou o Edge para usar apenas DNS seguro, ele agora pode recorrer às consultas normais."
+
+[[tweak]]
+id = "edge.site-notifications"
+title = "Notificações de sites no Edge"
+summary = "Define se os sites podem mostrar notificações na área de trabalho."
+
+[[tweak.choice]]
+key = "block"
+label = "Bloqueadas"
+effect = "Nenhum site pode mostrar notificações nem pedir permissão para isso."
+
+[[tweak.choice]]
+key = "ask"
+label = "Perguntar sempre"
+effect = "Cada site precisa pedir sua permissão antes."
+
+[[tweak]]
+id = "edge.site-location"
+title = "Acesso à localização por sites no Edge"
+summary = "Define se os sites podem descobrir onde você está."
+
+[[tweak.choice]]
+key = "block"
+label = "Bloqueado"
+effect = "Nenhum site pode obter sua localização, então mapas e buscas de lojas não se centralizam em você."
+
+[[tweak.choice]]
+key = "ask"
+label = "Perguntar sempre"
+effect = "Cada site precisa pedir sua permissão antes."
+
+[[tweak]]
+id = "edge.media-autoplay"
+title = "Vídeos que começam sozinhos no Edge"
+summary = "Define se vídeos e sons em sites podem começar sem um clique."
+side-effects = "As guias que já estão abertas só mudam depois que você as fecha e abre de novo."
+
+[[tweak.choice]]
+key = "limit"
+label = "Limitados"
+effect = "A mídia só começa sozinha em sites onde você costuma reproduzi-la."
+
+[[tweak.choice]]
+key = "allow"
+label = "Permitidos"
+effect = "A mídia pode começar sozinha em todos os sites."
+
+[[tweak]]
 id = "edge.sidebar"
 title = "Barra lateral no Edge"
 summary = "Define se a barra de aplicativos no lado direito da janela do Edge aparece."
@@ -85,6 +168,49 @@ summary = "O que você digita na barra de endereços deixa de mostrar sugestões
 id = "edge.copilot-browser-actions"
 title = "Impedir que o Copilot navegue por você no Edge"
 summary = "O Copilot não pode executar ações de navegação no Edge em seu nome."
+
+[[tweak]]
+id = "edge.local-ai-model"
+title = "Impedir que o Edge baixe seu modelo de IA"
+summary = "O Edge não mantém um modelo de IA no seu disco e exclui o que já baixou."
+side-effects = "Recursos do Edge e de sites que usam o modelo no seu PC param de funcionar."
+
+[[tweak]]
+id = "edge.built-in-ai-apis"
+title = "Impedir que sites usem a IA integrada ao Edge"
+summary = "Os sites não podem usar a IA do Edge, por exemplo para escrever ou resumir textos."
+side-effects = "Recursos de sites que precisam dessa IA param de funcionar."
+
+[[tweak]]
+id = "edge.ai-history-search"
+title = "Desativar a pesquisa com IA no histórico do Edge"
+summary = "A pesquisa no histórico encontra apenas as palavras exatas que você digita."
+
+[[tweak]]
+id = "edge.tab-organization"
+title = "Impedir que o Edge envie suas guias para nomear grupos"
+summary = "O Edge deixa de enviar os endereços e títulos das suas guias à Microsoft para sugerir grupos e nomes."
+side-effects = "O Edge deixa de sugerir nomes para grupos de guias, e algumas opções para agrupar guias semelhantes desaparecem."
+
+[[tweak]]
+id = "edge.ai-themes"
+title = "Desativar temas gerados por IA no Edge"
+summary = "O Edge deixa de oferecer a criação de temas com IA."
+
+[[tweak]]
+id = "edge.remix"
+title = "Remix no Edge"
+summary = "Define se o Edge tem o Remix e o botão dele na barra de ferramentas."
+
+[[tweak.choice]]
+key = "off"
+label = "Desativado"
+effect = "O Remix sai da barra de ferramentas e não pode ser aberto."
+
+[[tweak.choice]]
+key = "pinned"
+label = "Fixado na barra"
+effect = "O Remix fica sempre na barra de ferramentas."
 
 [[tweak]]
 id = "edge.favorites-bar"
@@ -123,9 +249,41 @@ title = "Ocultar links rápidos na nova guia do Edge"
 summary = "Uma nova guia deixa de exibir blocos de sites para abrir, e a caixa de pesquisa nela não sugere mais os sites mais acessados."
 
 [[tweak]]
+id = "edge.default-browser-prompts"
+title = "Impedir que o Edge peça para ser o navegador padrão"
+summary = "O Edge deixa de pedir para ser seu navegador padrão ou para o Bing ser seu mecanismo de pesquisa."
+
+[[tweak]]
+id = "edge.pdf-prompts"
+title = "Impedir que o Edge peça para abrir seus arquivos PDF"
+summary = "O Edge deixa de se sugerir como aplicativo padrão para arquivos PDF."
+side-effects = "Entra em vigor quando o Edge é aberto novamente."
+
+[[tweak]]
+id = "edge.acrobat-button"
+title = "Ocultar o botão do Acrobat no leitor de PDF do Edge"
+summary = "O leitor de PDF deixa de ter um botão que oferece uma assinatura da Adobe."
+
+[[tweak]]
+id = "edge.selection-menu"
+title = "Desativar o menu ao selecionar texto no Edge"
+summary = "Selecionar texto em uma página deixa de abrir um pequeno menu. O clique com o botão direito continua funcionando."
+
+[[tweak]]
+id = "edge.ask-before-close"
+title = "Perguntar antes de fechar várias guias no Edge"
+summary = "O Edge pede confirmação antes de fechar uma janela com mais de uma guia."
+
+[[tweak]]
 id = "edge.search-suggestions"
 title = "Desativar sugestões de pesquisa no Edge"
 summary = "O que você digita na barra de endereços não é mais enviado ao mecanismo de pesquisa para gerar sugestões. Seu histórico e favoritos continuam sendo sugeridos."
+
+[[tweak]]
+id = "edge.trending-suggestions"
+title = "Desativar pesquisas em alta na barra de endereços do Edge"
+summary = "O Edge deixa de listar o que está em alta no Bing quando você seleciona a barra de endereços."
+side-effects = "Entra em vigor quando o Edge é aberto novamente."
 
 [[tweak]]
 id = "edge.error-page-suggestions"
@@ -142,6 +300,11 @@ side-effects = "Entra em vigor quando o Edge é aberto novamente."
 id = "edge.personalization"
 title = "Impedir que a Microsoft use sua navegação no Edge para personalização"
 summary = "A Microsoft deixa de usar sua navegação no Edge para personalizar anúncios, pesquisas, notícias e outros serviços."
+
+[[tweak]]
+id = "edge.windows-search-sharing"
+title = "Manter os dados do Edge fora da pesquisa do Windows"
+summary = "A pesquisa do Windows deixa de encontrar páginas do histórico e dos favoritos do Edge."
 
 [[tweak]]
 id = "edge.feedback"
@@ -211,6 +374,22 @@ label = "Fecha completamente"
 effect = "As extensões e os aplicativos param quando você fecha a última janela. O próprio Edge pode reiniciar em segundo plano se o aumento de inicialização estiver ativado."
 
 [[tweak]]
+id = "edge.open-at-startup"
+title = "Abrir o Edge quando o Windows iniciar"
+summary = "Define se uma janela do Edge abre sozinha quando o Windows inicia."
+side-effects = "Entra em vigor quando o Edge é aberto novamente."
+
+[[tweak.choice]]
+key = "off"
+label = "Nunca"
+effect = "O Edge não abre sozinho nem oferece isso."
+
+[[tweak.choice]]
+key = "on"
+label = "Sempre"
+effect = "O Edge abre sua janela sempre que o Windows inicia."
+
+[[tweak]]
 id = "edge.sleeping-tabs"
 title = "Guias em suspensão no Edge"
 summary = "Define se as guias que você não usa há algum tempo são suspensas."
@@ -224,6 +403,63 @@ effect = "As guias que você não usa são suspensas, economizando tempo de proc
 key = "off"
 label = "Desativado"
 effect = "As guias continuam ativas. O Edge ainda pode suspender algumas quando o PC fica com pouca memória."
+
+[[tweak]]
+id = "edge.sleeping-tabs-timeout"
+title = "Quando o Edge suspende as guias"
+summary = "Define quanto tempo uma guia em segundo plano fica sem uso antes de o Edge suspendê-la."
+side-effects = "Sem efeito enquanto as guias em suspensão estiverem desativadas. Com a economia de energia do Edge ativa, as guias podem ser suspensas antes."
+
+[[tweak.choice]]
+key = "5-minutes"
+label = "Após 5 minutos"
+effect = "As guias são suspensas após 5 minutos sem uso."
+
+[[tweak.choice]]
+key = "15-minutes"
+label = "Após 15 minutos"
+effect = "As guias são suspensas após 15 minutos sem uso."
+
+[[tweak.choice]]
+key = "30-minutes"
+label = "Após 30 minutos"
+effect = "As guias são suspensas após 30 minutos sem uso."
+
+[[tweak.choice]]
+key = "1-hour"
+label = "Após 1 hora"
+effect = "As guias são suspensas após 1 hora sem uso."
+
+[[tweak.choice]]
+key = "3-hours"
+label = "Após 3 horas"
+effect = "As guias são suspensas após 3 horas sem uso."
+
+[[tweak]]
+id = "edge.memory-limit"
+title = "Limite de memória do Edge"
+summary = "Define abaixo de quanta memória o Edge tenta ficar, descarregando guias que você não está usando."
+side-effects = "O Edge ainda pode passar do limite. Uma guia descarregada carrega de novo quando você volta a ela."
+
+[[tweak.choice]]
+key = "2-gb"
+label = "2 GB"
+effect = "O Edge começa a descarregar guias quando usa mais de 2 GB."
+
+[[tweak.choice]]
+key = "4-gb"
+label = "4 GB"
+effect = "O Edge começa a descarregar guias quando usa mais de 4 GB."
+
+[[tweak.choice]]
+key = "8-gb"
+label = "8 GB"
+effect = "O Edge começa a descarregar guias quando usa mais de 8 GB."
+
+[[tweak.choice]]
+key = "16-gb"
+label = "16 GB"
+effect = "O Edge começa a descarregar guias quando usa mais de 16 GB."
 
 [[tweak]]
 id = "edge.efficiency-mode"

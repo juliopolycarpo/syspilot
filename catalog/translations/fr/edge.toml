@@ -9,6 +9,10 @@
 "Privacy" = "Confidentialité"
 "System" = "Système"
 "Performance" = "Performances"
+"AI features" = "Fonctionnalités d'IA"
+"Site permissions" = "Autorisations des sites"
+"Connections and protection" = "Connexions et protection"
+"Prompts and menus" = "Invites et menus"
 
 [[tweak]]
 id = "edge.sync"
@@ -62,6 +66,85 @@ title = "Demander aux sites de ne pas vous suivre dans Edge"
 summary = "Edge envoie une demande Do Not Track avec chaque page qu'il charge. Les sites décident de la respecter ou non."
 
 [[tweak]]
+id = "edge.third-party-cookies"
+title = "Bloquer les cookies tiers dans Edge"
+summary = "Les sites que vous visitez ne peuvent pas laisser d'autres entreprises stocker des cookies dans Edge pour vous reconnaître ailleurs."
+side-effects = "Certains sites ne peuvent pas vous connecter par l'intermédiaire d'un autre site, ni afficher les parties qui en proviennent."
+
+[[tweak]]
+id = "edge.enhanced-security"
+title = "Sécurité renforcée dans Edge"
+summary = "Détermine sur quels sites Edge utilise une protection supplémentaire contre les attaques qui exploitent le navigateur."
+
+[[tweak.choice]]
+key = "balanced"
+label = "Équilibré"
+effect = "Edge ajoute la protection sur les sites que vous visitez rarement. Certains peuvent ne pas fonctionner."
+
+[[tweak.choice]]
+key = "strict"
+label = "Strict"
+effect = "Edge ajoute la protection sur tous les sites. Des parties de certains sites peuvent ne pas fonctionner."
+
+[[tweak]]
+id = "edge.https-only"
+title = "Toujours utiliser des connexions sécurisées dans Edge"
+summary = "Edge essaie d'ouvrir tous les sites en HTTPS, pour que personne sur le réseau ne puisse lire ou modifier ce que vous voyez."
+side-effects = "Edge peut demander confirmation avant d'ouvrir un site sans connexion sécurisée. Si vous avez choisi le mode strict dans Edge, il est remplacé par le mode équilibré."
+
+[[tweak]]
+id = "edge.secure-dns"
+title = "Utiliser un DNS sécurisé dans Edge s'il est disponible"
+summary = "Edge chiffre ses recherches d'adresses de sites si votre fournisseur DNS le permet, et utilise sinon les recherches normales."
+side-effects = "Si vous avez configuré Edge pour n'utiliser qu'un DNS sécurisé, il peut désormais recourir aux recherches normales."
+
+[[tweak]]
+id = "edge.site-notifications"
+title = "Notifications des sites dans Edge"
+summary = "Détermine si les sites peuvent afficher des notifications sur le bureau."
+
+[[tweak.choice]]
+key = "block"
+label = "Bloquées"
+effect = "Aucun site ne peut afficher de notifications ni le demander."
+
+[[tweak.choice]]
+key = "ask"
+label = "Toujours demander"
+effect = "Chaque site doit d'abord vous demander l'autorisation."
+
+[[tweak]]
+id = "edge.site-location"
+title = "Accès des sites à la position dans Edge"
+summary = "Détermine si les sites peuvent savoir où vous êtes."
+
+[[tweak.choice]]
+key = "block"
+label = "Bloqué"
+effect = "Aucun site ne peut obtenir votre position, donc les cartes et les recherches de magasins ne se centrent pas sur vous."
+
+[[tweak.choice]]
+key = "ask"
+label = "Toujours demander"
+effect = "Chaque site doit d'abord vous demander l'autorisation."
+
+[[tweak]]
+id = "edge.media-autoplay"
+title = "Vidéos à lecture automatique dans Edge"
+summary = "Détermine si la vidéo et le son des sites peuvent démarrer sans clic."
+side-effects = "Les onglets déjà ouverts ne changent qu'après avoir été fermés puis rouverts."
+
+[[tweak.choice]]
+key = "limit"
+label = "Limitées"
+effect = "La lecture démarre d'elle-même uniquement sur les sites où vous lancez souvent des vidéos ou du son."
+
+[[tweak.choice]]
+key = "allow"
+label = "Autorisées"
+effect = "La lecture peut démarrer d'elle-même sur tous les sites."
+
+[[tweak]]
 id = "edge.sidebar"
 title = "Barre latérale d'Edge"
 summary = "Détermine si la barre d'applications sur le côté droit de la fenêtre d'Edge est présente."
@@ -85,6 +168,49 @@ summary = "Ce que vous tapez dans la barre d'adresse ne fait plus apparaître de
 id = "edge.copilot-browser-actions"
 title = "Empêcher Copilot de naviguer à votre place dans Edge"
 summary = "Copilot ne peut pas effectuer d'actions de navigation dans Edge en votre nom."
+
+[[tweak]]
+id = "edge.local-ai-model"
+title = "Empêcher Edge de télécharger son modèle d'IA"
+summary = "Edge ne garde pas de modèle d'IA sur votre disque et supprime celui qu'il a déjà téléchargé."
+side-effects = "Les fonctionnalités d'Edge et des sites qui utilisent le modèle sur votre PC cessent de fonctionner."
+
+[[tweak]]
+id = "edge.built-in-ai-apis"
+title = "Empêcher les sites d'utiliser l'IA intégrée à Edge"
+summary = "Les sites ne peuvent pas utiliser l'IA d'Edge, par exemple pour écrire ou résumer du texte."
+side-effects = "Les fonctionnalités des sites qui ont besoin de cette IA cessent de fonctionner."
+
+[[tweak]]
+id = "edge.ai-history-search"
+title = "Désactiver la recherche par IA dans l'historique d'Edge"
+summary = "La recherche dans l'historique ne trouve que les mots exacts que vous tapez."
+
+[[tweak]]
+id = "edge.tab-organization"
+title = "Empêcher Edge d'envoyer vos onglets pour nommer les groupes"
+summary = "Edge n'envoie plus à Microsoft les adresses et les titres de vos onglets pour suggérer des groupes et leurs noms."
+side-effects = "Edge ne suggère plus de noms pour les groupes d'onglets, et certaines options pour regrouper les onglets similaires disparaissent."
+
+[[tweak]]
+id = "edge.ai-themes"
+title = "Désactiver les thèmes générés par IA dans Edge"
+summary = "Edge ne propose plus de créer des thèmes avec l'IA."
+
+[[tweak]]
+id = "edge.remix"
+title = "Remix dans Edge"
+summary = "Détermine si Edge a Remix et son bouton dans la barre d'outils."
+
+[[tweak.choice]]
+key = "off"
+label = "Désactivé"
+effect = "Remix disparaît de la barre d'outils et ne peut pas être ouvert."
+
+[[tweak.choice]]
+key = "pinned"
+label = "Épinglé à la barre d'outils"
+effect = "Remix est toujours dans la barre d'outils."
 
 [[tweak]]
 id = "edge.favorites-bar"
@@ -123,9 +249,41 @@ title = "Masquer les liens rapides sur la page Nouvel onglet d'Edge"
 summary = "Un nouvel onglet n'affiche plus de vignettes de sites à ouvrir, et sa zone de recherche ne suggère plus les sites les plus visités."
 
 [[tweak]]
+id = "edge.default-browser-prompts"
+title = "Empêcher Edge de demander à être le navigateur par défaut"
+summary = "Edge ne vous demande plus d'en faire votre navigateur par défaut, ni de faire de Bing votre moteur de recherche."
+
+[[tweak]]
+id = "edge.pdf-prompts"
+title = "Empêcher Edge de demander à ouvrir vos fichiers PDF"
+summary = "Edge ne se propose plus comme application par défaut pour les fichiers PDF."
+side-effects = "Prend effet à la prochaine ouverture d'Edge."
+
+[[tweak]]
+id = "edge.acrobat-button"
+title = "Masquer le bouton Acrobat dans le lecteur PDF d'Edge"
+summary = "Le lecteur PDF n'a plus de bouton qui propose un abonnement Adobe."
+
+[[tweak]]
+id = "edge.selection-menu"
+title = "Désactiver le menu sur le texte sélectionné dans Edge"
+summary = "Sélectionner du texte sur une page n'ouvre plus de petit menu. Le clic droit fonctionne toujours."
+
+[[tweak]]
+id = "edge.ask-before-close"
+title = "Demander avant de fermer plusieurs onglets dans Edge"
+summary = "Edge vous demande confirmation avant de fermer une fenêtre qui contient plusieurs onglets."
+
+[[tweak]]
 id = "edge.search-suggestions"
 title = "Désactiver les suggestions de recherche dans Edge"
 summary = "Ce que vous tapez dans la barre d'adresse n'est plus envoyé au moteur de recherche pour obtenir des suggestions. Votre historique et vos favoris sont toujours suggérés."
+
+[[tweak]]
+id = "edge.trending-suggestions"
+title = "Désactiver les tendances dans la barre d'adresse d'Edge"
+summary = "Edge n'affiche plus les tendances de Bing quand vous sélectionnez la barre d'adresse."
+side-effects = "Prend effet à la prochaine ouverture d'Edge."
 
 [[tweak]]
 id = "edge.error-page-suggestions"
@@ -142,6 +300,11 @@ side-effects = "Prend effet à la prochaine ouverture d'Edge."
 id = "edge.personalization"
 title = "Empêcher Microsoft de personnaliser ses services à partir de votre navigation dans Edge"
 summary = "Microsoft n'utilise plus ce que vous consultez dans Edge pour personnaliser les publicités, la recherche, les actualités et ses autres services."
+
+[[tweak]]
+id = "edge.windows-search-sharing"
+title = "Garder les données d'Edge hors de la recherche Windows"
+summary = "La recherche Windows ne trouve plus les pages de l'historique et des favoris d'Edge."
 
 [[tweak]]
 id = "edge.feedback"
@@ -211,6 +374,22 @@ label = "Se ferme complètement"
 effect = "Les extensions et applications s'arrêtent à la fermeture de la dernière fenêtre. Edge peut redémarrer en arrière-plan si l'optimisation du démarrage est activée."
 
 [[tweak]]
+id = "edge.open-at-startup"
+title = "Ouvrir Edge au démarrage de Windows"
+summary = "Détermine si une fenêtre d'Edge s'ouvre d'elle-même au démarrage de Windows."
+side-effects = "Prend effet à la prochaine ouverture d'Edge."
+
+[[tweak.choice]]
+key = "off"
+label = "Jamais"
+effect = "Edge ne s'ouvre pas de lui-même et ne le propose pas."
+
+[[tweak.choice]]
+key = "on"
+label = "Toujours"
+effect = "Edge ouvre sa fenêtre à chaque démarrage de Windows."
+
+[[tweak]]
 id = "edge.sleeping-tabs"
 title = "Onglets en veille dans Edge"
 summary = "Détermine si les onglets que vous n'avez pas utilisés depuis un moment sont mis en veille."
@@ -224,6 +403,63 @@ effect = "Les onglets que vous n'utilisez pas sont mis en veille, ce qui économ
 key = "off"
 label = "Désactivé"
 effect = "Les onglets restent actifs. Edge peut encore en mettre en veille quand le PC manque de mémoire."
+
+[[tweak]]
+id = "edge.sleeping-tabs-timeout"
+title = "Quand Edge met les onglets en veille"
+summary = "Détermine au bout de combien de temps sans utilisation Edge met en veille un onglet en arrière-plan."
+side-effects = "Sans effet tant que les onglets en veille sont désactivés. Quand l'économiseur d'énergie d'Edge est actif, les onglets peuvent être mis en veille plus tôt."
+
+[[tweak.choice]]
+key = "5-minutes"
+label = "Après 5 minutes"
+effect = "Les onglets sont mis en veille après 5 minutes sans utilisation."
+
+[[tweak.choice]]
+key = "15-minutes"
+label = "Après 15 minutes"
+effect = "Les onglets sont mis en veille après 15 minutes sans utilisation."
+
+[[tweak.choice]]
+key = "30-minutes"
+label = "Après 30 minutes"
+effect = "Les onglets sont mis en veille après 30 minutes sans utilisation."
+
+[[tweak.choice]]
+key = "1-hour"
+label = "Après 1 heure"
+effect = "Les onglets sont mis en veille après 1 heure sans utilisation."
+
+[[tweak.choice]]
+key = "3-hours"
+label = "Après 3 heures"
+effect = "Les onglets sont mis en veille après 3 heures sans utilisation."
+
+[[tweak]]
+id = "edge.memory-limit"
+title = "Limite de mémoire d'Edge"
+summary = "Détermine sous quelle quantité de mémoire Edge essaie de rester, en déchargeant les onglets que vous n'utilisez pas."
+side-effects = "Edge peut quand même dépasser la limite. Un onglet déchargé se recharge quand vous y revenez."
+
+[[tweak.choice]]
+key = "2-gb"
+label = "2 Go"
+effect = "Edge commence à décharger des onglets quand il utilise plus de 2 Go."
+
+[[tweak.choice]]
+key = "4-gb"
+label = "4 Go"
+effect = "Edge commence à décharger des onglets quand il utilise plus de 4 Go."
+
+[[tweak.choice]]
+key = "8-gb"
+label = "8 Go"
+effect = "Edge commence à décharger des onglets quand il utilise plus de 8 Go."
+
+[[tweak.choice]]
+key = "16-gb"
+label = "16 Go"
+effect = "Edge commence à décharger des onglets quand il utilise plus de 16 Go."
 
 [[tweak]]
 id = "edge.efficiency-mode"

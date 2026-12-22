@@ -42,6 +42,7 @@ const MAX_TITLE_CHARS: usize = 60;
 /// alphabetical order and drop a word once no title uses it; a test checks
 /// both.
 const PROPER_NOUNS: &[&str] = &[
+    "Acrobat",
     "Assistance",
     "AutoPlay",
     "AutoRun",

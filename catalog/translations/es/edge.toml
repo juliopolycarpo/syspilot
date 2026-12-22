@@ -9,6 +9,10 @@
 "Privacy" = "Privacidad"
 "System" = "Sistema"
 "Performance" = "Rendimiento"
+"AI features" = "Funciones de IA"
+"Site permissions" = "Permisos de sitios"
+"Connections and protection" = "Conexiones y protección"
+"Prompts and menus" = "Avisos y menús"
 
 [[tweak]]
 id = "edge.sync"
@@ -62,6 +66,85 @@ title = "Pedir a los sitios que no te rastreen en Edge"
 summary = "Edge envía una solicitud de no seguimiento (Do Not Track) con cada página que carga. Cada sitio decide si la respeta."
 
 [[tweak]]
+id = "edge.third-party-cookies"
+title = "Bloquear las cookies de terceros en Edge"
+summary = "Los sitios que visitas no pueden dejar que otras empresas guarden cookies en Edge para reconocerte en otros lugares."
+side-effects = "Algunos sitios no pueden iniciar tu sesión a través de otro sitio ni mostrar partes que vienen de otro."
+
+[[tweak]]
+id = "edge.enhanced-security"
+title = "Seguridad mejorada en Edge"
+summary = "Decide en qué sitios usa Edge protección adicional contra ataques que aprovechan fallos del navegador."
+
+[[tweak.choice]]
+key = "balanced"
+label = "Equilibrada"
+effect = "Edge añade la protección en los sitios que no visitas a menudo. Algunos podrían no funcionar."
+
+[[tweak.choice]]
+key = "strict"
+label = "Estricta"
+effect = "Edge añade la protección en todos los sitios. Partes de algunos sitios podrían no funcionar."
+
+[[tweak]]
+id = "edge.https-only"
+title = "Usar siempre conexiones seguras en Edge"
+summary = "Edge intenta abrir todos los sitios mediante HTTPS, para que otras personas de la red no puedan leer ni cambiar lo que ves."
+side-effects = "Edge puede preguntar antes de abrir un sitio que no tiene conexión segura. Si elegiste el modo estricto en Edge, se sustituye por el equilibrado."
+
+[[tweak]]
+id = "edge.secure-dns"
+title = "Usar DNS seguro en Edge cuando esté disponible"
+summary = "Edge cifra sus consultas de direcciones de sitios si tu proveedor de DNS lo admite y, si no, usa las normales."
+side-effects = "Si configuraste Edge para usar solo DNS seguro, ahora puede recurrir a las consultas normales."
+
+[[tweak]]
+id = "edge.site-notifications"
+title = "Notificaciones de sitios en Edge"
+summary = "Decide si los sitios pueden mostrar notificaciones en el escritorio."
+
+[[tweak.choice]]
+key = "block"
+label = "Bloqueadas"
+effect = "Ningún sitio puede mostrar notificaciones ni pedirlo."
+
+[[tweak.choice]]
+key = "ask"
+label = "Preguntar siempre"
+effect = "Cada sitio tiene que pedirte permiso antes."
+
+[[tweak]]
+id = "edge.site-location"
+title = "Acceso a la ubicación para sitios en Edge"
+summary = "Decide si los sitios pueden saber dónde estás."
+
+[[tweak.choice]]
+key = "block"
+label = "Bloqueado"
+effect = "Ningún sitio puede obtener tu ubicación, así que los mapas y los buscadores de tiendas no se centran en ti."
+
+[[tweak.choice]]
+key = "ask"
+label = "Preguntar siempre"
+effect = "Cada sitio tiene que pedirte permiso antes."
+
+[[tweak]]
+id = "edge.media-autoplay"
+title = "Vídeos que se reproducen solos en Edge"
+summary = "Decide si el vídeo y el sonido de los sitios pueden empezar sin un clic."
+side-effects = "Las pestañas que ya están abiertas solo cambian cuando las cierras y las vuelves a abrir."
+
+[[tweak.choice]]
+key = "limit"
+label = "Limitados"
+effect = "El contenido multimedia se reproduce automáticamente solo en los sitios donde sueles reproducirlo."
+
+[[tweak.choice]]
+key = "allow"
+label = "Permitidos"
+effect = "El contenido multimedia puede reproducirse automáticamente en todos los sitios."
+
+[[tweak]]
 id = "edge.sidebar"
 title = "Barra lateral de Edge"
 summary = "Decide si aparece la barra de aplicaciones del lado derecho de la ventana de Edge."
@@ -85,6 +168,49 @@ summary = "Lo que escribes en la barra de direcciones ya no muestra sugerencias 
 id = "edge.copilot-browser-actions"
 title = "Impedir que Copilot navegue por ti en Edge"
 summary = "Copilot no puede realizar acciones de navegación en Edge en tu nombre."
+
+[[tweak]]
+id = "edge.local-ai-model"
+title = "Impedir que Edge descargue su modelo de IA"
+summary = "Edge no guarda un modelo de IA en tu disco y elimina el que ya descargó."
+side-effects = "Las funciones de Edge y de los sitios que usan el modelo en tu PC dejan de funcionar."
+
+[[tweak]]
+id = "edge.built-in-ai-apis"
+title = "Impedir que los sitios usen la IA integrada en Edge"
+summary = "Los sitios no pueden usar la IA de Edge, por ejemplo para escribir o resumir textos."
+side-effects = "Las funciones de los sitios que necesitan esta IA dejan de funcionar."
+
+[[tweak]]
+id = "edge.ai-history-search"
+title = "Desactivar la búsqueda con IA en el historial de Edge"
+summary = "La búsqueda en el historial encuentra solo las palabras exactas que escribes."
+
+[[tweak]]
+id = "edge.tab-organization"
+title = "Impedir que Edge envíe tus pestañas para nombrar grupos"
+summary = "Edge deja de enviar a Microsoft las direcciones y los títulos de tus pestañas para sugerir grupos y sus nombres."
+side-effects = "Edge ya no sugiere nombres para los grupos de pestañas, y desaparecen algunas opciones para agrupar pestañas similares."
+
+[[tweak]]
+id = "edge.ai-themes"
+title = "Desactivar los temas generados por IA en Edge"
+summary = "Edge ya no ofrece crear temas con IA."
+
+[[tweak]]
+id = "edge.remix"
+title = "Remix en Edge"
+summary = "Decide si Edge tiene Remix y su botón en la barra de herramientas."
+
+[[tweak.choice]]
+key = "off"
+label = "Desactivado"
+effect = "Remix desaparece de la barra de herramientas y no se puede abrir."
+
+[[tweak.choice]]
+key = "pinned"
+label = "Anclado a la barra"
+effect = "Remix está siempre en la barra de herramientas."
 
 [[tweak]]
 id = "edge.favorites-bar"
@@ -123,9 +249,41 @@ title = "Ocultar los vínculos rápidos en la página de nueva pestaña de Edge"
 summary = "Una nueva pestaña ya no muestra mosaicos de sitios para abrir, y su cuadro de búsqueda ya no sugiere los sitios principales."
 
 [[tweak]]
+id = "edge.default-browser-prompts"
+title = "Impedir que Edge pida ser el navegador predeterminado"
+summary = "Edge ya no te pide ser tu navegador predeterminado ni que Bing sea tu motor de búsqueda."
+
+[[tweak]]
+id = "edge.pdf-prompts"
+title = "Impedir que Edge pida abrir tus archivos PDF"
+summary = "Edge ya no se sugiere como aplicación predeterminada para los archivos PDF."
+side-effects = "Se aplica cuando Edge se vuelve a abrir."
+
+[[tweak]]
+id = "edge.acrobat-button"
+title = "Ocultar el botón de Acrobat en el lector de PDF de Edge"
+summary = "El lector de PDF ya no tiene un botón que ofrece una suscripción de Adobe."
+
+[[tweak]]
+id = "edge.selection-menu"
+title = "Desactivar el menú al seleccionar texto en Edge"
+summary = "Seleccionar texto en una página ya no abre un pequeño menú. El clic derecho sigue funcionando."
+
+[[tweak]]
+id = "edge.ask-before-close"
+title = "Preguntar antes de cerrar varias pestañas en Edge"
+summary = "Edge te pide confirmación antes de cerrar una ventana con más de una pestaña."
+
+[[tweak]]
 id = "edge.search-suggestions"
 title = "Desactivar las sugerencias de búsqueda en Edge"
 summary = "Lo que escribes en la barra de direcciones ya no se envía al motor de búsqueda para obtener sugerencias. Tu historial y tus favoritos se siguen sugiriendo."
+
+[[tweak]]
+id = "edge.trending-suggestions"
+title = "Desactivar las tendencias en la barra de direcciones de Edge"
+summary = "Edge ya no muestra las tendencias de Bing cuando seleccionas la barra de direcciones."
+side-effects = "Se aplica cuando Edge se vuelve a abrir."
 
 [[tweak]]
 id = "edge.error-page-suggestions"
@@ -142,6 +300,11 @@ side-effects = "Se aplica cuando Edge se vuelve a abrir."
 id = "edge.personalization"
 title = "Impedir que Microsoft use tu navegación en Edge para personalizar"
 summary = "Microsoft ya no usa tu historial de navegación de Edge para personalizar anuncios, búsquedas, noticias y sus demás servicios."
+
+[[tweak]]
+id = "edge.windows-search-sharing"
+title = "Mantener los datos de Edge fuera de la búsqueda de Windows"
+summary = "La búsqueda de Windows ya no encuentra páginas del historial ni de los favoritos de Edge."
 
 [[tweak]]
 id = "edge.feedback"
@@ -211,6 +374,22 @@ label = "Se cierra por completo"
 effect = "Las extensiones y aplicaciones se detienen al cerrar la última ventana. Edge puede volver a iniciarse en segundo plano si el aumento de inicio está activado."
 
 [[tweak]]
+id = "edge.open-at-startup"
+title = "Abrir Edge al iniciar Windows"
+summary = "Decide si se abre sola una ventana de Edge cuando se inicia Windows."
+side-effects = "Se aplica cuando Edge se vuelve a abrir."
+
+[[tweak.choice]]
+key = "off"
+label = "Nunca"
+effect = "Edge no se abre solo ni lo ofrece."
+
+[[tweak.choice]]
+key = "on"
+label = "Siempre"
+effect = "Edge abre su ventana cada vez que se inicia Windows."
+
+[[tweak]]
 id = "edge.sleeping-tabs"
 title = "Pestañas en suspensión en Edge"
 summary = "Decide si se suspenden las pestañas que no has usado durante un tiempo."
@@ -224,6 +403,63 @@ effect = "Las pestañas que no usas se suspenden, lo que ahorra tiempo de proces
 key = "off"
 label = "Desactivado"
 effect = "Las pestañas siguen activas. Edge aún puede suspender algunas cuando el PC se queda con poca memoria."
+
+[[tweak]]
+id = "edge.sleeping-tabs-timeout"
+title = "Cuándo suspende Edge las pestañas"
+summary = "Decide cuánto tiempo pasa sin usarse una pestaña en segundo plano antes de que Edge la suspenda."
+side-effects = "No tiene efecto mientras las pestañas en suspensión estén desactivadas. Con el ahorro de energía de Edge activo, las pestañas pueden suspenderse antes."
+
+[[tweak.choice]]
+key = "5-minutes"
+label = "Tras 5 minutos"
+effect = "Las pestañas se suspenden tras 5 minutos sin usarse."
+
+[[tweak.choice]]
+key = "15-minutes"
+label = "Tras 15 minutos"
+effect = "Las pestañas se suspenden tras 15 minutos sin usarse."
+
+[[tweak.choice]]
+key = "30-minutes"
+label = "Tras 30 minutos"
+effect = "Las pestañas se suspenden tras 30 minutos sin usarse."
+
+[[tweak.choice]]
+key = "1-hour"
+label = "Tras 1 hora"
+effect = "Las pestañas se suspenden tras 1 hora sin usarse."
+
+[[tweak.choice]]
+key = "3-hours"
+label = "Tras 3 horas"
+effect = "Las pestañas se suspenden tras 3 horas sin usarse."
+
+[[tweak]]
+id = "edge.memory-limit"
+title = "Límite de memoria de Edge"
+summary = "Decide por debajo de cuánta memoria intenta mantenerse Edge, descartando las pestañas que no estás usando."
+side-effects = "Edge aún puede superar el límite. Una pestaña descartada se vuelve a cargar cuando vuelves a ella."
+
+[[tweak.choice]]
+key = "2-gb"
+label = "2 GB"
+effect = "Edge empieza a descartar pestañas cuando usa más de 2 GB."
+
+[[tweak.choice]]
+key = "4-gb"
+label = "4 GB"
+effect = "Edge empieza a descartar pestañas cuando usa más de 4 GB."
+
+[[tweak.choice]]
+key = "8-gb"
+label = "8 GB"
+effect = "Edge empieza a descartar pestañas cuando usa más de 8 GB."
+
+[[tweak.choice]]
+key = "16-gb"
+label = "16 GB"
+effect = "Edge empieza a descartar pestañas cuando usa más de 16 GB."
 
 [[tweak]]
 id = "edge.efficiency-mode"
