@@ -9,8 +9,10 @@ use std::ptr;
 use std::time::{Duration, Instant};
 use std::{fs, io};
 
+use syspilot_engine::StateStore;
+use syspilot_engine::enforcer::REJECTED_APPLIED_STATE_NAME;
 use syspilot_engine::win::{self, ScHandle};
-use syspilot_proto::message::{Request, Response};
+use syspilot_proto::message::{Request, Response, StatusProblem};
 use syspilot_proto::profile::Profile;
 use syspilot_proto::tuning::TuneJob;
 use syspilot_proto::win::{OwnedHandle, last_error_code, os_build, wide};
@@ -326,14 +328,13 @@ fn process_restore_note(restored: Result<(), String>) -> Option<String> {
     })
 }
 
-/// Puts back everything the service changed. Returns how many settings
-/// could not be restored now, the note for process settings that couldn't
-/// be, and the job that puts tuned devices back to their defaults, which is
-/// the caller's to run.
+/// Puts every changed setting back. Returns a note for each thing that
+/// wasn't, and the job that puts tuned devices back to their defaults, which
+/// is the caller's to run.
 fn revert_everything(
     instance: &Instance,
     data: &DataDir,
-) -> Result<(usize, Option<String>, Option<TuneJob>), String> {
+) -> Result<(Vec<String>, Option<TuneJob>), String> {
     let catalog = catalog::builtin().map_err(|error| format!("built-in catalog: {error}"))?;
     let store = FileStore::new(data.clone());
     let processes = process_restore_note(
@@ -344,10 +345,18 @@ fn revert_everything(
     let power = Box::new(win::WinPowerOptions);
     // So are the time and language settings; this core starts no job.
     let region = RegionKeeper::new(Box::new(win::WinTimeAndLanguage), Box::new(NoRegionRunner));
-    let mut core = Core::new(win::os(), power, region, store, catalog, os_build(), false);
+    let mut core = Core::new(win::os(), power, region, store.clone(), catalog, os_build(), false);
     let tuning = crate::tuning::reset_job(&core.profile().tuning);
+    // Asked before the change below, which replaces the profile.
+    let unknown_tuning = unknown_tuning_note(&core.problems());
     match core.handle(Request::SetProfile(Profile::default()), true).0 {
-        Response::Ok => Ok((core.enforcer().pending_reverts(), processes, tuning)),
+        Response::Ok => {
+            let enforcer = core.enforcer();
+            let pending = pending_note(enforcer.pending_reverts());
+            let unknown = unknown_originals_note(enforcer.originals_unread(), &store);
+            let notes = [processes, pending, unknown, unknown_tuning];
+            Ok((notes.into_iter().flatten().collect(), tuning))
+        }
         Response::Refused(error) => {
             Err(format!("restore the settings of {}: {error}", instance.name()))
         }
@@ -507,8 +516,8 @@ pub fn uninstall(
         // Only act on state from a directory nobody else could have written.
         match data.secure() {
             Ok(()) => {
-                let (pending, processes, tuning) = revert_everything(instance, &data)?;
-                notes.extend(processes);
+                let (not_put_back, tuning) = revert_everything(instance, &data)?;
+                notes.extend(not_put_back);
                 // The values would otherwise stay until the next restart of
                 // the machine or the driver.
                 if let Some(Err(problem)) = tuning.map(crate::tuning::run_and_wait) {
@@ -517,7 +526,6 @@ pub fn uninstall(
                          They last until the machine restarts."
                     ));
                 }
-                notes.extend(pending_note(pending));
             }
             Err(problem) => notes.push(format!("Settings weren't put back. {problem}")),
         }
@@ -562,6 +570,30 @@ fn pending_note(pending: usize) -> Option<String> {
     }
 }
 
+/// The note for settings nobody can put back because their original values
+/// aren't known: `applied.toml` is `unread`, or a damaged one was set aside,
+/// now or by an earlier start. They would otherwise count as put back.
+fn unknown_originals_note(unread: bool, store: &impl StateStore) -> Option<String> {
+    // One that can't be read is there too.
+    let set_aside = store.read(REJECTED_APPLIED_STATE_NAME) != Ok(None);
+    (unread || set_aside).then(|| {
+        "Some original values couldn't be read, so settings SysPilot changed may stay changed."
+            .to_owned()
+    })
+}
+
+/// The note for tuned devices nobody can put back because the profile that
+/// names them was damaged and set aside.
+fn unknown_tuning_note(problems: &[StatusProblem]) -> Option<String> {
+    problems.iter().any(|problem| matches!(problem, StatusProblem::ProfileSetAside { .. })).then(
+        || {
+            "The saved profile couldn't be read, so tuning values may last until the machine \
+             restarts."
+                .to_owned()
+        },
+    )
+}
+
 /// The first line of what `uninstall` reports. It says the settings were
 /// put back only when `all_put_back`: otherwise the notes after it say
 /// what wasn't.
@@ -577,6 +609,7 @@ fn uninstall_summary(removed_service: bool, keep_tweaks: bool, all_put_back: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use syspilot_engine::store::MemoryStateStore;
 
     /// Regression test: the summary said "settings restored" above the
     /// notes that said some weren't.
@@ -608,6 +641,45 @@ mod tests {
             three.starts_with("3 settings couldn't") && three.contains("they belong"),
             "{three}"
         );
+    }
+
+    /// Regression test: with the originals unread or set aside nothing was
+    /// put back or pending, and the summary said everything was put back.
+    #[test]
+    fn unknown_originals_are_a_note() {
+        let store = MemoryStateStore::default();
+        assert_eq!(unknown_originals_note(false, &store), None, "(all known): expected no note");
+
+        let expected = "may stay changed";
+        let unread = unknown_originals_note(true, &store);
+        assert!(
+            unread.as_deref().is_some_and(|note| note.contains(expected)),
+            "(applied.toml unread): expected a note with {expected:?} | received: {unread:?}"
+        );
+        store.save_bytes(REJECTED_APPLIED_STATE_NAME, b"damaged");
+        let aside = unknown_originals_note(false, &store);
+        assert!(
+            aside.as_deref().is_some_and(|note| note.contains(expected)),
+            "(applied.toml set aside): expected a note with {expected:?} | received: {aside:?}"
+        );
+    }
+
+    /// Regression test: with a damaged profile no device was known to be
+    /// tuned, and the summary said everything was put back.
+    #[test]
+    fn a_profile_set_aside_is_a_note_about_tuning() {
+        let detail = || "damaged".to_owned();
+        let aside = StatusProblem::ProfileSetAside {
+            kept: "profile.rejected.toml".into(),
+            detail: detail(),
+        };
+        let note = unknown_tuning_note(&[aside]);
+        assert!(
+            note.as_deref().is_some_and(|note| note.contains("tuning values")),
+            "(profile set aside): expected a note about tuning | received: {note:?}"
+        );
+        let other = StatusProblem::NotSaved { detail: detail() };
+        assert_eq!(unknown_tuning_note(&[other]), None, "(another problem): expected no note");
     }
 
     /// Regression test: a process restoration that failed stopped the
