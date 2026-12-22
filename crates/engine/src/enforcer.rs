@@ -3791,6 +3791,24 @@ mod tests {
         fixture.assert_ac(BALANCED, "balanced", 5);
     }
 
+    /// The window is between two reads of one pass, so the write is called here
+    /// with the plan already gone.
+    #[test]
+    fn a_plan_deleted_before_its_value_is_written_again_leaves_no_failure() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        let position = fixture
+            .enforcer
+            .applied
+            .iter()
+            .position(|unit| unit.plan.as_deref() == Some(SAVER))
+            .expect("(units): expected one for the plan saver");
+        fixture.fake.power.delete_plan(SAVER).unwrap();
+        fixture.enforcer.write_again_if_different(position);
+
+        assert_eq!(failed_lines(&fixture.enforcer), Vec::<String>::new(), "(history)");
+    }
+
     /// A plan that is still there keeps its problem.
     #[test]
     fn a_plan_that_cannot_be_read_but_is_listed_still_says_so() {
