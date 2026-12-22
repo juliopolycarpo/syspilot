@@ -308,11 +308,10 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     /// Lets the `MMAgent` settings react to `trigger`.
     pub fn mmagent_trigger(&mut self, trigger: MmAgentTrigger) -> Effects {
         let before = self.mmagent.status();
-        let events = self.mmagent.trigger(&self.profile.mmagent, trigger);
-        let states = self.note_mmagent_events(events);
+        self.mmagent.trigger(&self.profile.mmagent, trigger);
         // A trigger that started nothing (keeping off, held back, the
         // keeper's own write) leaves the status as it was.
-        Effects { mmagent: self.mmagent.status() != before, states, ..Effects::default() }
+        Effects { mmagent: self.mmagent.status() != before, ..Effects::default() }
     }
 
     /// Takes in how an `MMAgent` job ended.
@@ -796,8 +795,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                             // Windows gets the change but the profile
                             // doesn't: put the kept settings back now, as
                             // the user's, as the power settings do.
-                            let events = self.mmagent.apply_again(&self.profile.mmagent);
-                            effects.states |= self.note_mmagent_events(events);
+                            self.mmagent.trigger(&self.profile.mmagent, MmAgentTrigger::ApplyAgain);
                         }
                         response
                     }
@@ -805,9 +803,8 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                 }
             }
             Request::ApplyMmAgent => {
-                let events = self.mmagent.apply_again(&self.profile.mmagent);
+                self.mmagent.trigger(&self.profile.mmagent, MmAgentTrigger::ApplyAgain);
                 effects.mmagent = true;
-                effects.states |= self.note_mmagent_events(events);
                 Response::Ok
             }
             Request::RefreshMmAgent => {
@@ -1027,9 +1024,8 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         effects.updates = updates_changed;
         effects.tuning = tuning_changed;
         if mmagent_changed {
-            let events = self.mmagent.trigger(&self.profile.mmagent, MmAgentTrigger::ApplyAgain);
+            self.mmagent.trigger(&self.profile.mmagent, MmAgentTrigger::ApplyAgain);
             effects.mmagent = true;
-            effects.states |= self.note_mmagent_events(events);
         }
         if power_changed {
             // A profile from elsewhere is applied like a fresh start, and as
