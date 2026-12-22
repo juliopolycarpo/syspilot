@@ -48,6 +48,7 @@ effect = "O Edge bloqueia rastreadores nocivos e rastreadores de sites que você
 key = "basic"
 label = "Básica"
 effect = "O Edge bloqueia apenas rastreadores nocivos. Conteúdo e anúncios são personalizados."
+risk = "Os sites podem acompanhar o que você faz de um site para outro."
 
 [[tweak.choice]]
 key = "off"

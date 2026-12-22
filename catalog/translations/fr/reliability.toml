@@ -24,6 +24,7 @@ effect = "Windows enregistre la mémoire de Windows lui-même. Le fichier d'éch
 key = "complete"
 label = "Complète"
 effect = "Windows enregistre tout ce qui est en mémoire, ce qui peut inclure vos documents ouverts et vos mots de passe. Le fichier d'échange doit être plus grand que la mémoire du PC."
+risk = "Quiconque peut lire le fichier d'image mémoire peut lire ce qui était en mémoire. Il reste sur le disque après le plantage."
 
 [[tweak.choice]]
 key = "none"

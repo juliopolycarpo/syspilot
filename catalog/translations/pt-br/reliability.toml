@@ -24,6 +24,7 @@ effect = "O Windows salva a memória do próprio Windows. O arquivo de paginaç�
 key = "complete"
 label = "Completo"
 effect = "O Windows salva tudo o que está na memória, o que pode incluir seus documentos abertos e senhas. O arquivo de paginação precisa ser maior que a memória do PC."
+risk = "Quem puder ler o arquivo de despejo poderá ler o que estava na memória. Ele permanece no disco depois da falha."
 
 [[tweak.choice]]
 key = "none"

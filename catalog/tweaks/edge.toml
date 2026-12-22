@@ -84,6 +84,7 @@ values = [2]
 key = "basic"
 label = "Basic"
 effect = "Edge blocks only harmful trackers. Content and ads are personalized."
+risk = "Sites can follow what you do from one site to another."
 values = [1]
 
 [[tweak.choice]]

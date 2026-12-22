@@ -48,6 +48,7 @@ effect = "Edge bloquea los rastreadores dañinos y los de sitios que no has visi
 key = "basic"
 label = "Básica"
 effect = "Edge bloquea solo los rastreadores dañinos. El contenido y los anuncios se personalizan."
+risk = "Los sitios pueden seguir lo que haces de un sitio a otro."
 
 [[tweak.choice]]
 key = "off"

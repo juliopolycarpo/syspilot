@@ -48,6 +48,7 @@ effect = "Edge bloque les traqueurs dangereux et ceux des sites que vous n'avez 
 key = "basic"
 label = "De base"
 effect = "Edge ne bloque que les traqueurs dangereux. Le contenu et les publicités sont personnalisés."
+risk = "Les sites peuvent suivre ce que vous faites d'un site à l'autre."
 
 [[tweak.choice]]
 key = "off"

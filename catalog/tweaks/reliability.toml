@@ -5,7 +5,7 @@
 id = "reliability.crash-dump"
 title = "Memory dump after a crash"
 summary = "Decides what Windows saves to disk after a system crash, for finding the cause."
-detail = '''Sets HKLM\System\CurrentControlSet\Control\CrashControl\CrashDumpEnabled (REG_DWORD) to 0x7 (automatic memory dump), 0x3 (small memory dump, 64 KB), 0x2 (kernel memory dump), 0x1 (complete memory dump) or 0x0 (none). Microsoft states that a complete dump may contain data from the processes that were running, and needs a page file that holds all the physical memory plus 257 MB.'''
+detail = '''Sets HKLM\System\CurrentControlSet\Control\CrashControl\CrashDumpEnabled (REG_DWORD) to 0x7 (automatic memory dump), 0x3 (small memory dump, 64 KB), 0x2 (kernel memory dump), 0x1 (complete memory dump) or 0x0 (none). Microsoft states that a complete dump may contain data from the processes that were running, and needs a page file that holds all the physical memory plus 257 MB. If FilterPages under the same key is 1, which "Active memory dump" in Windows sets, 0x1 saves an active dump instead; this entry leaves FilterPages alone.'''
 level = "advanced"
 category = "reliability"
 reboot = "restart"
@@ -36,6 +36,7 @@ values = [2]
 key = "complete"
 label = "Complete"
 effect = "Windows saves everything in memory, which can include your open documents and passwords. The page file has to be larger than the PC's memory."
+risk = "Whoever can read the dump file can read what was in memory. It stays on the disk after the crash."
 values = [1]
 
 [[tweak.choice]]

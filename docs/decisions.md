@@ -458,9 +458,11 @@ hide them among Windows' own. Sections keep a page of about twenty-five
 switches readable without a page type of its own.
 
 **Cost.** While any policy is set, Edge says that it's managed by an
-organization and locks the setting, which the page tells the user. Tracking
-prevention can't be set to Basic or Balanced from SysPilot: one value has one
-owner. Protocol version 6 adds the category and `Tweak.section`.
+organization and locks the setting, which the page tells the user. Protocol
+version 6 adds the category and `Tweak.section`.
+
+Since decision 101 a setting with several values worth keeping offers them as
+choices, and tracking prevention has all of its levels.
 
 ## 25. Time and language are the user's values, set as the user, kept on request
 

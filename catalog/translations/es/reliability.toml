@@ -24,6 +24,7 @@ effect = "Windows guarda la memoria del propio Windows. El archivo de paginació
 key = "complete"
 label = "Completo"
 effect = "Windows guarda todo lo que hay en la memoria, lo que puede incluir tus documentos abiertos y contraseñas. El archivo de paginación debe ser mayor que la memoria del PC."
+risk = "Quien pueda leer el archivo de volcado podrá leer lo que había en la memoria. El archivo permanece en el disco después del error."
 
 [[tweak.choice]]
 key = "none"
