@@ -432,6 +432,54 @@ title = "Show the full date and time on the taskbar"
 action = { registry = { scope = "user", key = 'Software\Policies\Microsoft\Windows\Explorer', name = "TurnOffAbbreviatedDateTimeFormat", data = { dword = 1 } } }
 ```
 
+## Align the taskbar to the left
+
+```toml
+[[custom]]
+id = "custom.taskbar-left"
+title = "Align the taskbar to the left"
+action = { registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', name = "TaskbarAl", data = { dword = 0 } } }
+```
+
+0 is left and 1 is centered. Microsoft's
+[Windows 11 settings reference](https://learn.microsoft.com/windows/apps/develop/settings/settings-windows-11)
+gives those numbers, but as text in a subkey named `TaskbarAl`. The DWORD of
+that name comes from users' reports, not from Microsoft. If the taskbar
+doesn't move, sign out and back in.
+
+## Show labels on the taskbar
+
+Each window gets its own button with its title, instead of one button for each
+app.
+
+```toml
+[[custom]]
+id = "custom.taskbar-labels"
+title = "Never combine taskbar buttons"
+action = { registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', name = "TaskbarGlomLevel", data = { dword = 2 } } }
+```
+
+0 always combines the buttons, 1 does when the taskbar is full, and 2 never
+does. The numbers are in the same
+[settings reference](https://learn.microsoft.com/windows/apps/develop/settings/settings-windows-11),
+again as text in a subkey. On Windows build 26300 the value is a DWORD in
+`Advanced` itself. `MMTaskbarGlomLevel` is its counterpart for the taskbars of
+other displays. If nothing changes, sign out and back in.
+
+## Show the taskbar on one display only
+
+```toml
+[[custom]]
+id = "custom.taskbar-one-display"
+title = "Show the taskbar on one display only"
+action = { registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', name = "MMTaskbarEnabled", data = { dword = 0 } } }
+```
+
+1 shows it on every display. Microsoft's
+[settings reference](https://learn.microsoft.com/windows/apps/develop/settings/settings-common)
+lists 0 and 1 for the setting, as text in a subkey; on Windows build 26300 it
+is a DWORD in `Advanced` itself. If nothing changes, sign out and back in.
+
 ## Settings that still need testing
 
 The policy templates above were checked on Windows build 26300. None of
@@ -473,3 +521,16 @@ guide. They are left out of the examples until their effects are verified.
   It doesn't directly switch tablet mode. Leave `ConvertibleSlateMode` to
   the hardware. On a convertible, check keyboard attachment and removal,
   then restore the original value or its absence and check again.
+- **Small taskbar buttons**. The [policy](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-start#configuretaskbarsmallbuttonbehavior)
+  is listed for Windows Insider Preview only. `Taskbar.admx` on build 26300
+  gives 0 for always, 1 for when the taskbar is full and 2 for never, in
+  `HKLM\SOFTWARE\Policies\Microsoft\Windows\Explorer\ConfigureTaskbarSmallButtonBehavior`.
+- **Simplified Quick Settings**. The [policy reference](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-start#simplifyquicksettings)
+  lists Pro and later, but `StartMenu.admx` limits `SimplifyQuickSettings` to
+  Windows 11 SE. Check whether it does anything on another edition.
+- **Automatic maintenance waking the PC**. The
+  [policy reference](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-update#automaticmaintenancewakeup)
+  says that a disabled policy, a `WakeUp` of 0, leaves the choice to Control
+  Panel, so 0 isn't a way to stop the wake. Clear "Allow scheduled maintenance
+  to wake up my computer at the scheduled time" there instead
+  ([Microsoft's steps](https://learn.microsoft.com/troubleshoot/windows-client/setup-upgrade-and-drivers/desktop-wakes-up-unexpectedly-from-sleep-hibernation)).
