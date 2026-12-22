@@ -961,6 +961,7 @@ pub fn category_name(category: Category, language: Language) -> &'static str {
             fr: "Apparence",
         }),
         Category::Edge => "Microsoft Edge",
+        Category::Updates => "Windows Update",
         Category::Region => language.pick(Text {
             en: "Time and language",
             pt_br: "Hora e idioma",
@@ -998,10 +999,16 @@ pub fn category_blurb(category: Category, language: Language) -> &'static str {
             fr: "Protections, ce que ce PC expose aux attaques et vérifications de sa configuration.",
         }),
         Category::Reliability => language.pick(Text {
-            en: "Updates, recovery and long-term stability.",
-            pt_br: "Atualizações, recuperação e estabilidade a longo prazo.",
-            es: "Actualizaciones, recuperación y estabilidad a largo plazo.",
-            fr: "Mises à jour, récupération et stabilité à long terme.",
+            en: "Recovery, disk space and long-term stability.",
+            pt_br: "Recuperação, espaço em disco e estabilidade a longo prazo.",
+            es: "Recuperación, espacio en disco y estabilidad a largo plazo.",
+            fr: "Récupération, espace disque et stabilité à long terme.",
+        }),
+        Category::Updates => language.pick(Text {
+            en: "When Windows updates arrive, what they include and when they restart the PC.",
+            pt_br: "Quando as atualizações do Windows chegam, o que incluem e quando reiniciam o PC.",
+            es: "Cuándo llegan las actualizaciones de Windows, qué incluyen y cuándo reinician el PC.",
+            fr: "Quand les mises à jour de Windows arrivent, ce qu'elles contiennent et quand elles redémarrent le PC.",
         }),
         Category::Other => language.pick(Text {
             en: "How Windows looks and what it suggests.",

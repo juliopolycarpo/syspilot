@@ -35,7 +35,7 @@ pub enum Category {
     Privacy,
     /// Attack surface and exploit mitigations.
     Security,
-    /// Stability, recoverability and update behaviour.
+    /// Stability and recoverability.
     Reliability,
     /// Interface and quality-of-life adjustments.
     Other,
@@ -43,15 +43,19 @@ pub enum Category {
     Edge,
     /// The clock, languages, typing and spelling.
     Region,
+    /// Windows Update: when updates arrive, what they include and when they
+    /// restart the PC.
+    Updates,
 }
 
 impl Category {
     /// Every category, in display order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Performance,
         Self::Power,
         Self::Privacy,
         Self::Security,
+        Self::Updates,
         Self::Reliability,
         Self::Other,
         Self::Edge,

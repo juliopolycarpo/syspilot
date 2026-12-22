@@ -1,0 +1,133 @@
+# French (fr) translations for catalog/tweaks/updates.toml.
+
+[[tweak]]
+id = "updates.active-hours"
+title = "Heures des redémarrages de mise à jour"
+summary = "Détermine quand Windows Update peut redémarrer le PC de lui-même. Les 18 autres heures de la journée sont des heures d'activité, pendant lesquelles il ne le fait pas."
+side-effects = "Les heures d'activité définies dans Paramètres ne s'appliquent plus. Un PC éteint aux heures choisies met plus de temps à terminer les mises à jour qui demandent un redémarrage."
+
+[[tweak.choice]]
+key = "0-to-6"
+label = "De minuit à 6 h"
+effect = "Windows Update ne redémarre pas le PC de lui-même de 6 h à minuit."
+
+[[tweak.choice]]
+key = "3-to-9"
+label = "De 3 h à 9 h"
+effect = "Windows Update ne redémarre pas le PC de lui-même de 9 h à 3 h."
+
+[[tweak.choice]]
+key = "9-to-15"
+label = "De 9 h à 15 h"
+effect = "Windows Update ne redémarre pas le PC de lui-même de 15 h à 9 h."
+
+[[tweak.choice]]
+key = "15-to-21"
+label = "De 15 h à 21 h"
+effect = "Windows Update ne redémarre pas le PC de lui-même de 21 h à 15 h."
+
+[[tweak]]
+id = "updates.defer-feature"
+title = "Report des mises à jour de fonctionnalités"
+summary = "Détermine combien de temps les mises à jour majeures de fonctionnalités Windows attendent avant d'être proposées. Les mises à jour mensuelles de sécurité et de qualité continuent d'arriver à temps."
+side-effects = "Certaines nouveautés des mises à jour mensuelles restent désactivées jusqu'à la prochaine version majeure. Sans effet sur les éditions Famille."
+
+[[tweak.choice]]
+key = "30-days"
+label = "30 jours"
+effect = "Les versions majeures de Windows arrivent 30 jours après leur publication par Microsoft."
+
+[[tweak.choice]]
+key = "90-days"
+label = "90 jours"
+effect = "Les versions majeures de Windows arrivent 90 jours après leur publication par Microsoft."
+
+[[tweak.choice]]
+key = "180-days"
+label = "180 jours"
+effect = "Les versions majeures de Windows arrivent 180 jours après leur publication par Microsoft."
+
+[[tweak.choice]]
+key = "365-days"
+label = "365 jours"
+effect = "Les versions majeures de Windows arrivent 365 jours après leur publication par Microsoft."
+
+[[tweak]]
+id = "updates.defer-quality"
+title = "Report des mises à jour mensuelles"
+summary = "Détermine combien de temps les mises à jour mensuelles de sécurité et de qualité attendent avant d'être proposées, pour que leurs problèmes éventuels apparaissent d'abord."
+risk = "Les correctifs de sécurité arrivent avec le retard choisi, donc les failles connues restent ouvertes plus longtemps sur ce PC."
+side-effects = "Certaines nouveautés des mises à jour mensuelles restent désactivées jusqu'à la prochaine version majeure. Sans effet sur les éditions Famille."
+
+[[tweak.choice]]
+key = "3-days"
+label = "3 jours"
+effect = "Les mises à jour mensuelles arrivent 3 jours après leur publication par Microsoft."
+
+[[tweak.choice]]
+key = "7-days"
+label = "7 jours"
+effect = "Les mises à jour mensuelles arrivent 7 jours après leur publication par Microsoft."
+
+[[tweak.choice]]
+key = "14-days"
+label = "14 jours"
+effect = "Les mises à jour mensuelles arrivent 14 jours après leur publication par Microsoft."
+
+[[tweak.choice]]
+key = "30-days"
+label = "30 jours"
+effect = "Les mises à jour mensuelles arrivent 30 jours après leur publication par Microsoft."
+
+[[tweak]]
+id = "updates.optional-updates"
+title = "Mises à jour facultatives"
+summary = "Détermine comment Windows reçoit les mises à jour facultatives, qui apportent des correctifs et des nouveautés avant la mise à jour mensuelle."
+side-effects = "Sans effet sur les éditions Famille."
+
+[[tweak.choice]]
+key = "ask"
+label = "Vous choisissez"
+effect = "Vous choisissez les mises à jour facultatives dans Paramètres, où vous pouvez aussi activer la réception des plus récentes."
+
+[[tweak.choice]]
+key = "all"
+label = "Automatiques, nouveautés"
+effect = "Les mises à jour facultatives s'installent d'elles-mêmes, avec les nouveautés que Microsoft est encore en train de déployer."
+
+[[tweak.choice]]
+key = "updates-only"
+label = "Automatiques, sans nouveautés"
+effect = "Les mises à jour facultatives s'installent d'elles-mêmes, sans les nouveautés que Microsoft est encore en train de déployer."
+
+[[tweak]]
+id = "updates.exclude-drivers"
+title = "Exclure les pilotes de Windows Update"
+summary = "Windows Update n'installe plus les mises à jour de pilotes avec les mises à jour qualité, donc une mauvaise mise à jour de pilote ne peut pas arriver sans prévenir."
+side-effects = "Vous devez installer vous-même les mises à jour de pilotes, y compris leurs correctifs de sécurité, auprès du fabricant du PC ou de celui du périphérique. Certaines nouveautés des mises à jour mensuelles peuvent rester désactivées jusqu'à la prochaine version majeure de Windows."
+
+[[tweak]]
+id = "updates.new-features"
+title = "Garder les nouveautés quand les mises à jour sont gérées"
+summary = "Les nouveautés des mises à jour mensuelles sont activées même quand un report ou une autre stratégie de mise à jour est défini."
+side-effects = "Les fonctionnalités que Microsoft avait retenues s'activent ensemble au prochain redémarrage. Sans effet sur les éditions Famille."
+
+[[tweak]]
+id = "updates.metered-connections"
+title = "Télécharger les mises à jour en connexion limitée"
+summary = "Windows Update télécharge aussi les mises à jour de lui-même sur les connexions que vous avez marquées comme limitées, comme celle d'un téléphone."
+side-effects = "Les mises à jour peuvent épuiser un forfait de données, et votre opérateur peut les facturer. Sans effet sur les éditions Famille."
+
+[[tweak]]
+id = "updates.ask-before-download"
+title = "Demander avant de télécharger les mises à jour Windows"
+summary = "Windows Update vous signale quand des mises à jour sont prêtes et attend que vous les téléchargiez et les installiez dans Paramètres."
+risk = "Les mises à jour de sécurité ne sont pas installées tant que vous ne les téléchargez pas, donc un PC que vous ne surveillez pas reste exposé à des failles déjà corrigées."
+side-effects = "Les mises à jour, y compris les correctifs de sécurité, attendent que vous les lanciez dans Paramètres."
+
+[[tweak]]
+id = "updates.no-auto-restart"
+title = "Désactiver le redémarrage automatique quand un utilisateur est connecté"
+summary = "Windows Update ne redémarre pas le PC de lui-même tant qu'un utilisateur est connecté."
+risk = "Les mises à jour de sécurité peuvent attendre un redémarrage indéfiniment, donc les failles connues restent ouvertes sur un PC dont on se déconnecte rarement."
+side-effects = "Les mises à jour restent inachevées jusqu'à ce que quelqu'un redémarre le PC, ce qui retarde les correctifs qu'elles contiennent. Microsoft ne mentionne pas cette stratégie pour Windows 11, où elle peut n'avoir aucun effet."

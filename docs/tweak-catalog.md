@@ -17,7 +17,8 @@ One file per category, named after it:
 | `power.toml`       | power       | Power plans, processor power management and sleep. |
 | `privacy.toml`     | privacy     | Data sent to Microsoft or exposed to apps.         |
 | `security.toml`    | security    | Attack surface, exploit mitigations and audits.    |
-| `reliability.toml` | reliability | Stability, recoverability and update behavior.     |
+| `updates.toml`     | updates     | Windows Update: when, what and the restarts.       |
+| `reliability.toml` | reliability | Stability and recoverability.                      |
 | `other.toml`       | other       | Interface and quality-of-life adjustments.         |
 | `edge.toml`        | edge        | Microsoft Edge's own settings, through its policies. |
 | `region.toml`      | region      | The Windows Time service's corrections and spelling. |

@@ -160,6 +160,7 @@ fn category_name(category: Category) -> &'static str {
         Category::Other => "other",
         Category::Edge => "edge",
         Category::Region => "region",
+        Category::Updates => "updates",
     }
 }
 
@@ -550,6 +551,7 @@ fn simple_covers_performance_and_advanced_covers_the_rest() {
         Category::Other,
         Category::Edge,
         Category::Region,
+        Category::Updates,
     ] {
         assert!(
             count(Level::Advanced, category) > 0,

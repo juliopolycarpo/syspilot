@@ -38,52 +38,6 @@ summary = "Las aplicaciones compatibles pueden abrir archivos cuya ruta completa
 side-effects = "Es posible que el Explorador de archivos no abra ni muestre archivos cuya ruta una aplicación alargó a más de 260 caracteres."
 
 [[tweak]]
-id = "reliability.update-no-auto-restart"
-title = "Desactivar el reinicio automático mientras hay una sesión iniciada"
-summary = "Windows Update no reinicia el PC por su cuenta mientras un usuario tiene la sesión iniciada."
-risk = "Las actualizaciones de seguridad pueden esperar un reinicio indefinidamente, así que las vulnerabilidades conocidas siguen sin corregirse en un PC donde casi nunca se cierra la sesión."
-side-effects = "Las actualizaciones quedan sin terminar hasta que alguien reinicie el PC, lo que retrasa las correcciones que contienen. Microsoft no incluye esta directiva para Windows 11, donde puede que no haga nada."
-
-[[tweak]]
-id = "reliability.update-active-hours"
-title = "Horario de los reinicios por actualizaciones"
-summary = "Decide cuándo puede Windows Update reiniciar el PC por su cuenta. Las otras 18 horas del día son horas activas, en las que no lo hace."
-side-effects = "Las horas activas que configuraste en Configuración dejan de aplicarse. Un PC que está apagado en el horario elegido tarda más en terminar las actualizaciones que necesitan un reinicio."
-
-[[tweak.choice]]
-key = "0-to-6"
-label = "De medianoche a 6:00"
-effect = "Windows Update no reinicia el PC por su cuenta de 6:00 a medianoche."
-
-[[tweak.choice]]
-key = "3-to-9"
-label = "De 3:00 a 9:00"
-effect = "Windows Update no reinicia el PC por su cuenta de 9:00 a 3:00."
-
-[[tweak.choice]]
-key = "9-to-15"
-label = "De 9:00 a 15:00"
-effect = "Windows Update no reinicia el PC por su cuenta de 15:00 a 9:00."
-
-[[tweak.choice]]
-key = "15-to-21"
-label = "De 15:00 a 21:00"
-effect = "Windows Update no reinicia el PC por su cuenta de 21:00 a 15:00."
-
-[[tweak]]
-id = "reliability.update-ask-before-download"
-title = "Preguntar antes de descargar las actualizaciones de Windows"
-summary = "Windows Update te avisa cuando hay actualizaciones listas y espera a que las descargues e instales en Configuración."
-risk = "Las actualizaciones de seguridad no se instalan hasta que las descargas, así que un PC que no vigilas queda expuesto a fallos que ya tienen corrección."
-side-effects = "Las actualizaciones, incluidas las correcciones de seguridad, esperan a que las inicies en Configuración."
-
-[[tweak]]
-id = "reliability.update-exclude-drivers"
-title = "Excluir los controladores de Windows Update"
-summary = "Windows Update deja de instalar actualizaciones de controladores junto con las actualizaciones de calidad, así que una actualización de controlador defectuosa no puede llegar sin aviso."
-side-effects = "Tienes que instalar tú mismo las actualizaciones de controladores, incluidas las correcciones de seguridad, desde el fabricante del PC o del dispositivo. Es posible que algunas funciones nuevas de las actualizaciones mensuales queden desactivadas hasta la próxima versión principal de Windows."
-
-[[tweak]]
 id = "reliability.storage-sense"
 title = "Sensor de almacenamiento"
 summary = "Decide si Windows libera espacio en el disco por su cuenta cuando queda poco espacio libre."
@@ -147,32 +101,6 @@ side-effects = "Cada vez que una aplicación deja de funcionar, se escribe un ar
 id = "reliability.disk-failure-prediction"
 title = "Mantener actualizada la predicción de fallos de disco"
 summary = "Windows sigue descargando actualizaciones del modelo que usa para predecir que un disco de almacenamiento está a punto de fallar."
-
-[[tweak]]
-id = "reliability.update-defer-feature"
-title = "Aplazamiento de las actualizaciones de funciones"
-summary = "Decide cuánto esperan las grandes actualizaciones de funciones de Windows antes de ofrecerse. Las actualizaciones mensuales de seguridad y calidad siguen llegando a tiempo."
-side-effects = "Algunas funciones nuevas de las actualizaciones mensuales quedan desactivadas hasta la próxima versión principal. No tiene efecto en las ediciones Home."
-
-[[tweak.choice]]
-key = "30-days"
-label = "30 días"
-effect = "Las versiones principales de Windows llegan 30 días después de que Microsoft las publique."
-
-[[tweak.choice]]
-key = "90-days"
-label = "90 días"
-effect = "Las versiones principales de Windows llegan 90 días después de que Microsoft las publique."
-
-[[tweak.choice]]
-key = "180-days"
-label = "180 días"
-effect = "Las versiones principales de Windows llegan 180 días después de que Microsoft las publique."
-
-[[tweak.choice]]
-key = "365-days"
-label = "365 días"
-effect = "Las versiones principales de Windows llegan 365 días después de que Microsoft las publique."
 
 [[tweak]]
 id = "reliability.periodic-registry-backup"

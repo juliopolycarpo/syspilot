@@ -74,7 +74,7 @@ language; a reason Windows gave comes in Windows' display language.
 ### Pages
 
 - **Home**: what's on, what needs your attention, and the PC right now.
-- **Performance, Privacy, Security, Reliability, Look and feel**: the catalog,
+- **Performance, Privacy, Security, Windows Update, Reliability, Look and feel**: the catalog,
   as switches. An entry where more than one value makes sense, such as Storage
   Sense or Edge's sidebar, has a list instead: *Leave alone*, which is what off
   means for a switch, or the value SysPilot should keep. Each entry says what it changes, its side effects, and links the

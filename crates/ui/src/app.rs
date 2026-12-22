@@ -113,13 +113,14 @@ pub enum Page {
 
 impl Page {
     /// Every page, in pane order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Home,
         Self::Performance,
         Self::Power,
         Self::Region,
         Self::Tweaks(Category::Privacy),
         Self::Tweaks(Category::Security),
+        Self::Tweaks(Category::Updates),
         Self::Tweaks(Category::Reliability),
         Self::Tweaks(Category::Other),
         Self::Tweaks(Category::Edge),
@@ -143,6 +144,7 @@ impl Page {
             Self::Region | Self::Tweaks(Category::Region) => "time-and-language",
             Self::Tweaks(Category::Privacy) => "privacy",
             Self::Tweaks(Category::Security) => "security",
+            Self::Tweaks(Category::Updates) => "windows-update",
             Self::Tweaks(Category::Reliability) => "reliability",
             Self::Tweaks(Category::Other) => "look-and-feel",
             Self::Tweaks(Category::Edge) => "edge",
@@ -239,6 +241,7 @@ impl Page {
             Self::Region | Self::Tweaks(Category::Region) => glyph::TIME_AND_LANGUAGE,
             Self::Tweaks(Category::Privacy) => glyph::PRIVACY,
             Self::Tweaks(Category::Security) => glyph::SECURITY,
+            Self::Tweaks(Category::Updates) => glyph::UPDATES,
             Self::Tweaks(Category::Reliability) => glyph::RELIABILITY,
             Self::Tweaks(Category::Other) => glyph::APPEARANCE,
             Self::Tweaks(Category::Edge) => glyph::BROWSER,

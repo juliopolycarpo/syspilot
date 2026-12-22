@@ -17,11 +17,12 @@ use syspilot_proto::catalog::Catalog;
 use crate::Language;
 
 /// The files of the built-in catalog, in the order their categories are shown.
-const ENGLISH_FILES: [&str; 8] = [
+const ENGLISH_FILES: [&str; 9] = [
     include_str!("../../../catalog/tweaks/performance.toml"),
     include_str!("../../../catalog/tweaks/power.toml"),
     include_str!("../../../catalog/tweaks/privacy.toml"),
     include_str!("../../../catalog/tweaks/security.toml"),
+    include_str!("../../../catalog/tweaks/updates.toml"),
     include_str!("../../../catalog/tweaks/reliability.toml"),
     include_str!("../../../catalog/tweaks/other.toml"),
     include_str!("../../../catalog/tweaks/edge.toml"),
@@ -147,12 +148,16 @@ macro_rules! overlay_files {
                 "security.toml",
                 include_str!(concat!("../../../catalog/translations/", $tag, "/security.toml")),
             ),
+            (
+                "updates.toml",
+                include_str!(concat!("../../../catalog/translations/", $tag, "/updates.toml")),
+            ),
         ]
     };
 }
 
 /// The embedded overlay files of `language`, or `None` for English.
-fn files(language: Language) -> Option<[(&'static str, &'static str); 8]> {
+fn files(language: Language) -> Option<[(&'static str, &'static str); 9]> {
     match language {
         Language::English => None,
         Language::PortugueseBrazil => Some(overlay_files!("pt-br")),

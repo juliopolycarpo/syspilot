@@ -1,0 +1,133 @@
+# Brazilian Portuguese (pt-BR) translations for catalog/tweaks/updates.toml.
+
+[[tweak]]
+id = "updates.active-hours"
+title = "Horário das reinicializações por atualizações"
+summary = "Define quando o Windows Update pode reiniciar o PC sozinho. As outras 18 horas do dia são o horário ativo, em que ele não reinicia."
+side-effects = "O horário ativo definido nas Configurações deixa de valer. Um PC desligado no horário escolhido demora mais para concluir atualizações que precisam de reinicialização."
+
+[[tweak.choice]]
+key = "0-to-6"
+label = "Da meia-noite às 6h"
+effect = "O Windows Update não reinicia o PC sozinho das 6h à meia-noite."
+
+[[tweak.choice]]
+key = "3-to-9"
+label = "Das 3h às 9h"
+effect = "O Windows Update não reinicia o PC sozinho das 9h às 3h."
+
+[[tweak.choice]]
+key = "9-to-15"
+label = "Das 9h às 15h"
+effect = "O Windows Update não reinicia o PC sozinho das 15h às 9h."
+
+[[tweak.choice]]
+key = "15-to-21"
+label = "Das 15h às 21h"
+effect = "O Windows Update não reinicia o PC sozinho das 21h às 15h."
+
+[[tweak]]
+id = "updates.defer-feature"
+title = "Adiamento das atualizações de recursos"
+summary = "Define quanto tempo as grandes atualizações de recursos do Windows aguardam antes de serem oferecidas. As atualizações mensais de segurança e qualidade continuam chegando no prazo."
+side-effects = "Alguns recursos novos das atualizações mensais ficam desativados até a próxima grande versão. Sem efeito nas edições Home."
+
+[[tweak.choice]]
+key = "30-days"
+label = "30 dias"
+effect = "As grandes versões do Windows chegam 30 dias depois de a Microsoft publicá-las."
+
+[[tweak.choice]]
+key = "90-days"
+label = "90 dias"
+effect = "As grandes versões do Windows chegam 90 dias depois de a Microsoft publicá-las."
+
+[[tweak.choice]]
+key = "180-days"
+label = "180 dias"
+effect = "As grandes versões do Windows chegam 180 dias depois de a Microsoft publicá-las."
+
+[[tweak.choice]]
+key = "365-days"
+label = "365 dias"
+effect = "As grandes versões do Windows chegam 365 dias depois de a Microsoft publicá-las."
+
+[[tweak]]
+id = "updates.defer-quality"
+title = "Adiamento das atualizações mensais"
+summary = "Define quanto tempo as atualizações mensais de segurança e qualidade aguardam antes de serem oferecidas, para que problemas em uma delas apareçam antes."
+risk = "As correções de segurança chegam com o atraso que você escolher, deixando falhas conhecidas abertas neste PC por mais tempo."
+side-effects = "Alguns recursos novos das atualizações mensais ficam desativados até a próxima grande versão. Sem efeito nas edições Home."
+
+[[tweak.choice]]
+key = "3-days"
+label = "3 dias"
+effect = "As atualizações mensais chegam 3 dias depois de a Microsoft publicá-las."
+
+[[tweak.choice]]
+key = "7-days"
+label = "7 dias"
+effect = "As atualizações mensais chegam 7 dias depois de a Microsoft publicá-las."
+
+[[tweak.choice]]
+key = "14-days"
+label = "14 dias"
+effect = "As atualizações mensais chegam 14 dias depois de a Microsoft publicá-las."
+
+[[tweak.choice]]
+key = "30-days"
+label = "30 dias"
+effect = "As atualizações mensais chegam 30 dias depois de a Microsoft publicá-las."
+
+[[tweak]]
+id = "updates.optional-updates"
+title = "Atualizações opcionais"
+summary = "Define como o Windows recebe atualizações opcionais, que trazem correções e recursos novos antes da atualização mensal."
+side-effects = "Sem efeito nas edições Home."
+
+[[tweak.choice]]
+key = "ask"
+label = "Você escolhe"
+effect = "Você escolhe as atualizações opcionais nas Configurações e pode ativar ali o recebimento das atualizações mais recentes."
+
+[[tweak.choice]]
+key = "all"
+label = "Automáticas, com recursos"
+effect = "As atualizações opcionais são instaladas sozinhas, com recursos que a Microsoft ainda está distribuindo."
+
+[[tweak.choice]]
+key = "updates-only"
+label = "Automáticas, sem recursos"
+effect = "As atualizações opcionais são instaladas sozinhas, sem recursos que a Microsoft ainda está distribuindo."
+
+[[tweak]]
+id = "updates.exclude-drivers"
+title = "Excluir drivers do Windows Update"
+summary = "O Windows Update para de instalar atualizações de driver junto com atualizações de qualidade, evitando que um driver problemático chegue sem aviso."
+side-effects = "Você precisa instalar as atualizações de drivers por conta própria, incluindo correções de segurança em drivers, obtendo-as no site do fabricante do PC ou do dispositivo. Alguns recursos novos das atualizações mensais podem ficar desativados até a próxima grande versão do Windows."
+
+[[tweak]]
+id = "updates.new-features"
+title = "Manter recursos novos com atualizações gerenciadas"
+summary = "Os recursos novos das atualizações mensais ficam ativados mesmo com um adiamento ou outra política de atualização definida."
+side-effects = "Os recursos que a Microsoft reteve são ativados juntos na próxima reinicialização. Sem efeito nas edições Home."
+
+[[tweak]]
+id = "updates.metered-connections"
+title = "Baixar atualizações em conexões limitadas"
+summary = "O Windows Update também baixa atualizações sozinho em conexões que você marcou como limitadas, como a de um telefone."
+side-effects = "As atualizações podem consumir a franquia de dados, e sua operadora pode cobrar por isso. Sem efeito nas edições Home."
+
+[[tweak]]
+id = "updates.ask-before-download"
+title = "Perguntar antes de baixar atualizações do Windows"
+summary = "O Windows Update avisa quando há atualizações prontas e aguarda você baixá-las e instalá-las nas Configurações."
+risk = "Atualizações de segurança não são instaladas até que você as baixe, deixando um PC sem acompanhamento exposto a falhas que já têm correção."
+side-effects = "As atualizações, incluindo correções de segurança, esperam até você iniciá-las nas Configurações."
+
+[[tweak]]
+id = "updates.no-auto-restart"
+title = "Desativar reinicialização automática enquanto alguém estiver conectado"
+summary = "O Windows Update não reinicia o PC sozinho enquanto houver um usuário conectado."
+risk = "Atualizações de segurança podem aguardar uma reinicialização indefinidamente, deixando falhas conhecidas abertas em um PC em que raramente alguém sai da conta."
+side-effects = "As atualizações ficam incompletas até alguém reiniciar o PC, o que atrasa as correções que elas trazem. A Microsoft não lista a política para o Windows 11, onde ela pode não ter efeito."
