@@ -1116,9 +1116,10 @@ mod tests {
     use super::*;
     use crate::hardware::FakeHardware;
     use crate::pipe;
-    use crate::privilege::is_process_elevated;
     use crate::region::{FakeRegionRunner, RegionJob, RegionKeeper};
-    use crate::testing::{SAVER_PLAN, balanced_when_plugged_in_saver_on_battery};
+    use crate::testing::{
+        SAVER_PLAN, balanced_when_plugged_in_saver_on_battery, require_elevation,
+    };
     use crate::tuning::{FakeApplyMark, FakeTuner};
     use crate::updates::{FakeUpdater, Job};
     use std::path::PathBuf;
@@ -1275,10 +1276,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         /// [`RunningHost::start_with`] that samples every `sample_period`
         /// instead of every second, for a test that waits for a tick.
         fn start_sampling_every(fan_curves: bool, sample_period: Duration) -> Self {
-            assert!(
-                is_process_elevated(),
-                "(test environment): expected an elevated process, which the Global\\ sensor section requires | received: a standard user"
-            );
+            require_elevation("the Global\\ sensor section");
             let name = unique_instance_name();
             let instance = Instance::named(&name).unwrap();
             let queue = EventQueue::new().unwrap();
@@ -2685,10 +2683,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             wiring: Wiring,
         ) -> Self {
             let Wiring { updater, tuning, hardware } = wiring;
-            assert!(
-                is_process_elevated(),
-                "(test environment): expected an elevated process, which the Global\\ sensor section requires | received: a standard user"
-            );
+            require_elevation("the Global\\ sensor section");
             let queue = EventQueue::new().unwrap();
             let region = FakeTimeAndLanguage::default();
             let keeper =

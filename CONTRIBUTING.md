@@ -45,7 +45,9 @@ operating system:
 - the service's `host.rs` tests create a `Global\` sensor section and need
   an **elevated terminal**;
 - the service's `tests/service.rs` installs a real Windows service and needs
-  an **elevated terminal**.
+  an **elevated terminal**;
+- a few tests of the pipe, the process watch, the sensor section and, with
+  `fan-control`, the boot identity need an **elevated terminal** too.
 
 They keep to these rules, and so must new tests:
 

@@ -317,30 +317,27 @@ mod tests {
         now.is_after(Some(saved.raw()), saved.asleep())
     }
 
+    /// The boot of this machine, whose id only an elevated terminal can read.
+    #[track_caller]
+    fn this_boot() -> BootId {
+        BootId::current().expect(
+            "(boot id): expected the creation time of the System process (process 4) to be readable, which needs an elevated terminal | received: none",
+        )
+    }
+
     #[test]
     fn the_boot_is_read_from_the_system_process_on_this_machine() {
-        let boot = BootId::current();
-        assert!(
-            boot.is_some(),
-            "(boot id): expected the creation time of the System process (process 4) to be readable | received: none"
-        );
+        this_boot();
     }
 
     #[test]
     fn two_readings_in_one_boot_are_the_same_boot() {
-        let read = || {
-            BootId::current().expect(
-                "(boot id): expected the System process's creation time to be readable | received: none",
-            )
-        };
-        assert_eq!(read(), read(), "(boot id of two readings)");
+        assert_eq!(this_boot(), this_boot(), "(boot id of two readings)");
     }
 
     #[test]
     fn the_boot_is_a_time_in_the_past_and_after_windows_7() {
-        let raw = BootId::current()
-            .expect("(boot id): expected the System process's creation time to be readable | received: none")
-            .raw();
+        let raw = this_boot().raw();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("a clock after 1970");
         let now_as_filetime =
             FILETIME_AT_UNIX_EPOCH + i64::try_from(now.as_nanos() / 100).expect("a time in range");
@@ -354,8 +351,7 @@ mod tests {
 
     #[test]
     fn this_machine_reports_a_time_asleep_that_is_not_negative() {
-        let asleep = BootId::current()
-            .expect("(boot id): expected a readable boot | received: none")
+        let asleep = this_boot()
             .asleep()
             .expect("(time asleep): expected QueryInterruptTime and QueryUnbiasedInterruptTime to read | received: none");
         assert!(

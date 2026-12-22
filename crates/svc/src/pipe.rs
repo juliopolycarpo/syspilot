@@ -672,7 +672,7 @@ fn serve(mut stream: PipeStream, _seat: Seat, shared: &ConnectionShared, limits:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{EVENT_PATIENCE, wait_for_event};
+    use crate::testing::{EVENT_PATIENCE, require_elevation, wait_for_event};
     use std::collections::VecDeque;
     use std::sync::atomic::AtomicUsize;
     use syspilot_proto::Client;
@@ -681,6 +681,10 @@ mod tests {
         CreateFileW, OPEN_EXISTING, SECURITY_CONTEXT_TRACKING, SECURITY_IDENTIFICATION,
         SECURITY_SQOS_PRESENT,
     };
+
+    /// What needs an elevated terminal in a test that holds connections open:
+    /// the pipe lets only SYSTEM and Administrators create its next instance.
+    const SECOND_INSTANCE: &str = "a second instance of the pipe";
 
     static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(0);
 
@@ -1197,6 +1201,7 @@ mod tests {
 
     #[test]
     fn one_account_cannot_hold_more_connections_than_its_share() {
+        require_elevation(SECOND_INSTANCE);
         let limits = PipeLimits {
             handshake: HANDSHAKE_LIMIT,
             connections: 4,
@@ -1227,6 +1232,7 @@ mod tests {
     /// the test: no silent connection is cut by the watchdog meanwhile.
     #[test]
     fn silent_connections_of_one_account_cannot_take_the_slots_another_account_needs() {
+        require_elevation(SECOND_INSTANCE);
         let limits = PipeLimits {
             handshake: Duration::from_secs(60),
             connections: 3,
@@ -1262,6 +1268,7 @@ mod tests {
     /// seat for them leaves a slot for the other account.
     #[test]
     fn unreadable_clients_cannot_add_up_to_every_slot_with_one_account() {
+        require_elevation(SECOND_INSTANCE);
         let limits = PipeLimits {
             handshake: Duration::from_secs(60),
             connections: 4,

@@ -1793,13 +1793,14 @@ mod tests {
         );
     }
 
-    /// The sections these tests make are owned by Administrators or SYSTEM,
-    /// which only an elevated token can ask for.
+    /// Only an elevated token can make a section owned by Administrators or
+    /// SYSTEM, or gets past the access list of one that is there already to
+    /// the check of its owner.
     fn require_elevation(test: &str) {
         let elevated = token_is_elevated(&own_token());
         assert!(
             matches!(elevated, Ok(true)),
-            "({test}): expected an elevated terminal, the test makes sections owned by Administrators or SYSTEM | received: {elevated:?}"
+            "({test}): expected an elevated terminal | received: {elevated:?}"
         );
     }
 
@@ -1891,6 +1892,7 @@ mod tests {
 
     #[test]
     fn a_section_another_owner_made_is_refused() {
+        require_elevation("create over a section another account owns");
         let user = token_user_sid(&own_token()).unwrap();
         let name = unique_name("untrusted-owner");
         let security = section_security_owned_by(&user);
