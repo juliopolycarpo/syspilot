@@ -19,13 +19,15 @@ use std::time::{Duration, Instant};
 
 use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::Hive;
-use syspilot_proto::message::{ErrorCode, HistoryCause, Refusal, RefusalReason};
+use syspilot_proto::message::{
+    ErrorCode, HistoryCause, HistoryKind, HistoryNote, Refusal, RefusalReason,
+};
 use syspilot_proto::mmagent::{
     MmAgentChange, MmAgentConfig, MmAgentFailure, MmAgentPart, MmAgentProblem, MmAgentSettings,
     MmAgentStatus,
 };
 
-use crate::keeper::{Restores, refused};
+use crate::keeper::{KeeperEvent, Restores, refused};
 
 /// Registry key watched while `MMAgent` keeping is on. `Enable-MMAgent` and
 /// `Disable-MMAgent` record the switches in its `AdminEnable`,
@@ -145,22 +147,23 @@ impl MmAgentRunner for NoMmAgentRunner {
     }
 }
 
-/// What the keeper did on its own that belongs in the history under
-/// `"mmagent"`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MmAgentEvent {
-    /// Settings that differed from the kept config were put back.
-    PutBack {
-        /// Which settings were put back.
-        parts: Vec<MmAgentPart>,
-        /// Why, or `None` when the user asked.
-        cause: Option<HistoryCause>,
-    },
-    /// Something kept changing the settings, so keeping stopped until
-    /// restart, wake or "apply again".
-    HeldBack,
-    /// Reading or applying failed.
-    Problems(Vec<MmAgentProblem>),
+/// The line for settings that differed from the kept ones and were put back,
+/// with why, or `None` when the user asked.
+fn put_back(parts: Vec<MmAgentPart>, cause: Option<HistoryCause>) -> KeeperEvent {
+    let note = HistoryNote::MmAgentPutBack { parts, cause };
+    KeeperEvent { kind: HistoryKind::Restored, note }
+}
+
+/// The line for settings that something kept changing, so that keeping them
+/// stopped until restart, wake or "apply again".
+fn held_back() -> KeeperEvent {
+    KeeperEvent { kind: HistoryKind::Contested, note: HistoryNote::MmAgentHeldBack }
+}
+
+/// The line for a read or an apply that failed.
+fn failed(problem: MmAgentProblem) -> KeeperEvent {
+    let note = HistoryNote::MmAgentProblems(vec![problem]);
+    KeeperEvent { kind: HistoryKind::Failed, note }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,44 +313,9 @@ impl MmAgentKeeper {
                     self.request_read();
                     return Err(refused(ErrorCode::Failed, RefusalReason::MmAgentUnread));
                 };
-                match setting_change {
-                    MmAgentChange::ApplicationLaunchPrefetching(on) => {
-                        target.application_launch_prefetching = on;
-                        if config.enforce {
-                            config.application_launch_prefetching = Some(on);
-                        }
-                    }
-                    MmAgentChange::ApplicationPreLaunch(on) => {
-                        target.application_pre_launch = on;
-                        if config.enforce {
-                            config.application_pre_launch = Some(on);
-                        }
-                    }
-                    MmAgentChange::MemoryCompression(on) => {
-                        target.memory_compression = on;
-                        if config.enforce {
-                            config.memory_compression = Some(on);
-                        }
-                    }
-                    MmAgentChange::OperationApi(on) => {
-                        target.operation_api = on;
-                        if config.enforce {
-                            config.operation_api = Some(on);
-                        }
-                    }
-                    MmAgentChange::PageCombining(on) => {
-                        target.page_combining = on;
-                        if config.enforce {
-                            config.page_combining = Some(on);
-                        }
-                    }
-                    MmAgentChange::MaxOperationApiFiles(count) => {
-                        target.max_operation_api_files = count;
-                        if config.enforce {
-                            config.max_operation_api_files = Some(count);
-                        }
-                    }
-                    MmAgentChange::Keep(_) => {}
+                target.set(&setting_change);
+                if config.enforce {
+                    config.set(&setting_change);
                 }
                 self.held_back = false;
                 self.restores.clear();
@@ -393,7 +361,7 @@ impl MmAgentKeeper {
         config: &mut MmAgentConfig,
         outcome: MmAgentOutcome,
         now: Instant,
-    ) -> Vec<MmAgentEvent> {
+    ) -> Vec<KeeperEvent> {
         self.in_flight = None;
         let read_for = self.read_for.take();
         let mut events = Vec::new();
@@ -415,49 +383,12 @@ impl MmAgentKeeper {
                     vec![MmAgentProblem::Unsupported(self.unsupported.clone())]
                 };
                 if !refused.is_empty() {
-                    events.push(MmAgentEvent::Problems(vec![MmAgentProblem::Unsupported(refused)]));
+                    events.push(failed(MmAgentProblem::Unsupported(refused)));
                 }
 
                 match outcome.job {
                     MmAgentJob::Read => {
-                        // An `Apply` that waits sets every value itself. What
-                        // it is about to change is the user's own change, not
-                        // a drift.
-                        let apply_waits = matches!(self.queued_job, Some(MmAgentJob::Apply(_)));
-                        if config.enforce && !apply_waits {
-                            if !config.has_any_value() {
-                                config.capture(&observed);
-                            } else {
-                                let target = self
-                                    .unsupported
-                                    .iter()
-                                    .fold(observed.with_config(config), |target, part| {
-                                        with_observed(target, &observed, *part)
-                                    });
-                                let parts = observed.differing_parts(&target);
-                                if !parts.is_empty() && !self.held_back {
-                                    // A fresh start that came while this ran
-                                    // is what puts them back. A read nobody
-                                    // triggered (a refresh, the first read)
-                                    // found a change made elsewhere.
-                                    let trigger = self
-                                        .pending_trigger
-                                        .filter(|trigger| trigger.is_fresh_start())
-                                        .or(read_for)
-                                        .unwrap_or(MmAgentTrigger::Changed);
-                                    let contested = trigger == MmAgentTrigger::Changed
-                                        && self.restores.count(now);
-                                    if contested {
-                                        self.held_back = true;
-                                        events.push(MmAgentEvent::HeldBack);
-                                    } else {
-                                        self.pending_restore =
-                                            Some(PendingRestore { parts, trigger });
-                                        self.dispatch(MmAgentJob::Apply(target));
-                                    }
-                                }
-                            }
-                        }
+                        events.extend(self.keep_to(config, &observed, read_for, now));
                     }
                     MmAgentJob::Apply(_) => {
                         if let Some(restore) = self.pending_restore.take() {
@@ -473,10 +404,7 @@ impl MmAgentKeeper {
                                 None => restore.parts,
                             };
                             if !parts.is_empty() {
-                                events.push(MmAgentEvent::PutBack {
-                                    parts,
-                                    cause: restore.trigger.cause(),
-                                });
+                                events.push(put_back(parts, restore.trigger.cause()));
                             }
                         }
                     }
@@ -498,7 +426,7 @@ impl MmAgentKeeper {
                 };
                 // The failure is new; a refusal already known stays in the
                 // status but isn't written to the history again.
-                events.push(MmAgentEvent::Problems(vec![problem.clone()]));
+                events.push(failed(problem.clone()));
                 self.problems = vec![problem];
                 if !self.unsupported.is_empty() {
                     self.problems.push(MmAgentProblem::Unsupported(self.unsupported.clone()));
@@ -516,6 +444,49 @@ impl MmAgentKeeper {
         }
 
         events
+    }
+
+    /// Puts back what a read started for `read_for` found changed in
+    /// `observed`, or holds the settings back when something keeps changing
+    /// them, which is the line returned.
+    fn keep_to(
+        &mut self,
+        config: &mut MmAgentConfig,
+        observed: &MmAgentSettings,
+        read_for: Option<MmAgentTrigger>,
+        now: Instant,
+    ) -> Option<KeeperEvent> {
+        // An `Apply` that waits sets every value itself. What it is about to
+        // change is the user's own change, not a drift.
+        if !config.enforce || matches!(self.queued_job, Some(MmAgentJob::Apply(_))) {
+            return None;
+        }
+        if !config.has_any_value() {
+            config.capture(observed);
+            return None;
+        }
+        let target = self.unsupported.iter().fold(observed.with_config(config), |target, part| {
+            with_observed(target, observed, *part)
+        });
+        let parts = observed.differing_parts(&target);
+        if parts.is_empty() || self.held_back {
+            return None;
+        }
+        // A fresh start that came while the read ran is what puts them back.
+        // A read nobody triggered (a refresh, the first read) found a change
+        // made elsewhere.
+        let trigger = self
+            .pending_trigger
+            .filter(|trigger| trigger.is_fresh_start())
+            .or(read_for)
+            .unwrap_or(MmAgentTrigger::Changed);
+        if trigger == MmAgentTrigger::Changed && self.restores.count(now) {
+            self.held_back = true;
+            return Some(held_back());
+        }
+        self.pending_restore = Some(PendingRestore { parts, trigger });
+        self.dispatch(MmAgentJob::Apply(target));
+        None
     }
 
     /// Asks for a read unless one is already coming: a job out or waiting
@@ -692,15 +663,15 @@ mod tests {
                 );
                 assert_eq!(
                     applied,
-                    vec![MmAgentEvent::PutBack {
-                        parts: vec![MmAgentPart::MemoryCompression],
-                        cause: Some(HistoryCause::ChangedElsewhere),
-                    }]
+                    vec![put_back(
+                        vec![MmAgentPart::MemoryCompression],
+                        Some(HistoryCause::ChangedElsewhere)
+                    )]
                 );
             } else {
                 assert_eq!(
                     events,
-                    vec![MmAgentEvent::HeldBack],
+                    vec![held_back()],
                     "(change {step}): expected held back | received: {events:?}"
                 );
                 assert!(
@@ -856,7 +827,7 @@ mod tests {
         config: &mut MmAgentConfig,
         settings: &MmAgentSettings,
         now: Instant,
-    ) -> Vec<MmAgentEvent> {
+    ) -> Vec<KeeperEvent> {
         let job = keeper.in_flight.clone().unwrap_or_else(|| {
             panic!("(job to finish): expected one in flight | received: none");
         });
@@ -879,10 +850,7 @@ mod tests {
         let events = finish(&mut keeper, &mut config, &sample_settings(), now);
         assert_eq!(
             events,
-            vec![MmAgentEvent::PutBack {
-                parts: vec![MmAgentPart::MemoryCompression],
-                cause: Some(HistoryCause::Restart),
-            }]
+            vec![put_back(vec![MmAgentPart::MemoryCompression], Some(HistoryCause::Restart))]
         );
     }
 
@@ -906,10 +874,7 @@ mod tests {
         let events = finish(&mut keeper, &mut config, &sample_settings(), now);
         assert_eq!(
             events,
-            vec![MmAgentEvent::PutBack {
-                parts: vec![MmAgentPart::PageCombining],
-                cause: Some(HistoryCause::Wake),
-            }]
+            vec![put_back(vec![MmAgentPart::PageCombining], Some(HistoryCause::Wake))]
         );
         assert!(!keeper.status().busy, "(all triggers read for): expected nothing running");
     }
@@ -930,7 +895,7 @@ mod tests {
             finish(&mut keeper, &mut config, &drifted, now);
             let events = finish(&mut keeper, &mut config, &sample_settings(), now);
             let parts = vec![MmAgentPart::MemoryCompression];
-            assert_eq!(events, [MmAgentEvent::PutBack { parts, cause }], "({trigger:?})");
+            assert_eq!(events, [put_back(parts, cause)], "({trigger:?})");
             // The read of its own finds nothing left to do.
             assert_eq!(finish(&mut keeper, &mut config, &sample_settings(), now), []);
             assert!(!keeper.status().busy, "({trigger:?}): expected nothing running");
@@ -952,8 +917,8 @@ mod tests {
                 finish(&mut keeper, &mut config, &drifted, now);
             }
             let job = keeper.in_flight.clone().unwrap();
-            let failed = MmAgentOutcome { job, result: Err(MmAgentFailure::BadOutput) };
-            keeper.finished(&mut config, failed, now);
+            let outcome = MmAgentOutcome { job, result: Err(MmAgentFailure::BadOutput) };
+            keeper.finished(&mut config, outcome, now);
 
             finish(&mut keeper, &mut config, &drifted, now);
             let events = finish(&mut keeper, &mut config, &sample_settings(), now);
@@ -961,7 +926,7 @@ mod tests {
             let cause = Some(HistoryCause::Restart);
             assert_eq!(
                 events,
-                [MmAgentEvent::PutBack { parts, cause }],
+                [put_back(parts, cause)],
                 "(apply fails: {apply_fails}): expected it put back after the restart"
             );
         }
@@ -1071,10 +1036,10 @@ mod tests {
             MmAgentOutcome { job: MmAgentJob::Apply(sample_settings()), result: Ok(report) },
             now + REFRESH_AFTER,
         );
-        let expected = vec![MmAgentEvent::PutBack {
-            parts: vec![MmAgentPart::MemoryCompression],
-            cause: Some(HistoryCause::ChangedElsewhere),
-        }];
+        let expected = vec![put_back(
+            vec![MmAgentPart::MemoryCompression],
+            Some(HistoryCause::ChangedElsewhere),
+        )];
         assert_eq!(
             events, expected,
             "(apply changed one of four): expected only that one put back | received: {events:?}"
@@ -1103,7 +1068,7 @@ mod tests {
         let refused = MmAgentProblem::Unsupported(vec![MmAgentPart::OperationApi]);
         assert_eq!(
             events,
-            vec![MmAgentEvent::Problems(vec![refused.clone()])],
+            vec![failed(refused.clone())],
             "(apply refused): expected the refusal reported | received: {events:?}"
         );
 
@@ -1153,17 +1118,17 @@ mod tests {
             MmAgentOutcome { job: MmAgentJob::Read, result: Err(MmAgentFailure::BadOutput) },
             now + REFRESH_AFTER,
         );
-        let failed = MmAgentProblem::ReadFailed(MmAgentFailure::BadOutput);
+        let read_failed = MmAgentProblem::ReadFailed(MmAgentFailure::BadOutput);
         let refused = MmAgentProblem::Unsupported(vec![MmAgentPart::OperationApi]);
         assert_eq!(
             events,
-            vec![MmAgentEvent::Problems(vec![failed.clone()])],
+            vec![failed(read_failed.clone())],
             "(read failed after a refusal): expected only the failure written | received: {events:?}"
         );
         let problems = keeper.status().problems;
         assert_eq!(
             problems,
-            vec![failed, refused],
+            vec![read_failed, refused],
             "(read failed after a refusal): expected both in the status | received: {problems:?}"
         );
 
@@ -1228,10 +1193,10 @@ mod tests {
             },
             now + REFRESH_AFTER,
         );
-        let expected = vec![MmAgentEvent::PutBack {
-            parts: vec![MmAgentPart::MemoryCompression],
-            cause: Some(HistoryCause::ChangedElsewhere),
-        }];
+        let expected = vec![put_back(
+            vec![MmAgentPart::MemoryCompression],
+            Some(HistoryCause::ChangedElsewhere),
+        )];
         assert_eq!(
             events, expected,
             "(refresh found a drift): expected it put back as changed elsewhere | received: {events:?}"
@@ -1256,7 +1221,7 @@ mod tests {
         let expected = MmAgentProblem::ReadFailed(MmAgentFailure::TimedOut { seconds: 60 });
         assert_eq!(
             events,
-            vec![MmAgentEvent::Problems(vec![expected.clone()])],
+            vec![failed(expected.clone())],
             "(read timed out): expected the problem reported | received: {events:?}"
         );
         let problems = keeper.status().problems;

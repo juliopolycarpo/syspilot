@@ -32,7 +32,7 @@ use syspilot_proto::update::{
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::events::{Event, EventQueue};
-use crate::worker::ended_within;
+use crate::worker::{ended_within, sibling_path};
 
 /// How long after the service starts the first look is made. Not at once: a
 /// service start is usually a boot, when the machine is busy and may not be
@@ -134,8 +134,7 @@ fn remove_installed_packages(directory: &Path) {
 /// Starts the updater executable for `job`, with its output piped.
 fn spawn_updater(job: Job, directory: &Path) -> io::Result<Child> {
     use std::os::windows::process::CommandExt;
-    let updater = std::env::current_exe()?.with_file_name(UPDATER_EXECUTABLE);
-    let mut command = Command::new(updater);
+    let mut command = Command::new(sibling_path(UPDATER_EXECUTABLE)?);
     match job {
         Job::Check => command.arg(CHECK_COMMAND),
         Job::Install => command.arg(INSTALL_COMMAND).arg(directory),

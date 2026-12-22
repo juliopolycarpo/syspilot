@@ -75,6 +75,21 @@ impl MmAgentSettings {
         }
     }
 
+    /// Takes in the value `change` sets. Keeping or not isn't a setting.
+    pub fn set(&mut self, change: &MmAgentChange) {
+        match *change {
+            MmAgentChange::ApplicationLaunchPrefetching(value) => {
+                self.application_launch_prefetching = value
+            }
+            MmAgentChange::ApplicationPreLaunch(value) => self.application_pre_launch = value,
+            MmAgentChange::MemoryCompression(value) => self.memory_compression = value,
+            MmAgentChange::OperationApi(value) => self.operation_api = value,
+            MmAgentChange::PageCombining(value) => self.page_combining = value,
+            MmAgentChange::MaxOperationApiFiles(value) => self.max_operation_api_files = value,
+            MmAgentChange::Keep(_) => {}
+        }
+    }
+
     /// Which fields differ between `self` (current) and `target` (desired).
     pub fn differing_parts(&self, target: &Self) -> Vec<MmAgentPart> {
         let mut parts = Vec::new();
@@ -129,6 +144,23 @@ impl MmAgentConfig {
             validate_max_operation_api_files(count)?;
         }
         Ok(())
+    }
+
+    /// Keeps the value `change` sets. Leaves `enforce` alone.
+    pub fn set(&mut self, change: &MmAgentChange) {
+        match *change {
+            MmAgentChange::ApplicationLaunchPrefetching(value) => {
+                self.application_launch_prefetching = Some(value)
+            }
+            MmAgentChange::ApplicationPreLaunch(value) => self.application_pre_launch = Some(value),
+            MmAgentChange::MemoryCompression(value) => self.memory_compression = Some(value),
+            MmAgentChange::OperationApi(value) => self.operation_api = Some(value),
+            MmAgentChange::PageCombining(value) => self.page_combining = Some(value),
+            MmAgentChange::MaxOperationApiFiles(value) => {
+                self.max_operation_api_files = Some(value)
+            }
+            MmAgentChange::Keep(_) => {}
+        }
     }
 
     /// Stores every field from `settings` into `self`.
@@ -314,6 +346,36 @@ mod tests {
             page_combining: false,
             max_operation_api_files: 512,
         }
+    }
+
+    #[test]
+    fn a_change_sets_its_own_field_and_no_other() {
+        use MmAgentChange as Change;
+        for (change, part) in [
+            (
+                Change::ApplicationLaunchPrefetching(false),
+                MmAgentPart::ApplicationLaunchPrefetching,
+            ),
+            (Change::ApplicationPreLaunch(false), MmAgentPart::ApplicationPreLaunch),
+            (Change::MemoryCompression(false), MmAgentPart::MemoryCompression),
+            (Change::OperationApi(false), MmAgentPart::OperationApi),
+            (Change::PageCombining(true), MmAgentPart::PageCombining),
+            (Change::MaxOperationApiFiles(7), MmAgentPart::MaxOperationApiFiles),
+        ] {
+            let before = sample_settings();
+            let mut settings = before.clone();
+            settings.set(&change);
+            assert_eq!(before.differing_parts(&settings), [part], "(settings, {change:?})");
+
+            // The config keeps that value and nothing else.
+            let mut config = MmAgentConfig::default();
+            config.set(&change);
+            assert_eq!(before.with_config(&config), settings, "(config, {change:?})");
+        }
+        let (mut settings, mut config) = (sample_settings(), MmAgentConfig::default());
+        settings.set(&Change::Keep(true));
+        config.set(&Change::Keep(true));
+        assert_eq!((settings, config), (sample_settings(), MmAgentConfig::default()));
     }
 
     #[test]

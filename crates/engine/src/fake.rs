@@ -38,6 +38,7 @@ struct RegistryState {
     notifications: VecDeque<(Hive, String)>,
     writes: usize,
     reads: usize,
+    key_lookups: usize,
 }
 
 impl RegistryState {
@@ -171,6 +172,12 @@ impl FakeRegistry {
         lock(&self.0).reads
     }
 
+    /// Number of times the engine asked whether a key exists, as it does for
+    /// each applied unit when it lists what to watch.
+    pub fn key_lookups(&self) -> usize {
+        lock(&self.0).key_lookups
+    }
+
     /// Current value, for assertions.
     pub fn value(&self, hive: &Hive, key: &str, name: &str) -> Option<RegValue> {
         let state = lock(&self.0);
@@ -211,6 +218,7 @@ impl Registry for FakeRegistry {
     }
 
     fn key_exists(&self, hive: &Hive, key: &str) -> Result<bool, OsError> {
+        lock(&self.0).key_lookups += 1;
         Ok(self.has_key(hive, key))
     }
 
@@ -856,15 +864,15 @@ impl FakeLauncher {
     }
 }
 
+/// Worded as the Windows implementation words it.
+fn no_user() -> OsError {
+    OsError::new(OsErrorKind::NotFound, "run as user: no user is logged on", 0)
+}
+
 impl Launcher for FakeLauncher {
     fn run(&self, command: &CommandLine, run_as: RunAs, timeout: Duration) -> Result<i32, OsError> {
         if run_as == RunAs::User && self.sessions.interactive_user_sids().is_empty() {
-            // Worded as the Windows implementation words it.
-            return Err(OsError::new(
-                OsErrorKind::NotFound,
-                "run as user: no user is logged on",
-                0,
-            ));
+            return Err(no_user());
         }
         lock(&self.state).record(command, run_as, None, timeout)
     }
@@ -899,11 +907,7 @@ impl Launcher for FakeLauncher {
         max_bytes: usize,
     ) -> Result<(i32, Vec<u8>), OsError> {
         if run_as == RunAs::User && self.sessions.interactive_user_sids().is_empty() {
-            return Err(OsError::new(
-                OsErrorKind::NotFound,
-                "run as user: no user is logged on",
-                0,
-            ));
+            return Err(no_user());
         }
         lock(&self.state).record_output(command, run_as, timeout, max_bytes)
     }
