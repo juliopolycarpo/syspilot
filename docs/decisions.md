@@ -569,7 +569,8 @@ inlined into them. Building those three for `"z"` takes
 5,120. CI builds it at 1,502,720 bytes instead of 1,571,328, which leaves
 70,144 under the budget. The rest of what the service links (`serde`,
 `serde_core`, `postcard`, `cobs`, `serde_spanned`, `toml_datetime`,
-`toml_writer`) gave 512 bytes more together, so they stay at the default.
+`toml_writer`) gave 512 bytes more together, so they stayed at the default
+until decision 99.
 `syspilot-hw` is not on the list: the service links about 1 KB of it, and the
 sensor worker samples through it.
 

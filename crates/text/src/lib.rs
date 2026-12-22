@@ -1,8 +1,9 @@
 //! Localized UI text and language selection for SysPilot's user-facing
 //! programs (`syspilot` and `syspilot-companion`).
 //!
-//! The service stays language-neutral and never links this crate: keeping all
-//! translations here leaves the resident service's size budget untouched.
+//! The service stays language-neutral and a release of it never links this
+//! crate (a debug build does, through `ctl`): keeping all translations here
+//! leaves the resident service's size budget untouched.
 //! Every string table matches exhaustively on [`Language`], so adding a
 //! language turns every missing translation into a compile error.
 

@@ -32,7 +32,7 @@ describes the service side and the seams the app plugs into.
 | `pawnio` | —                  | The PawnIO device interface.                                      |
 | `hw`     | `proto`, `pawnio`  | Sensor providers and the hub that samples them; the tuning backends. |
 | `sensors`| `proto`, `hw`, `pawnio` | The sensor worker: reads hardware on the service's behalf and, with the `fan-control` feature, follows fan curves. |
-| `ctl`    | `proto` | Command parser and console client. Release client commands run in `syspilot-ctl.exe` under the caller's token. |
+| `ctl`    | `proto`, `text` | Command parser and console client. Release client commands run in `syspilot-ctl.exe` under the caller's token. |
 | `svc`    | `ctl`, `proto`, `engine`, `hw`, `pawnio` | Event loop, pipe server, installer, command line. Uses `hw` only for the hub, `pawnio` only to see whether the driver is installed. |
 | `update` | `proto`            | The updater: finds a new release, verifies its signature and hands it to Windows Installer, on the service's behalf. |
 | `tune`   | `proto`, `hw`      | The tuner: reads and sets tuning values through a vendor's driver (`hw::tuning`), on the service's behalf. |
