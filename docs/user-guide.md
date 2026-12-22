@@ -209,6 +209,9 @@ enabled = ["reliability.storage-sense"]
 > syspilot-svc apply profile.toml
 ```
 
+`apply` refuses a file with a key it doesn't know and names the key, so a
+misspelt `enabled` doesn't turn everything off.
+
 [Custom action recipes](custom-recipes.md) has ready-made actions for
 settings the catalog can't cite.
 

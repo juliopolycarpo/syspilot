@@ -969,7 +969,7 @@ pub fn run_client_command(instance: &Instance, command: Command) -> Result<Strin
         Command::Apply { path } => {
             let text = std::fs::read_to_string(&path)
                 .map_err(|error| format!("read {}: {error}", path.display()))?;
-            let profile = Profile::parse(&text).map_err(|error| error.to_string())?;
+            let profile = Profile::parse_written(&text).map_err(|error| error.to_string())?;
             let (tweaks, actions) = (profile.enabled.len(), profile.custom.len());
             let summary = format!(
                 "Profile applied: {tweaks} {} on, {actions} {}\n",

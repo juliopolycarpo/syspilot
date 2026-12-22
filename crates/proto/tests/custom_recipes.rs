@@ -43,9 +43,12 @@ fn every_recipe_is_a_valid_custom_action() {
     assert!(!blocks.is_empty(), "(recipes): expected ```toml blocks | received: none");
     for (index, block) in blocks.iter().enumerate() {
         // A recipe is the [[custom]] table a reader adds to an exported profile.
-        let profile = Profile::parse(&format!("schema = 1\n{block}")).unwrap_or_else(|error| {
-            panic!("(recipe {index}): expected a valid custom action | received: {error}\n{block}")
-        });
+        let profile =
+            Profile::parse_written(&format!("schema = 1\n{block}")).unwrap_or_else(|error| {
+                panic!(
+                    "(recipe {index}): expected a valid custom action | received: {error}\n{block}"
+                )
+            });
         assert_eq!(
             profile.custom.len(),
             1,

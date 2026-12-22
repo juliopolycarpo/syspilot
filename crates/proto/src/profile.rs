@@ -275,6 +275,31 @@ fn invalid(location: String, expected: &'static str, received: impl ToString) ->
     ProfileError::Invalid { location, expected, received: received.to_string() }
 }
 
+/// Where the first key of `written` is that `known` doesn't have, e.g.
+/// `fan[0].chanel`.
+fn unknown_key(written: &toml::Table, known: &toml::Table) -> Option<String> {
+    written.iter().find_map(|(key, value)| match known.get(key) {
+        None => Some(key.clone()),
+        Some(known) => unknown_key_below(value, known).map(|below| format!("{key}{below}")),
+    })
+}
+
+/// [`unknown_key`] inside one value, as the rest of its location: `.key` in a
+/// table, `[0].key` in a list.
+fn unknown_key_below(written: &toml::Value, known: &toml::Value) -> Option<String> {
+    match (written, known) {
+        (toml::Value::Table(written), toml::Value::Table(known)) => {
+            unknown_key(written, known).map(|key| format!(".{key}"))
+        }
+        (toml::Value::Array(written), toml::Value::Array(known)) => {
+            written.iter().zip(known).enumerate().find_map(|(index, (written, known))| {
+                unknown_key_below(written, known).map(|below| format!("[{index}]{below}"))
+            })
+        }
+        _ => None,
+    }
+}
+
 /// `error` as a profile error at `location`, the section it was found in.
 fn from_field(location: &str, error: InvalidField) -> ProfileError {
     ProfileError::Invalid {
@@ -307,6 +332,27 @@ impl Profile {
             toml::from_str(text).map_err(|error| ProfileError::Syntax(error.to_string()))?;
         profile.validate()?;
         Ok(profile)
+    }
+
+    /// Parses and validates a document a person wrote. A key SysPilot doesn't
+    /// know is refused: dropped as [`Self::parse`] drops it, a misspelt
+    /// `enabled` would turn everything off (#642). The service reads its own
+    /// saved profile with [`Self::parse`], since a newer version may have
+    /// written it.
+    pub fn parse_written(text: &str) -> Result<Self, ProfileError> {
+        let profile = Self::parse(text)?;
+        let syntax = |error: &dyn fmt::Display| ProfileError::Syntax(error.to_string());
+        let written: toml::Table = toml::from_str(text).map_err(|error| syntax(&error))?;
+        // Every field of the profile is written, so a key that isn't here is
+        // one that parsing dropped.
+        let known = toml::Table::try_from(&profile).map_err(|error| syntax(&error))?;
+        match unknown_key(&written, &known) {
+            None => Ok(profile),
+            Some(key) => {
+                let received = key.rsplit('.').next().unwrap_or_default().to_owned();
+                Err(invalid(key, "a key SysPilot knows", received))
+            }
+        }
     }
 
     /// Renders the profile as a TOML document.
@@ -618,6 +664,37 @@ core-p7-voltage = 1000
             received.as_ref() == Ok(&expected),
             "(profile with a byte order mark): expected the sample profile | received: {received:?}"
         );
+    }
+
+    /// Issue #642: `apply` dropped a key it didn't know, so a misspelt
+    /// `enabled` turned every setting off.
+    #[test]
+    fn a_written_profile_with_a_key_nobody_knows_is_refused_by_its_place() {
+        let written = Profile::parse_written(SAMPLE);
+        assert!(
+            written.as_ref() == Ok(&Profile::parse(SAMPLE).unwrap()),
+            "(sample profile): expected it as `parse` reads it | received: {written:?}"
+        );
+        for (text, location) in [
+            ("enabeld = [\"privacy.advertising-id\"]", "enabeld"),
+            ("[logging]\nmax-file-kb = 1", "logging.max-file-kb"),
+            (
+                "[[fan]]\nchannel = \"board.pwm2\"\nsources = [\"cpu.package.temp\"]\n\
+                 points = [[40, 30], [80, 100]]\nmin-duty = 40",
+                "fan[0].min-duty",
+            ),
+        ] {
+            let text = format!("schema = 1\n{text}");
+            assert!(
+                Profile::parse(&text).is_ok(),
+                "({location}): expected the lenient parse to take it, as the service's load does"
+            );
+            let refused = Profile::parse_written(&text);
+            assert!(
+                matches!(&refused, Err(ProfileError::Invalid { location: at, .. }) if at == location),
+                "({location}): expected a refusal that names it | received: {refused:?}"
+            );
+        }
     }
 
     #[test]
