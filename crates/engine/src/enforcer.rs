@@ -1030,6 +1030,12 @@ impl Enforcer {
         self.store_error.as_deref()
     }
 
+    /// Whether `applied.toml` couldn't be read, so that nobody knows which
+    /// settings are applied: [`Enforcer::pending_reverts`] counts none then.
+    pub fn originals_unread(&self) -> bool {
+        self.applied_unread.is_some()
+    }
+
     /// Number of applied settings that are waiting to be restored: per-user
     /// settings of users who are not signed in, and reverts that failed.
     pub fn pending_reverts(&self) -> usize {
@@ -5272,6 +5278,7 @@ kind = \"Applied\"
             ) && line.contains("applied.toml couldn't be read")),
             "(history while the originals can't be read): expected a line with the reason | received: {said:?}"
         );
+        assert!(restarted.originals_unread(), "(held file): expected the originals unread");
         assert!(
             restarted
                 .store_error()
@@ -5297,6 +5304,7 @@ kind = \"Applied\"
         // Released: the next sign-in (the service sends no second boot) reads
         // it, adopts the unit and restores the drift.
         restarted.trigger(&TriggerEvent::Logon { sid: ALICE.into() });
+        assert!(!restarted.originals_unread(), "(once read): expected the originals known");
         assert_eq!(restarted.store_error(), None);
         assert_eq!(
             fixture.value(),
