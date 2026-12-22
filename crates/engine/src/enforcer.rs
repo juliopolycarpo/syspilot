@@ -1435,7 +1435,9 @@ impl Enforcer {
             Ok(_) => return,
             Err(error) => Err(error),
         };
-        if let Err(error) = outcome {
+        if let Err(error) = outcome
+            && !self.plan_is_gone(&unit.target())
+        {
             let described = self.describe_unit(&unit.action, &unit.target());
             self.record_note(
                 &unit.entry,
@@ -1556,6 +1558,12 @@ impl Enforcer {
                         }
                     }
                     self.record(&unit.entry, HistoryKind::Reverted, described);
+                }
+                // A plan deleted since the pass listed it has nothing left to
+                // put back, as in `forget_deleted_plans`.
+                Err(_) if self.plan_is_gone(&unit.target()) => {
+                    self.applied.remove(position);
+                    self.runtime.remove(&unit.key());
                 }
                 Err(error) => {
                     // Keep the snapshot and try again on the next reconcile.
@@ -3752,6 +3760,35 @@ mod tests {
         assert_eq!(fixture.unit_plans(), [Some(BALANCED.to_owned())]);
         assert_eq!(fixture.enforcer.status()[0].state, ActionState::Compliant);
         fixture.assert_ac(BALANCED, "balanced", 100);
+    }
+
+    /// As above for a plan that had its unit already: a pass that looks at it
+    /// says nothing, and the next one forgets it.
+    #[test]
+    fn an_applied_plan_deleted_after_it_was_listed_is_forgotten_without_a_failure() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        fixture.fake.power.delete_after_next_listing(SAVER);
+        fixture.enforcer.trigger(&TriggerEvent::Boot);
+        fixture.enforcer.trigger(&TriggerEvent::Boot);
+
+        assert_eq!(failed_lines(&fixture.enforcer), Vec::<String>::new(), "(history)");
+        assert_eq!(fixture.unit_plans(), [Some(BALANCED.to_owned())]);
+    }
+
+    /// Turning the tweak off as its plan goes away has nothing to put back.
+    #[test]
+    fn a_plan_deleted_as_the_tweak_is_put_back_leaves_no_failure() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.fake.power.delete_after_next_listing(SAVER);
+        fixture.enforcer.reconcile();
+
+        assert_eq!(failed_lines(&fixture.enforcer), Vec::<String>::new(), "(history)");
+        assert!(fixture.enforcer.applied.is_empty(), "(units): expected none left");
+        assert_eq!(fixture.enforcer.pending_reverts(), 0);
+        fixture.assert_ac(BALANCED, "balanced", 5);
     }
 
     /// A plan that is still there keeps its problem.
