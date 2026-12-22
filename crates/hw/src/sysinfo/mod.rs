@@ -21,6 +21,9 @@ mod topology;
 pub(crate) use graphics::has_amd_adapter;
 use syspilot_proto::message::SystemInfo;
 
+/// Title of the section that holds the baseboard's strings.
+pub(crate) const BOARD_SECTION: &str = "Motherboard";
+
 /// Reads this machine and builds the summary and the display sections.
 pub fn collect() -> SystemInfo {
     assemble::collect_from(&live::LiveSystem)

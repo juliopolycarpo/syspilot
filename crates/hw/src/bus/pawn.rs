@@ -23,8 +23,9 @@ use super::SPD_PAGE_SELECT_ADDRESSES;
 #[cfg(feature = "fan-control")]
 use super::is_permitted_fan_register;
 use super::{
-    BusError, LogicalCpu, Msr, PchReading, PchRoute, PchThermal, SMN_THERMAL_BLOCK, Smbus, Smn,
-    SuperIo, SuperIoSlot, Unlock, is_permitted_bank, is_permitted_smn_address,
+    BANK_SELECT_INDEX, BusError, LogicalCpu, Msr, PchReading, PchRoute, PchThermal,
+    SMN_THERMAL_BLOCK, Smbus, Smn, SuperIo, SuperIoSlot, Unlock, is_permitted_bank,
+    is_permitted_smn_address,
 };
 
 /// The thread and processor calls [`ThreadPin`] makes, behind a trait so the
@@ -412,7 +413,6 @@ pub struct PawnSuperIo {
 }
 
 /// Index of the Nuvoton bank-select register in the hardware monitor.
-const NUVOTON_BANK_SELECT_INDEX: u8 = 0x4E;
 /// Logical-device-select configuration register.
 const LOGICAL_DEVICE_SELECT_REGISTER: u64 = 0x07;
 /// ITE leaves configuration mode by writing this value to register `0x02`.
@@ -530,7 +530,7 @@ impl SuperIo for PawnSuperIo {
     fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
         self.bank_select_armed = None;
         self.write_port(base.wrapping_add(5), index)?;
-        if index == NUVOTON_BANK_SELECT_INDEX {
+        if index == BANK_SELECT_INDEX {
             self.bank_select_armed = Some(base);
         }
         Ok(())
@@ -542,7 +542,7 @@ impl SuperIo for PawnSuperIo {
             return Err(BusError::rejected(
                 "hwm_write_bank",
                 format!(
-                    "a write directly after selecting index {NUVOTON_BANK_SELECT_INDEX:#04x} at base {base:#06x}"
+                    "a write directly after selecting index {BANK_SELECT_INDEX:#04x} at base {base:#06x}"
                 ),
                 "no matching bank-select index was set",
             ));
@@ -585,7 +585,7 @@ impl SuperIo for PawnSuperIo {
         let [bank, index] = address.to_be_bytes();
         let (index_port, data_port) = (base.wrapping_add(5), base.wrapping_add(6));
         let written = (|| {
-            self.write_port(index_port, NUVOTON_BANK_SELECT_INDEX)?;
+            self.write_port(index_port, BANK_SELECT_INDEX)?;
             self.write_port(data_port, bank)?;
             self.write_port(index_port, index)?;
             self.write_port(data_port, value)
@@ -594,7 +594,7 @@ impl SuperIo for PawnSuperIo {
         // failed. Selecting the bank register first means this cannot land a
         // data write on the register the failed sequence left indexed.
         let restored = self
-            .write_port(index_port, NUVOTON_BANK_SELECT_INDEX)
+            .write_port(index_port, BANK_SELECT_INDEX)
             .and_then(|()| self.write_port(data_port, 0));
         written.and(restored)
     }

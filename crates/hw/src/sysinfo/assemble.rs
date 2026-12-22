@@ -9,6 +9,7 @@
 
 use syspilot_proto::message::{InfoSection, SystemInfo, SystemSummary};
 
+use super::BOARD_SECTION;
 use super::format::{SizeUnits, format_megahertz, format_size, format_transfers, normalize_date};
 use super::graphics::GraphicsAdapter;
 use super::release::{OperatingSystem, build_text, windows_name};
@@ -137,7 +138,7 @@ fn motherboard_section(board: Option<&BoardRecord>) -> Option<InfoSection> {
     rows.real("Manufacturer", board.manufacturer.as_deref());
     rows.real("Product", board.product.as_deref());
     rows.real("Version", board.version.as_deref());
-    rows.into_section("Motherboard")
+    rows.into_section(BOARD_SECTION)
 }
 
 fn bios_section(
@@ -552,6 +553,12 @@ mod tests {
         assert_eq!(row(bios, "Version"), Some("5.11"));
         assert_eq!(row(bios, "Release date"), Some("2023-03-22"));
         assert_eq!(row(bios, "SMBIOS version"), Some("3.0"));
+    }
+
+    #[test]
+    fn the_fan_status_finds_the_board_in_the_assembled_sections() {
+        let identity = crate::fan::layout::board_identity(&collect_from(&fixture_machine()));
+        assert_eq!(identity, Some(("MACHINIST".to_owned(), "E5-MR9A PRO".to_owned())));
     }
 
     #[test]

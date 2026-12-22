@@ -14,6 +14,7 @@
 use syspilot_proto::sensor::SensorKind;
 
 use crate::bus::{BusError, SuperIo};
+use crate::fan::layout::{channel_key, tachometer_key};
 
 use super::{Channel, MonitorChip};
 
@@ -470,57 +471,27 @@ enum Source {
     Duty(usize),
 }
 
-struct Snapshot {
-    temperatures: Vec<Option<f64>>,
-    voltages: Vec<Option<f64>>,
-    fans: Vec<Option<f64>>,
-    duty: Vec<Option<f64>>,
-}
-
-/// Which channels a pass reads: every one the chip has while discovering,
-/// the declared ones afterwards. A channel that is not wanted costs no
-/// register read, and its entry of the [`Snapshot`] is `None`.
-#[derive(Debug, Clone)]
-struct Wanted {
-    temperatures: Vec<bool>,
-    voltages: Vec<bool>,
-    fans: Vec<bool>,
-    duty: Vec<bool>,
-}
-
-impl Wanted {
-    fn none(spec: &Spec) -> Self {
-        Self {
-            temperatures: vec![false; spec.temperatures],
-            voltages: vec![false; spec.voltage_slots()],
-            fans: vec![false; spec.fans],
-            duty: vec![false; spec.controls],
+/// The channel `source` is published as.
+fn channel(source: Source) -> Channel {
+    match source {
+        Source::Temperature(index) => Channel::new(
+            format!("board.temp.temp{}", index + 1),
+            format!("Temperature {}", index + 1),
+            SensorKind::Temperature,
+        ),
+        Source::Voltage(index) => {
+            Channel::new(format!("board.vin{index}"), format!("VIN{index}"), SensorKind::Voltage)
         }
-    }
-
-    fn everything(spec: &Spec) -> Self {
-        Self {
-            temperatures: vec![true; spec.temperatures],
-            voltages: (0..spec.voltage_slots()).map(|index| index < spec.voltages).collect(),
-            fans: vec![true; spec.fans],
-            duty: vec![true; spec.controls],
-        }
-    }
-
-    fn declared(spec: &Spec, declared: &[Source]) -> Self {
-        let mut wanted = Self::none(spec);
-        for &source in declared {
-            let flag = match source {
-                Source::Temperature(index) => wanted.temperatures.get_mut(index),
-                Source::Voltage(index) => wanted.voltages.get_mut(index),
-                Source::Fan(index) => wanted.fans.get_mut(index),
-                Source::Duty(index) => wanted.duty.get_mut(index),
-            };
-            if let Some(flag) = flag {
-                *flag = true;
-            }
-        }
-        wanted
+        Source::Fan(index) => Channel::new(
+            tachometer_key(index as u8 + 1),
+            format!("Fan {}", index + 1),
+            SensorKind::Fan,
+        ),
+        Source::Duty(index) => Channel::new(
+            channel_key(index as u8 + 1),
+            format!("Fan {} duty", index + 1),
+            SensorKind::Duty,
+        ),
     }
 }
 
@@ -538,8 +509,8 @@ pub struct It87xx {
     /// [`SHARED_INPUT_SELECT`] as discovery read it; `None` until then, and
     /// when the read did not take, which leaves the shared registers unread.
     shared_select: Option<u8>,
+    /// The channels discovery found, in the order a pass reads them.
     declared: Vec<Source>,
-    wanted: Wanted,
 }
 
 /// What a register shared by a temperature and a voltage holds.
@@ -557,7 +528,7 @@ impl It87xx {
         let spec = chip.spec();
         let sixteen_bit_fans =
             (chip != Chip::It8705F || version >= 3) && (chip != Chip::It8712F || version >= 8);
-        let mut reader = Self {
+        Self {
             chip,
             base,
             spec,
@@ -565,10 +536,7 @@ impl It87xx {
             fans_disabled: vec![false; spec.fans],
             shared_select: None,
             declared: Vec::new(),
-            wanted: Wanted::none(&spec),
-        };
-        reader.wanted = reader.everything_present();
-        reader
+        }
     }
 
     /// Tells the reader what detection read from [`PIN_SELECT_REGISTER`]:
@@ -577,7 +545,6 @@ impl It87xx {
     #[must_use]
     pub fn with_avcc_routed(mut self, avcc_routed: bool) -> Self {
         self.spec = self.chip.spec_with(avcc_routed);
-        self.wanted = self.everything_present();
         self
     }
 
@@ -602,22 +569,31 @@ impl It87xx {
         }
     }
 
-    /// Every channel the chip has: all of them, except that a shared register
-    /// counts only for what the BIOS configured it to hold.
-    fn everything_present(&self) -> Wanted {
-        let mut present = Wanted::everything(&self.spec);
-        if self.spec.shared_inputs {
-            for slot in 0..SHARED_INPUTS {
-                let input = self.shared_input(slot);
-                if let Some(flag) = present.temperatures.get_mut(FIRST_SHARED_TEMPERATURE + slot) {
-                    *flag = input == SharedInput::Temperature;
-                }
-                if let Some(flag) = present.voltages.get_mut(FIRST_SHARED_VOLTAGE + slot) {
-                    *flag = input == SharedInput::Voltage;
-                }
+    /// Every channel the chip has, in the order a pass reads them: all of
+    /// them, except that a shared register counts only for what the BIOS
+    /// configured it to hold, and a fan input that isn't enabled for 16-bit
+    /// counting doesn't count.
+    fn present(&self) -> Vec<Source> {
+        let shared = self.spec.shared_inputs;
+        let temperatures = (0..self.spec.temperatures).filter(|&index| {
+            !shared
+                || index < FIRST_SHARED_TEMPERATURE
+                || self.shared_input(index - FIRST_SHARED_TEMPERATURE) == SharedInput::Temperature
+        });
+        let voltages = (0..self.spec.voltage_slots()).filter(|&index| {
+            if shared && index >= FIRST_SHARED_VOLTAGE {
+                self.shared_input(index - FIRST_SHARED_VOLTAGE) == SharedInput::Voltage
+            } else {
+                index < self.spec.voltages
             }
-        }
-        present
+        });
+        let fans = (0..self.spec.fans).filter(|&index| !self.fans_disabled[index]);
+        temperatures
+            .map(Source::Temperature)
+            .chain(voltages.map(Source::Voltage))
+            .chain(fans.map(Source::Fan))
+            .chain((0..self.spec.controls).map(Source::Duty))
+            .collect()
     }
 
     /// Which fan inputs count with 16 bits: inputs 4 and 5 and (on bigger
@@ -652,59 +628,41 @@ impl It87xx {
         f64::from(raw) * self.spec.gain * divider
     }
 
-    fn read_voltages(&self, io: &mut dyn SuperIo) -> Result<Vec<Option<f64>>, BusError> {
-        let mut values = Vec::with_capacity(self.spec.voltage_slots());
-        for (index, &register) in VOLTAGE_REGISTERS[..self.spec.voltage_slots()].iter().enumerate()
-        {
-            if !self.wanted.voltages[index] {
-                values.push(None);
-                continue;
-            }
-            values.push(
-                self.read_register(io, register)?
-                    .filter(|&raw| raw != 0 && raw != VOLTAGE_CLIPPED)
-                    .map(|raw| self.volts(index, raw)),
-            );
+    /// Reads the value of `source`. `divisors` lasts one pass: see
+    /// [`It87xx::read_fan_8_bit`].
+    fn read_source(
+        &self,
+        io: &mut dyn SuperIo,
+        source: Source,
+        divisors: &mut Option<u8>,
+    ) -> Result<Option<f64>, BusError> {
+        match source {
+            Source::Temperature(index) => self.read_temperature(io, index),
+            Source::Voltage(index) => self.read_voltage(io, index),
+            Source::Fan(index) if self.sixteen_bit_fans => self.read_fan_16_bit(io, index),
+            Source::Fan(index) => self.read_fan_8_bit(io, index, divisors),
+            Source::Duty(index) => self.read_duty(io, index),
         }
-        Ok(values)
     }
 
-    fn read_temperatures(&self, io: &mut dyn SuperIo) -> Result<Vec<Option<f64>>, BusError> {
-        let mut values = Vec::with_capacity(self.spec.temperatures);
-        for index in 0..self.spec.temperatures {
-            if !self.wanted.temperatures[index] {
-                values.push(None);
-                continue;
-            }
-            let register = TEMPERATURE_REGISTERS[index];
-            // 0 and 127 and above are "no sensor"; negative values do not occur.
-            values.push(
-                self.read_register(io, register)?
-                    .map(|raw| raw as i8)
-                    .filter(|&degrees| degrees > 0 && degrees < i8::MAX)
-                    .map(f64::from),
-            );
-        }
-        Ok(values)
+    fn read_voltage(&self, io: &mut dyn SuperIo, index: usize) -> Result<Option<f64>, BusError> {
+        Ok(self
+            .read_register(io, VOLTAGE_REGISTERS[index])?
+            .filter(|&raw| raw != 0 && raw != VOLTAGE_CLIPPED)
+            .map(|raw| self.volts(index, raw)))
     }
 
-    fn read_fans(&self, io: &mut dyn SuperIo) -> Result<Vec<Option<f64>>, BusError> {
-        let mut values = Vec::with_capacity(self.spec.fans);
-        // The divisor register serves fans 1 and 2 of one pass: read it once,
-        // when the first 8-bit fan needs it.
-        let mut divisors = None;
-        for index in 0..self.spec.fans {
-            if self.fans_disabled[index] || !self.wanted.fans[index] {
-                values.push(None);
-                continue;
-            }
-            values.push(if self.sixteen_bit_fans {
-                self.read_fan_16_bit(io, index)?
-            } else {
-                self.read_fan_8_bit(io, index, &mut divisors)?
-            });
-        }
-        Ok(values)
+    fn read_temperature(
+        &self,
+        io: &mut dyn SuperIo,
+        index: usize,
+    ) -> Result<Option<f64>, BusError> {
+        // 0 and 127 and above are "no sensor"; negative values do not occur.
+        Ok(self
+            .read_register(io, TEMPERATURE_REGISTERS[index])?
+            .map(|raw| raw as i8)
+            .filter(|&degrees| degrees > 0 && degrees < i8::MAX)
+            .map(f64::from))
     }
 
     fn read_fan_16_bit(&self, io: &mut dyn SuperIo, index: usize) -> Result<Option<f64>, BusError> {
@@ -753,49 +711,20 @@ impl It87xx {
         })
     }
 
-    fn read_duty(&self, io: &mut dyn SuperIo) -> Result<Vec<Option<f64>>, BusError> {
-        let registers = self.chip.duty_registers();
-        let mut values = Vec::with_capacity(self.spec.controls);
-        for index in 0..self.spec.controls {
-            if !self.wanted.duty[index] {
-                values.push(None);
-                continue;
-            }
-            let Some(control) = self.read_register(io, registers[index])? else {
-                values.push(None);
-                continue;
-            };
-            // Bit 7 set: the chip's automatic mode owns the output and the
-            // register does not hold the duty.
-            if control & 0x80 != 0 {
-                values.push(None);
-            } else if self.spec.extended_duty {
-                values.push(
-                    self.read_register(io, DUTY_EXTENDED[index])?
-                        .map(|raw| (f64::from(raw) * 100.0 / 255.0).round()),
-                );
-            } else {
-                values.push(Some((f64::from(control & 0x7F) * 100.0 / 127.0).round()));
-            }
-        }
-        Ok(values)
-    }
-
-    fn snapshot(&self, io: &mut dyn SuperIo) -> Result<Snapshot, BusError> {
-        Ok(Snapshot {
-            temperatures: self.read_temperatures(io)?,
-            voltages: self.read_voltages(io)?,
-            fans: self.read_fans(io)?,
-            duty: self.read_duty(io)?,
-        })
-    }
-
-    fn value_of(snapshot: &Snapshot, source: Source) -> Option<f64> {
-        match source {
-            Source::Temperature(index) => snapshot.temperatures.get(index).copied().flatten(),
-            Source::Voltage(index) => snapshot.voltages.get(index).copied().flatten(),
-            Source::Fan(index) => snapshot.fans.get(index).copied().flatten(),
-            Source::Duty(index) => snapshot.duty.get(index).copied().flatten(),
+    fn read_duty(&self, io: &mut dyn SuperIo, index: usize) -> Result<Option<f64>, BusError> {
+        let Some(control) = self.read_register(io, self.chip.duty_registers()[index])? else {
+            return Ok(None);
+        };
+        // Bit 7 set: the chip's automatic mode owns the output and the
+        // register does not hold the duty.
+        if control & 0x80 != 0 {
+            Ok(None)
+        } else if self.spec.extended_duty {
+            Ok(self
+                .read_register(io, DUTY_EXTENDED[index])?
+                .map(|raw| (f64::from(raw) * 100.0 / 255.0).round()))
+        } else {
+            Ok(Some((f64::from(control & 0x7F) * 100.0 / 127.0).round()))
         }
     }
 }
@@ -810,58 +739,20 @@ impl MonitorChip for It87xx {
         self.read_shared_select(io)?;
         // Discovery reads every channel the chip has; only later passes are
         // narrowed to what it declared.
-        self.wanted = self.everything_present();
-        let snapshot = self.snapshot(io)?;
         let mut declared = Vec::new();
-        let mut channels = Vec::new();
-        for (index, value) in snapshot.temperatures.iter().enumerate() {
-            if value.is_some() {
-                declared.push(Source::Temperature(index));
-                channels.push(Channel::new(
-                    format!("board.temp.temp{}", index + 1),
-                    format!("Temperature {}", index + 1),
-                    SensorKind::Temperature,
-                ));
+        let mut divisors = None;
+        for source in self.present() {
+            if self.read_source(io, source, &mut divisors)?.is_some() {
+                declared.push(source);
             }
         }
-        for (index, value) in snapshot.voltages.iter().enumerate() {
-            if value.is_some() {
-                declared.push(Source::Voltage(index));
-                channels.push(Channel::new(
-                    format!("board.vin{index}"),
-                    format!("VIN{index}"),
-                    SensorKind::Voltage,
-                ));
-            }
-        }
-        for (index, value) in snapshot.fans.iter().enumerate() {
-            if value.is_some() {
-                declared.push(Source::Fan(index));
-                channels.push(Channel::new(
-                    format!("board.fan{}", index + 1),
-                    format!("Fan {}", index + 1),
-                    SensorKind::Fan,
-                ));
-            }
-        }
-        for (index, value) in snapshot.duty.iter().enumerate() {
-            if value.is_some() {
-                declared.push(Source::Duty(index));
-                channels.push(Channel::new(
-                    format!("board.pwm{}", index + 1),
-                    format!("Fan {} duty", index + 1),
-                    SensorKind::Duty,
-                ));
-            }
-        }
-        self.wanted = Wanted::declared(&self.spec, &declared);
         self.declared = declared;
-        Ok(channels)
+        Ok(self.declared.iter().map(|&source| channel(source)).collect())
     }
 
     fn read(&mut self, io: &mut dyn SuperIo) -> Result<Vec<Option<f64>>, BusError> {
-        let snapshot = self.snapshot(io)?;
-        Ok(self.declared.iter().map(|&source| Self::value_of(&snapshot, source)).collect())
+        let mut divisors = None;
+        self.declared.iter().map(|&source| self.read_source(io, source, &mut divisors)).collect()
     }
 }
 
@@ -980,6 +871,70 @@ mod tests {
             all[usize::from(register)].1 = value;
         }
         all
+    }
+
+    /// One value for each of `inputs` inputs of a kind, read as one pass;
+    /// `None` for an input the chip doesn't have now.
+    fn read_inputs(
+        chip: &It87xx,
+        io: &mut dyn SuperIo,
+        inputs: usize,
+        source: fn(usize) -> Source,
+    ) -> Vec<Option<f64>> {
+        let present = chip.present();
+        let mut divisors = None;
+        (0..inputs)
+            .map(source)
+            .map(|source| {
+                if present.contains(&source) {
+                    chip.read_source(io, source, &mut divisors).unwrap()
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    fn read_temperatures(chip: &It87xx, io: &mut dyn SuperIo) -> Vec<Option<f64>> {
+        read_inputs(chip, io, chip.spec.temperatures, Source::Temperature)
+    }
+
+    fn read_voltages(chip: &It87xx, io: &mut dyn SuperIo) -> Vec<Option<f64>> {
+        read_inputs(chip, io, chip.spec.voltage_slots(), Source::Voltage)
+    }
+
+    fn read_fans(chip: &It87xx, io: &mut dyn SuperIo) -> Vec<Option<f64>> {
+        read_inputs(chip, io, chip.spec.fans, Source::Fan)
+    }
+
+    fn read_duty(chip: &It87xx, io: &mut dyn SuperIo) -> Vec<Option<f64>> {
+        read_inputs(chip, io, chip.spec.controls, Source::Duty)
+    }
+
+    #[test]
+    fn the_present_channels_follow_the_select_register_and_the_fan_enables() {
+        let mut chip = It87xx::new(Chip::It8686E, 0, BASE);
+        chip.shared_select = Some(0b00_01_10);
+        chip.fans_disabled[5] = true;
+        let expected: Vec<Source> = (0..4)
+            .map(Source::Temperature)
+            .chain((0..9).chain([11]).map(Source::Voltage))
+            .chain((0..5).map(Source::Fan))
+            .chain((0..5).map(Source::Duty))
+            .collect();
+        assert_eq!(chip.present(), expected);
+    }
+
+    #[test]
+    fn each_kind_of_source_has_its_key_label_and_kind() {
+        for (source, key, label, kind) in [
+            (Source::Temperature(0), "board.temp.temp1", "Temperature 1", SensorKind::Temperature),
+            (Source::Voltage(3), "board.vin3", "VIN3", SensorKind::Voltage),
+            (Source::Fan(1), "board.fan2", "Fan 2", SensorKind::Fan),
+            (Source::Duty(2), "board.pwm3", "Fan 3 duty", SensorKind::Duty),
+        ] {
+            assert_eq!(channel(source), Channel::new(key, label, kind), "({source:?})");
+        }
     }
 
     #[test]
@@ -1122,7 +1077,7 @@ mod tests {
             let chip = It87xx::new(chip_kind, 0, BASE);
             let avcc3 = if AVCC3_CHIPS.contains(&chip_kind) { 2.0 * gain } else { gain } * 137.0;
             let mut io = replay(&registers(&[(0x23, 137), (0x27, 137), (0x28, 137), (0x2F, 137)]));
-            let volts = chip.read_voltages(&mut io).unwrap();
+            let volts = read_voltages(&chip, &mut io);
             let rail = if doubled { 2.0 * gain } else { gain } * 137.0;
             let expected = |index: usize, volts_here: f64| -> Option<f64> {
                 (index < chip.spec.voltages).then_some(volts_here)
@@ -1173,7 +1128,7 @@ mod tests {
         }
         let it8613e = It87xx::new(Chip::It8613E, 0, BASE);
         let mut io = replay(&registers(&[(0x2F, 0x96)]));
-        let volts = it8613e.read_voltages(&mut io).unwrap();
+        let volts = read_voltages(&it8613e, &mut io);
         assert!(
             volts[9].is_some_and(|volts| (volts - 3.30).abs() < 1e-9),
             "(IT8613E VIN9 at 0x96): expected 3.30 V | received: {:?}",
@@ -1187,7 +1142,7 @@ mod tests {
     fn vin9_is_not_doubled_on_a_chip_without_the_avcc3_feature() {
         let chip = It87xx::new(Chip::It8688E, 0, BASE);
         let mut io = replay(&registers(&[(SHARED_INPUT_SELECT, 0), (0x2F, 100)]));
-        let volts = chip.read_voltages(&mut io).unwrap();
+        let volts = read_voltages(&chip, &mut io);
         assert!(
             volts[9].is_some_and(|volts| (volts - 1.2).abs() < 1e-9),
             "(IT8688E VIN9 at 100 counts): expected 1.2 V | received: {:?}",
@@ -1224,7 +1179,7 @@ mod tests {
     fn vin3_at_100_counts(chip_kind: Chip, avcc_routed: bool) -> f64 {
         let chip = It87xx::new(chip_kind, 0, BASE).with_avcc_routed(avcc_routed);
         let mut io = replay(&registers(&[(0x23, 100)]));
-        chip.read_voltages(&mut io).unwrap()[3].unwrap_or(f64::NAN)
+        read_voltages(&chip, &mut io)[3].unwrap_or(f64::NAN)
     }
 
     /// Voltage input 3 reads double only when the pin-selection bit says AVCC
@@ -1370,8 +1325,7 @@ mod tests {
             (0x2F, 50),
         ]));
         chip.read_shared_select(&mut io).unwrap();
-        chip.wanted = chip.everything_present();
-        let temperatures = chip.read_temperatures(&mut io).unwrap();
+        let temperatures = read_temperatures(&chip, &mut io);
         assert_eq!(
             temperatures,
             [Some(40.0), None, None, None, Some(126.0), Some(1.0)],
@@ -1695,7 +1649,7 @@ mod tests {
     fn voltages_scale_by_the_chip_gain_and_drop_zero_and_clipped() {
         let chip = It87xx::new(Chip::It8688E, 0, BASE);
         let mut io = replay(&registers(&[(0x20, 100), (0x21, 0), (0x22, 0xFF), (0x2F, 255 - 1)]));
-        let volts = chip.read_voltages(&mut io).unwrap();
+        let volts = read_voltages(&chip, &mut io);
         assert_eq!(volts.len(), 13, "(voltage slots): inputs 10 to 12 exist on this chip");
         assert!(volts[10..].iter().all(Option::is_none), "(inputs 10 to 12 not selected)");
         assert!((volts[0].unwrap() - 1.2).abs() < 1e-9);
@@ -1722,7 +1676,7 @@ mod tests {
             (0x80, 0x40),
             (0x81, 0x00),
         ]));
-        let fans = chip.read_fans(&mut io).unwrap();
+        let fans = read_fans(&chip, &mut io);
         assert_eq!(fans[0], Some(1125.0));
         assert_eq!(fans[1], Some(0.0));
         assert_eq!(fans[2], None);
@@ -1767,7 +1721,7 @@ mod tests {
         assert!(!chip.sixteen_bit_fans);
         let mut io =
             replay(&registers(&[(0x0B, 0b0000_0010), (0x0D, 100), (0x0E, 100), (0x0F, 100)]));
-        let fans = chip.read_fans(&mut io).unwrap();
+        let fans = read_fans(&chip, &mut io);
         assert_eq!(fans[0], Some(1_350_000.0 / 400.0));
         assert_eq!(fans[1], Some(1_350_000.0 / 100.0));
         assert_eq!(fans[2], Some(1_350_000.0 / 200.0), "fan 3 divides by 2");
@@ -1784,7 +1738,7 @@ mod tests {
             let read = |divisors: u8| {
                 let mut io =
                     replay(&registers(&[(0x0B, divisors), (0x0D, 100), (0x0E, 100), (0x0F, 100)]));
-                chip.read_fans(&mut io).unwrap()[2]
+                read_fans(&chip, &mut io)[2]
             };
             assert_eq!(
                 read(0x00),
@@ -1809,7 +1763,7 @@ mod tests {
     fn an_eight_bit_count_of_zero_is_invalid_and_of_0xff_is_a_stopped_fan() {
         let chip = It87xx::new(Chip::It8705F, 2, BASE);
         let mut io = replay(&registers(&[(0x0B, 0), (0x0D, 0), (0x0E, 0xFF), (0x0F, 0)]));
-        let fans = chip.read_fans(&mut io).unwrap();
+        let fans = read_fans(&chip, &mut io);
         assert_eq!(fans, [None, Some(0.0), None]);
     }
 
@@ -1835,7 +1789,7 @@ mod tests {
             (0x17, 0x00),
             (0x73, 0x80),
         ]));
-        let duty = chip.read_duty(&mut io).unwrap();
+        let duty = read_duty(&chip, &mut io);
         assert_eq!(duty[0], None);
         assert_eq!(duty[1], Some(100.0));
         assert_eq!(duty[2], Some(50.0));
@@ -1845,7 +1799,7 @@ mod tests {
     fn chips_without_the_extended_register_use_the_seven_bit_field() {
         let chip = It87xx::new(Chip::It8705F, 3, BASE);
         let mut io = replay(&registers(&[(0x15, 0x7F), (0x16, 0x40), (0x17, 0x00)]));
-        let duty = chip.read_duty(&mut io).unwrap();
+        let duty = read_duty(&chip, &mut io);
         assert_eq!(duty, [Some(100.0), Some(50.0), Some(0.0)]);
     }
 
@@ -1949,7 +1903,7 @@ mod tests {
         let mut io = replay(&registers(&[(0x0B, 0), (0x0D, 100), (0x0E, 100), (0x0F, 100)]));
         let log = io.write_log();
         log.lock().unwrap().clear();
-        chip.read_fans(&mut io).unwrap();
+        read_fans(&chip, &mut io);
         let divisor_reads = log
             .lock()
             .unwrap()
@@ -1971,7 +1925,7 @@ mod tests {
             selected: 0,
             was_stale: false,
         };
-        let fans = chip.read_fans(&mut io).unwrap();
+        let fans = read_fans(&chip, &mut io);
         assert_eq!(
             fans[..2],
             [None, Some(6750.0)],
@@ -2004,11 +1958,11 @@ mod tests {
     fn a_value_whose_index_did_not_read_back_is_none() {
         let chip = It87xx::new(Chip::It8686E, 0, BASE);
         let mut io = StaleIndexSuperIo(replay(&registers(&[(0x29, 40)])));
-        assert!(chip.read_temperatures(&mut io).unwrap().iter().all(Option::is_none));
+        assert!(read_temperatures(&chip, &mut io).iter().all(Option::is_none));
         // The same bus on an IT8688E, which cannot be checked, yields the value.
         let chip = It87xx::new(Chip::It8688E, 0, BASE);
         let mut io = StaleIndexSuperIo(replay(&registers(&[(0x29, 40)])));
-        assert_eq!(chip.read_temperatures(&mut io).unwrap()[0], Some(40.0));
+        assert_eq!(read_temperatures(&chip, &mut io)[0], Some(40.0));
     }
 
     #[test]
