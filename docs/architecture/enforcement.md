@@ -328,7 +328,8 @@ in it keeps its default. For the enforcer an entry with a choice is an entry
 with those values: when the choice changes, the value that was applied is put
 back first and the new one is applied over the original, so leaving the entry
 alone restores what was there before the first choice. The history has a
-line for each of the two steps.
+line for the value put back, and one for the new value unless the original
+already was that value and nothing had to be written.
 
 A stored choice that the catalog doesn't have, from a profile another version
 saved, isn't replaced by the default. The entry is left unapplied and reported

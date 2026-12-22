@@ -226,7 +226,8 @@ pub enum EntryProblem {
     RequiresCycle,
     /// The entry requires a check, which can't be turned on.
     RequiresCheck(String),
-    /// The entry requires one that weakens the system.
+    /// The entry requires one that weakens the system, or that has a choice
+    /// that does.
     RequiresWeakening(String),
     /// A Simple-level entry requires an Advanced-level one, which the
     /// Simple level doesn't show.
@@ -552,7 +553,7 @@ impl Catalog {
                 if required.audit {
                     return Err(entry(EntryProblem::RequiresCheck(id.clone())));
                 }
-                if required.weakens() {
+                if required.can_weaken() {
                     return Err(entry(EntryProblem::RequiresWeakening(id.clone())));
                 }
                 if tweak.level == Level::Simple && required.level == Level::Advanced {
@@ -883,7 +884,17 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Ad
     #[test]
     fn broken_requirements_are_rejected_by_rule() {
         let weakening = "level = \"advanced\"\ndirection = \"weakens\"\nrisk = \"A risk.\"";
-        let cases: [(&str, Vec<String>, EntryProblem); 8] = [
+        let risky_choice = "[[tweak.choice]]\nkey = \"on\"\nlabel = \"On\"\neffect = \"Runs.\"\nvalues = [0]\n\
+             [[tweak.choice]]\nkey = \"off\"\nlabel = \"Off\"\neffect = \"Stops.\"\nrisk = \"A risk.\"\nvalues = [1]\n";
+        let cases: [(&str, Vec<String>, EntryProblem); 9] = [
+            (
+                "an entry with a choice that weakens",
+                vec![
+                    entry("privacy.top", "requires = [\"privacy.risky\"]"),
+                    entry("privacy.risky", "").replace("\"simple\"", "\"advanced\"") + risky_choice,
+                ],
+                EntryProblem::RequiresWeakening("privacy.risky".into()),
+            ),
             (
                 "an unknown ID",
                 vec![entry("privacy.top", "requires = [\"other.none\"]")],
@@ -969,7 +980,6 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Ad
         );
     }
 
-    /// `top` requires `mid` and `side`; `mid` requires `base`.
     #[test]
     fn texts_taken_out_come_back_from_a_described_catalog() {
         let text = VALID.replace(
@@ -1125,6 +1135,7 @@ values = [7]
         }
     }
 
+    /// `top` requires `mid` and `side`; `mid` requires `base`.
     fn chain() -> Catalog {
         Catalog::parse_all([
             entry("privacy.top", "requires = [\"privacy.mid\", \"privacy.side\"]"),

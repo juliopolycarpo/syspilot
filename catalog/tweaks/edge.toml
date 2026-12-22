@@ -375,7 +375,7 @@ values = [1]
 [[tweak.choice]]
 key = "off"
 label = "Off"
-effect = "Edge starts only when you open it."
+effect = "Edge doesn't start ahead of time. It still starts when you sign in if it's kept running in the background."
 values = [0]
 [[tweak]]
 id = "edge.background-mode"
@@ -399,7 +399,7 @@ values = [1]
 [[tweak.choice]]
 key = "off"
 label = "Closes fully"
-effect = "Edge stops when you close its last window, and so do extensions and apps that work in the background."
+effect = "Extensions and apps stop when you close the last window. Edge itself may start again in the background if startup boost is on."
 values = [0]
 
 # --- Performance ------------------------------------------------------------

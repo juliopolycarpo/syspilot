@@ -168,7 +168,7 @@ effect = "Edge démarre quand vous vous connectez, et redémarre en arrière-pla
 [[tweak.choice]]
 key = "off"
 label = "Désactivé"
-effect = "Edge ne démarre que quand vous l'ouvrez."
+effect = "Edge ne démarre pas à l'avance. Il démarre quand même à la connexion s'il est gardé en arrière-plan."
 [[tweak]]
 id = "edge.background-mode"
 title = "Edge en arrière-plan"
@@ -182,7 +182,7 @@ effect = "Edge démarre quand vous vous connectez et reste actif après sa ferme
 [[tweak.choice]]
 key = "off"
 label = "Se ferme complètement"
-effect = "Edge s'arrête à la fermeture de sa dernière fenêtre, tout comme les extensions et applications qui fonctionnent en arrière-plan."
+effect = "Les extensions et applications s'arrêtent à la fermeture de la dernière fenêtre. Edge peut redémarrer en arrière-plan si l'optimisation du démarrage est activée."
 [[tweak]]
 id = "edge.sleeping-tabs"
 title = "Onglets en veille dans Edge"

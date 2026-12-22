@@ -168,7 +168,7 @@ effect = "Edge se inicia cuando inicias sesión y vuelve a iniciarse en segundo 
 [[tweak.choice]]
 key = "off"
 label = "Desactivado"
-effect = "Edge solo se inicia cuando lo abres."
+effect = "Edge no se inicia por adelantado. Aun así, se inicia cuando inicias sesión si se mantiene en segundo plano."
 [[tweak]]
 id = "edge.background-mode"
 title = "Edge en segundo plano"
@@ -182,7 +182,7 @@ effect = "Edge se inicia cuando inicias sesión y sigue en ejecución después d
 [[tweak.choice]]
 key = "off"
 label = "Se cierra por completo"
-effect = "Edge se detiene al cerrar su última ventana, y también las extensiones y aplicaciones que funcionan en segundo plano."
+effect = "Las extensiones y aplicaciones se detienen al cerrar la última ventana. Edge puede volver a iniciarse en segundo plano si el aumento de inicio está activado."
 [[tweak]]
 id = "edge.sleeping-tabs"
 title = "Pestañas en suspensión en Edge"

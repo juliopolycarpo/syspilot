@@ -1650,6 +1650,28 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Pac
     }
 
     #[test]
+    fn a_choice_that_equals_the_original_is_kept_without_a_second_history_line() {
+        let mut fixture = Fixture::new();
+        let monthly = Some(RegValue::from_dword(30));
+        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Pace", monthly);
+        fixture.ok(Request::ChangeTweaks(vec![choose("other.pace", "off")]));
+        fixture.ok(Request::ChangeTweaks(vec![choose("other.pace", "monthly")]));
+        assert_eq!(pace(&mut fixture), at_pace(30, "monthly"));
+        let kinds: Vec<_> = fixture.history().into_iter().map(|event| event.kind).collect();
+        let changed =
+            |kind: &HistoryKind| matches!(kind, HistoryKind::Applied | HistoryKind::Reverted);
+        assert_eq!(
+            kinds.iter().filter(|kind| changed(kind)).count(),
+            2,
+            "(history): expected off applied and put back, no more | received: {kinds:?}"
+        );
+        let other = Some(RegValue::from_dword(1));
+        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Pace", other);
+        let mut fixture = fixture.restarted();
+        assert_eq!(pace(&mut fixture), at_pace(30, "monthly"), "(changed): expected it restored");
+    }
+
+    #[test]
     fn turning_a_tweak_on_again_goes_back_to_its_default_choice() {
         let mut fixture = Fixture::new();
         fixture.ok(Request::ChangeTweaks(vec![choose("other.pace", "monthly")]));

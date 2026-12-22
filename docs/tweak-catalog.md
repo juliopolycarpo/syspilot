@@ -162,7 +162,7 @@ requires = ["reliability.storage-sense"]
 ```
 
 - A required entry is one the user can turn on: not a check (`audit`) and
-  not one that weakens.
+  not one that weakens or has a choice with a `risk`.
 - A Simple entry requires Simple entries only, because the Simple level
   doesn't show the others.
 - An entry's `min-build` is at or above that of what it requires.
