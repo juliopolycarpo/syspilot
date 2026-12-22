@@ -783,7 +783,6 @@ pub struct DimmProvider {
     locks: Arc<dyn BusLocks>,
     sensors: Vec<SensorEntry>,
     backoff: Backoff,
-    last_problem: Option<BusError>,
 }
 
 impl DimmProvider {
@@ -823,7 +822,6 @@ impl DimmProvider {
             locks,
             sensors,
             backoff: Backoff::new(MAXIMUM_BACKOFF_SAMPLES),
-            last_problem: None,
         });
         Ok(DimmProbe { provider, info, summary, modules })
     }
@@ -885,23 +883,15 @@ impl Provider for DimmProvider {
     }
 
     fn sample(&mut self, out: &mut Vec<Option<f64>>) {
-        if self.backoff.skip_this_sample() {
-            out.extend(std::iter::repeat_n(None, self.sensors.len()));
-            return;
-        }
-        match self.read_all() {
-            Ok(values) => {
-                self.backoff.record_success();
-                self.last_problem = None;
-                out.extend(values);
-            }
-            Err(error) => {
-                if !error.is_contended() {
-                    self.backoff.record_failure();
-                }
-                self.last_problem = Some(error);
-                out.extend(std::iter::repeat_n(None, self.sensors.len()));
-            }
+        let values = if self.backoff.skip_this_sample() {
+            None
+        } else {
+            let read = self.read_all();
+            self.backoff.record(read)
+        };
+        match values {
+            Some(values) => out.extend(values),
+            None => out.extend(std::iter::repeat_n(None, self.sensors.len())),
         }
     }
 
@@ -914,7 +904,7 @@ impl Provider for DimmProvider {
     }
 
     fn last_problem(&self) -> Option<String> {
-        self.last_problem.as_ref().map(ToString::to_string)
+        self.backoff.last_problem()
     }
 }
 

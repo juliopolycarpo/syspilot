@@ -4,7 +4,10 @@
 //! stuck transaction) is not helped by another request a second later. After
 //! each consecutive failure the provider skips twice as many samples as after
 //! the one before, up to a cap, and starts again from nothing on the first
-//! success.
+//! success. A bus another program holds is not a failure: that is routine and
+//! says nothing about the device, so the next sample tries again.
+
+use crate::bus::BusError;
 
 /// Skip counter shared by the providers that touch a shared bus.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,12 +15,13 @@ pub struct Backoff {
     cap_samples: u32,
     failures: u32,
     skip: u32,
+    last_problem: Option<BusError>,
 }
 
 impl Backoff {
     /// A backoff that never skips more than `cap_samples` samples in a row.
     pub fn new(cap_samples: u32) -> Self {
-        Self { cap_samples: cap_samples.max(1), failures: 0, skip: 0 }
+        Self { cap_samples: cap_samples.max(1), failures: 0, skip: 0, last_problem: None }
     }
 
     /// Whether this sample must be skipped. Consumes one skipped sample.
@@ -29,16 +33,40 @@ impl Backoff {
         true
     }
 
+    /// Records how a sample that was not skipped went and returns what it
+    /// read, if anything. A failure other than contention backs off.
+    pub fn record<T>(&mut self, result: Result<T, BusError>) -> Option<T> {
+        match result {
+            Ok(value) => {
+                self.record_success();
+                self.last_problem = None;
+                Some(value)
+            }
+            Err(error) => {
+                if !error.is_contended() {
+                    self.record_failure();
+                }
+                self.last_problem = Some(error);
+                None
+            }
+        }
+    }
+
+    /// Why the most recent recorded sample failed, if it did.
+    pub fn last_problem(&self) -> Option<String> {
+        self.last_problem.as_ref().map(ToString::to_string)
+    }
+
     /// Records a failed sample: the next 1, 2, 4, ... samples are skipped,
     /// never more than the cap.
-    pub fn record_failure(&mut self) {
+    fn record_failure(&mut self) {
         self.failures = self.failures.saturating_add(1);
         let doubling = 1u32.checked_shl(self.failures - 1).unwrap_or(u32::MAX);
         self.skip = doubling.min(self.cap_samples);
     }
 
     /// Records a successful sample.
-    pub fn record_success(&mut self) {
+    fn record_success(&mut self) {
         self.failures = 0;
         self.skip = 0;
     }
@@ -57,6 +85,37 @@ impl Backoff {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bus::BusKind;
+
+    fn fault() -> BusError {
+        BusError::rejected("test read", "a value", "none")
+    }
+
+    #[test]
+    fn a_recorded_value_is_returned_and_clears_the_problem() {
+        let mut backoff = Backoff::new(8);
+        assert_eq!(backoff.record::<u8>(Err(fault())), None);
+        assert_eq!(backoff.record(Ok(7)), Some(7));
+        assert_eq!((backoff.failures(), backoff.pending_skips()), (0, 0));
+        assert_eq!(backoff.last_problem(), None);
+    }
+
+    #[test]
+    fn a_recorded_fault_backs_off_and_is_kept() {
+        let mut backoff = Backoff::new(8);
+        assert_eq!(backoff.record::<u8>(Err(fault())), None);
+        assert_eq!((backoff.failures(), backoff.pending_skips()), (1, 1));
+        assert_eq!(backoff.last_problem(), Some(fault().to_string()));
+    }
+
+    #[test]
+    fn recorded_contention_is_kept_without_backing_off() {
+        let mut backoff = Backoff::new(8);
+        let held = BusError::Contended(BusKind::Isa);
+        assert_eq!(backoff.record::<u8>(Err(held.clone())), None);
+        assert_eq!((backoff.failures(), backoff.pending_skips()), (0, 0));
+        assert_eq!(backoff.last_problem(), Some(held.to_string()));
+    }
 
     #[test]
     fn a_fresh_backoff_skips_nothing() {

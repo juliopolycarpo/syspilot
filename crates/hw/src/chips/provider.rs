@@ -76,7 +76,6 @@ pub struct SuperIoProvider {
     chip: Box<dyn MonitorChip>,
     channels: Vec<Channel>,
     backoff: Backoff,
-    last_problem: Option<BusError>,
 }
 
 impl SuperIoProvider {
@@ -139,7 +138,6 @@ impl SuperIoProvider {
             chip,
             channels,
             backoff: Backoff::new(MAXIMUM_BACKOFF_SAMPLES),
-            last_problem: None,
         })
     }
 
@@ -196,25 +194,15 @@ impl Provider for SuperIoProvider {
     }
 
     fn sample(&mut self, out: &mut Vec<Option<f64>>) {
-        if self.backoff.skip_this_sample() {
-            out.extend(std::iter::repeat_n(None, self.channels.len()));
-            return;
-        }
-        match self.read_once() {
-            Ok(values) => {
-                self.backoff.record_success();
-                self.last_problem = None;
-                out.extend(values);
-            }
-            Err(error) => {
-                // Another program holding the bus is routine and says nothing
-                // about the chip; anything else is a reason to back off.
-                if !error.is_contended() {
-                    self.backoff.record_failure();
-                }
-                self.last_problem = Some(error);
-                out.extend(std::iter::repeat_n(None, self.channels.len()));
-            }
+        let values = if self.backoff.skip_this_sample() {
+            None
+        } else {
+            let read = self.read_once();
+            self.backoff.record(read)
+        };
+        match values {
+            Some(values) => out.extend(values),
+            None => out.extend(std::iter::repeat_n(None, self.channels.len())),
         }
     }
 
@@ -227,7 +215,7 @@ impl Provider for SuperIoProvider {
     }
 
     fn last_problem(&self) -> Option<String> {
-        self.last_problem.as_ref().map(ToString::to_string)
+        self.backoff.last_problem()
     }
 }
 
