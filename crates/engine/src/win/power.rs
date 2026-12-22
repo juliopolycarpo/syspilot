@@ -1,6 +1,7 @@
 //! Power plans and their settings through `powrprof`, hibernation through
 //! `CallNtPowerInformation`, and fast startup in the registry.
 
+use std::mem::offset_of;
 use std::ptr;
 
 use syspilot_proto::action::parse_guid;
@@ -13,6 +14,9 @@ use windows_sys::Win32::System::Power::{
     PowerReadACValueIndex, PowerReadDCValueIndex, PowerReadFriendlyName, PowerSetActiveScheme,
     PowerWriteACValueIndex, PowerWriteDCValueIndex, PowerWriteFriendlyName,
     SYSTEM_POWER_CAPABILITIES, SYSTEM_POWER_STATUS, SystemReserveHiberFile,
+};
+use windows_sys::Win32::System::SystemInformation::{
+    GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION, SYSTEM_CPU_SET_INFORMATION_0_0,
 };
 use windows_sys::core::GUID;
 
@@ -253,7 +257,58 @@ fn hardware_of(capabilities: &SYSTEM_POWER_CAPABILITIES) -> PowerHardware {
         lid: capabilities.LidPresent != 0,
         power_button: capabilities.PowerButtonPresent != 0,
         sleep_button: capabilities.SleepButtonPresent != 0,
+        mixed_cores: false,
     }
+}
+
+/// Whether the processor has cores of more than one kind. `false` when
+/// Windows doesn't say.
+fn has_mixed_cores() -> bool {
+    // `u64` words keep the buffer aligned as the records need.
+    let mut words: Vec<u64> = Vec::new();
+    let mut length = 0u32;
+    // The first call asks for the size. The answer grows only when a
+    // processor is added while it runs, so a few attempts are enough.
+    for _ in 0..3 {
+        words.resize((length as usize).div_ceil(8), 0);
+        let capacity = (words.len() * 8) as u32;
+        // SAFETY: the pointer addresses `words`, valid for writes of
+        // `capacity` bytes; `length` is a valid out-pointer; a null process
+        // asks about the calling one.
+        let read = unsafe {
+            GetSystemCpuSetInformation(
+                words.as_mut_ptr().cast(),
+                capacity,
+                &mut length,
+                ptr::null_mut(),
+                0,
+            )
+        } != 0;
+        if read {
+            let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_ne_bytes()).collect();
+            return classes_differ(&bytes[..bytes.len().min(length as usize)]);
+        }
+    }
+    false
+}
+
+/// Whether the `SYSTEM_CPU_SET_INFORMATION` records in `records` name more
+/// than one efficiency class. Each record starts with its own size.
+fn classes_differ(mut records: &[u8]) -> bool {
+    const CLASS: usize = offset_of!(SYSTEM_CPU_SET_INFORMATION, Anonymous)
+        + offset_of!(SYSTEM_CPU_SET_INFORMATION_0_0, EfficiencyClass);
+    let mut first = None;
+    while let Some(size) = records.first_chunk::<4>() {
+        let size = u32::from_ne_bytes(*size) as usize;
+        let Some(class) = records.get(..size).and_then(|record| record.get(CLASS)) else {
+            return false;
+        };
+        if *first.get_or_insert(*class) != *class {
+            return true;
+        }
+        records = &records[size..];
+    }
+    false
 }
 
 /// Whether the hibernation file exists (a BOOLEAN byte, non-zero for yes).
@@ -439,8 +494,9 @@ impl PowerOptions for WinPowerOptions {
     }
 
     fn hardware(&self) -> PowerHardware {
-        capabilities()
-            .map_or_else(PowerHardware::default, |capabilities| hardware_of(&capabilities))
+        let buttons = capabilities()
+            .map_or_else(PowerHardware::default, |capabilities| hardware_of(&capabilities));
+        PowerHardware { mixed_cores: has_mixed_cores(), ..buttons }
     }
 
     fn hibernation(&self) -> Result<bool, OsError> {
@@ -518,10 +574,40 @@ mod tests {
                     lid: expected,
                     power_button: expected,
                     sleep_button: expected,
+                    mixed_cores: false,
                 },
                 "(power hardware): expected every field to read byte {byte} as {expected}"
             );
         }
+    }
+
+    #[test]
+    fn cores_are_mixed_when_their_efficiency_classes_differ() {
+        let records = |classes: &[u8]| {
+            classes
+                .iter()
+                .flat_map(|class| {
+                    let mut record = [0u8; size_of::<SYSTEM_CPU_SET_INFORMATION>()];
+                    record[0] = record.len() as u8;
+                    record[18] = *class;
+                    record
+                })
+                .collect::<Vec<u8>>()
+        };
+        for (classes, expected) in
+            [(&[][..], false), (&[0], false), (&[0, 0, 0], false), (&[1, 1, 0, 0], true)]
+        {
+            assert_eq!(classes_differ(&records(classes)), expected, "(classes {classes:?})");
+        }
+        let cut = &records(&[0, 1])[..40];
+        assert!(!classes_differ(cut), "(a record cut short): expected it left out");
+        assert!(!classes_differ(&[0; 8]), "(a record of no size): expected an end, not a loop");
+    }
+
+    #[test]
+    fn this_machine_says_which_kinds_of_cores_it_has() {
+        // Nothing here knows the answer; two reads have to agree on it.
+        assert_eq!(has_mixed_cores(), WinPowerOptions.hardware().mixed_cores);
     }
 
     #[test]
@@ -530,7 +616,7 @@ mod tests {
             SYSTEM_POWER_CAPABILITIES { LidPresent: 1, ..SYSTEM_POWER_CAPABILITIES::default() };
         assert_eq!(
             hardware_of(&capabilities),
-            PowerHardware { battery: false, lid: true, power_button: false, sleep_button: false },
+            PowerHardware { lid: true, ..PowerHardware::default() },
             "(power hardware): expected only the lid"
         );
     }

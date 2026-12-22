@@ -3934,3 +3934,34 @@ already. Staying on one version of Windows: the value has to change every
 year, so it's a recipe in [Custom recipes](custom-recipes.md).
 
 **Cost.** Protocol version 31, for the new category.
+
+## 103. Processor tuning is two settings of the Power page
+
+**Decision.** The Power page's advanced settings offer the maximum processor
+state and processor boost, for each plan, plugged in and on battery (#19). A
+processor with two kinds of cores gets a second maximum state, for the faster
+ones. The Tuning page and `syspilot-tune` have no processor.
+
+**Why.** Windows offers no supported way to set a processor's power limits, so
+a tuner would hold plan settings only ([research](research/processor-tuning.md)).
+Those are the user's values, one for each plan and power source, which is what
+the Power page keeps (decision 23). A catalog entry writes the same value to
+every plan, and a tuner would be a second owner of the plan.
+
+Windows has a value for each efficiency class of cores. Class 0 is every core of
+a processor with one kind, and only the efficient cores of a hybrid one, so
+the plain setting alone would leave a hybrid processor's fast cores as they
+were. The service asks Windows whether the classes differ
+(`GetSystemCpuSetInformation`), and the page shows the second row only then.
+
+The texts say what Windows asks for and not what the processor does. That a
+maximum below 100% turns boost off is reported by users and stated by nobody.
+
+**Not covered.** The energy preference, because the power mode in Windows
+Settings brings its own value, which wins over the plan's. The maximum
+frequency, which needs a number that depends on the model. Minimum state and
+core parking stay catalog entries, where they already are.
+
+**Cost.** Protocol version 32. Nothing was tried on a hybrid Intel or a Ryzen
+processor; the setting for the faster cores follows Microsoft's description of
+the classes.

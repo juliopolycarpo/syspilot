@@ -68,6 +68,8 @@ pub enum PowerNeeds {
     SleepButton,
     /// Hibernation turned on.
     Hibernation,
+    /// A processor whose cores aren't all of one kind.
+    MixedCores,
 }
 
 /// One power setting the Power page shows.
@@ -102,6 +104,7 @@ const SUB_BATTERY: &str = "e73a048d-bf27-4f12-9731-8b2076e8891f";
 const SUB_ENERGY_SAVER: &str = "de830923-a562-41af-a086-e3a2c6bad2da";
 const SUB_USB: &str = "2a737441-1930-4402-8d77-b2bebba308a3";
 const SUB_PCI_EXPRESS: &str = "501a4d13-42af-4429-9fd1-a8218c268e20";
+const SUB_PROCESSOR: &str = "54533251-82be-4824-96c1-47b60b740d00";
 
 /// The action that hibernates, in the action lists below. It needs
 /// hibernation turned on.
@@ -118,6 +121,17 @@ const BUTTON_ACTIONS: &[(u32, &str)] = &[
 const SYSTEM_ACTIONS: &[(u32, &str)] =
     &[(0, "Do nothing"), (1, "Sleep"), HIBERNATE_ACTION, (3, "Shut down")];
 const OFF_ON: &[(u32, &str)] = &[(0, "Off"), (1, "On")];
+/// How the processor goes above its base speed. Microsoft's reference lists
+/// 0 to 4; `powercfg /qh` on Windows 11 has the other two.
+const BOOST_MODES: &[(u32, &str)] = &[
+    (0, "Off"),
+    (1, "On"),
+    (2, "Aggressive"),
+    (3, "Efficient"),
+    (4, "Efficient and aggressive"),
+    (5, "Aggressive at guaranteed speed"),
+    (6, "Efficient and aggressive at guaranteed speed"),
+];
 
 /// Every setting the Power page shows, in display order. The GUIDs and
 /// values are those `powercfg /qh` lists; the subgroups are documented in
@@ -284,6 +298,47 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
             "Idle links to devices such as the graphics card use less power. Turn it off if a device misbehaves after waking.",
         ),
         kind: PowerSettingKind::Choice(&[(0, "Off"), (1, "Moderate"), (2, "Maximum")]),
+        section: PowerSection::Advanced,
+        needs: PowerNeeds::Nothing,
+        battery_only: false,
+    },
+    PowerSettingSpec {
+        key: "processor-maximum",
+        subgroup: SUB_PROCESSOR,
+        setting: "bc5038f7-23e0-4960-96da-33abaf5935ec",
+        title: "Maximum processor state",
+        detail: Some(
+            "The highest speed Windows asks the processor for, as a share of its full speed. Lower means less heat and noise, and slower work.",
+        ),
+        kind: PowerSettingKind::Percent,
+        section: PowerSection::Advanced,
+        needs: PowerNeeds::Nothing,
+        battery_only: false,
+    },
+    // Windows keeps a value for each efficiency class of cores. Class 1 has
+    // the faster ones, and a processor with one kind has class 0 only.
+    PowerSettingSpec {
+        key: "processor-maximum-fast-cores",
+        subgroup: SUB_PROCESSOR,
+        setting: "bc5038f7-23e0-4960-96da-33abaf5935ed",
+        title: "Maximum state of the faster cores",
+        detail: Some(
+            "The same for the faster cores of this processor. \"Maximum processor state\" then covers the efficient ones.",
+        ),
+        kind: PowerSettingKind::Percent,
+        section: PowerSection::Advanced,
+        needs: PowerNeeds::MixedCores,
+        battery_only: false,
+    },
+    PowerSettingSpec {
+        key: "processor-boost",
+        subgroup: SUB_PROCESSOR,
+        setting: "be337238-0d82-4146-a960-4f3749d470c7",
+        title: "Processor boost",
+        detail: Some(
+            "Lets the processor go above its base speed when it has power and cooling to spare. Off means less heat and noise, and slower work.",
+        ),
+        kind: PowerSettingKind::Choice(BOOST_MODES),
         section: PowerSection::Advanced,
         needs: PowerNeeds::Nothing,
         battery_only: false,
@@ -514,6 +569,8 @@ pub struct PowerHardware {
     pub power_button: bool,
     /// A sleep button.
     pub sleep_button: bool,
+    /// A processor with cores of more than one kind.
+    pub mixed_cores: bool,
 }
 
 impl PowerHardware {
@@ -527,6 +584,7 @@ impl PowerHardware {
             PowerNeeds::PowerButton => self.power_button,
             PowerNeeds::SleepButton => self.sleep_button,
             PowerNeeds::Hibernation => hibernation,
+            PowerNeeds::MixedCores => self.mixed_cores,
         }
     }
 }
@@ -955,6 +1013,9 @@ mod tests {
         assert!(!desktop.has(PowerNeeds::Battery, false));
         assert!(desktop.has(PowerNeeds::Hibernation, true));
         assert!(!desktop.has(PowerNeeds::Hibernation, false));
+        assert!(!desktop.has(PowerNeeds::MixedCores, false));
+        let mixed = PowerHardware { mixed_cores: true, ..desktop };
+        assert!(mixed.has(PowerNeeds::MixedCores, false));
     }
 
     #[test]

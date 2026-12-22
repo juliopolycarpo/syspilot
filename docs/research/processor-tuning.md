@@ -165,9 +165,10 @@ That points away from a tuner backend. Two designs fit what exists:
   together. Each control would have to say that the power mode can shadow
   it.
 
-Which one, and whether the processor belongs on the Tuning page at all, is a
-product decision. Before either, someone has to try on a hybrid Intel and a
-Ryzen machine:
+[Decision 103](../decisions.md#103-processor-tuning-is-two-settings-of-the-power-page)
+took a third way: the maximum state and boost mode are settings of the Power
+page, which already keeps the user's values for each plan. Still to be tried on
+a hybrid Intel and a Ryzen machine:
 
 - [ ] whether a maximum state below 100 % turns boost off;
 - [ ] whether the energy preference written to the plan holds under each

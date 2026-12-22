@@ -1172,6 +1172,8 @@ fn demo_plan(guid: &str, name: &str, screen: (u32, u32), sleep: (u32, u32)) -> P
             "wake-timers" => (1, 2),
             "usb-selective-suspend" => (1, 1),
             "pcie-link-state" => (0, 2),
+            "processor-maximum" | "processor-maximum-fast-cores" => (100, 100),
+            "processor-boost" => (2, 2),
             _ => (0, 0),
         };
         PowerSettingValue { setting: spec.key.to_owned(), plugged_in, battery }
@@ -1202,6 +1204,7 @@ fn power_status(scenario: Scenario) -> PowerStatus {
             lid: laptop,
             power_button: true,
             sleep_button: false,
+            mixed_cores: laptop,
         },
         // A read that failed is `None`, not off.
         hibernation: (!unreadable).then_some(true),

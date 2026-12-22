@@ -128,6 +128,24 @@ fn setting_title_text(key: &str) -> Option<Text<&'static str>> {
             es: "Administración de energía del estado de vínculos de PCI Express",
             fr: "Économie d'énergie de l'état de liaison PCI Express",
         },
+        "processor-maximum" => Text {
+            en: "Maximum processor state",
+            pt_br: "Estado máximo do processador",
+            es: "Estado máximo del procesador",
+            fr: "État maximal du processeur",
+        },
+        "processor-maximum-fast-cores" => Text {
+            en: "Maximum state of the faster cores",
+            pt_br: "Estado máximo dos núcleos mais rápidos",
+            es: "Estado máximo de los núcleos más rápidos",
+            fr: "État maximal des cœurs les plus rapides",
+        },
+        "processor-boost" => Text {
+            en: "Processor boost",
+            pt_br: "Aumento de desempenho do processador",
+            es: "Aumento del rendimiento del procesador",
+            fr: "Amélioration des performances du processeur",
+        },
         _ => return None,
     })
 }
@@ -184,6 +202,24 @@ fn setting_detail_text(key: &str) -> Option<Text<&'static str>> {
             es: "Los vínculos inactivos con dispositivos como la tarjeta gráfica consumen menos energía. Desactívala si un dispositivo falla al reactivarse.",
             fr: "Les liaisons inactives vers des appareils comme la carte graphique consomment moins. Désactivez-la si un appareil fonctionne mal à la sortie de veille.",
         },
+        "processor-maximum" => Text {
+            en: "The highest speed Windows asks the processor for, as a share of its full speed. Lower means less heat and noise, and slower work.",
+            pt_br: "A maior velocidade que o Windows pede ao processador, como parte da velocidade total. Um valor menor significa menos calor e ruído, e trabalho mais lento.",
+            es: "La velocidad más alta que Windows pide al procesador, como parte de su velocidad total. Un valor menor significa menos calor y ruido, y un trabajo más lento.",
+            fr: "La vitesse la plus élevée que Windows demande au processeur, en part de sa pleine vitesse. Une valeur plus basse donne moins de chaleur et de bruit, et un travail plus lent.",
+        },
+        "processor-maximum-fast-cores" => Text {
+            en: "The same for the faster cores of this processor. \"Maximum processor state\" then covers the efficient ones.",
+            pt_br: "O mesmo para os núcleos mais rápidos deste processador. \"Estado máximo do processador\" vale então para os eficientes.",
+            es: "Lo mismo para los núcleos más rápidos de este procesador. \"Estado máximo del procesador\" se aplica entonces a los eficientes.",
+            fr: "La même chose pour les cœurs les plus rapides de ce processeur. «\u{a0}État maximal du processeur\u{a0}» concerne alors les cœurs efficaces.",
+        },
+        "processor-boost" => Text {
+            en: "Lets the processor go above its base speed when it has power and cooling to spare. Off means less heat and noise, and slower work.",
+            pt_br: "Permite que o processador passe da velocidade base quando há energia e refrigeração de sobra. Desativado, há menos calor e ruído, e o trabalho fica mais lento.",
+            es: "Permite que el procesador supere su velocidad base cuando le sobran energía y refrigeración. Desactivado, hay menos calor y ruido, y el trabajo es más lento.",
+            fr: "Permet au processeur de dépasser sa vitesse de base quand l'alimentation et le refroidissement le permettent. Désactivée, elle donne moins de chaleur et de bruit, et un travail plus lent.",
+        },
         _ => return None,
     })
 }
@@ -220,6 +256,30 @@ fn choice_text(label: &str) -> Option<Text<&'static str>> {
         },
         "Moderate" => Text { en: "Moderate", pt_br: "Moderada", es: "Moderado", fr: "Modérée" },
         "Maximum" => Text { en: "Maximum", pt_br: "Máxima", es: "Máximo", fr: "Maximale" },
+        "Aggressive" => {
+            Text { en: "Aggressive", pt_br: "Agressivo", es: "Agresivo", fr: "Agressif" }
+        }
+        "Efficient" => {
+            Text { en: "Efficient", pt_br: "Eficiente", es: "Eficiente", fr: "Efficace" }
+        }
+        "Efficient and aggressive" => Text {
+            en: "Efficient and aggressive",
+            pt_br: "Eficiente e agressivo",
+            es: "Eficiente y agresivo",
+            fr: "Efficace et agressif",
+        },
+        "Aggressive at guaranteed speed" => Text {
+            en: "Aggressive at guaranteed speed",
+            pt_br: "Agressivo na velocidade garantida",
+            es: "Agresivo a la velocidad garantizada",
+            fr: "Agressif à la vitesse garantie",
+        },
+        "Efficient and aggressive at guaranteed speed" => Text {
+            en: "Efficient and aggressive at guaranteed speed",
+            pt_br: "Eficiente e agressivo na velocidade garantida",
+            es: "Eficiente y agresivo a la velocidad garantizada",
+            fr: "Efficace et agressif à la vitesse garantie",
+        },
         _ => return None,
     })
 }
@@ -292,6 +352,9 @@ pub fn timeout_text(seconds: u32, language: Language) -> String {
     }
 }
 
+/// The lowest maximum processor state the lists offer, in percent.
+const LOWEST_PROCESSOR_MAXIMUM: u32 = 5;
+
 /// What narrows a setting's list beyond its kind. The list a pick is read
 /// against must be the list shown, so both are built from the same limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,6 +388,11 @@ impl ChoiceLimits {
             }
             "critical-battery-level" => {
                 Self { highest: battery("low-battery-level").unwrap_or(100), ..open }
+            }
+            // At 0 % the processor would crawl; the plan's own value is
+            // listed whatever it is.
+            "processor-maximum" | "processor-maximum-fast-cores" => {
+                Self { lowest: LOWEST_PROCESSOR_MAXIMUM, ..open }
             }
             _ => open,
         }
@@ -1362,6 +1430,7 @@ mod tests {
                 lid: true,
                 power_button: true,
                 sleep_button: false,
+                mixed_cores: false,
             },
             hibernation: Some(false),
             fast_startup: Some(false),
@@ -1481,6 +1550,35 @@ mod tests {
             "(critical level, low at 10): expected 0% to 10%"
         );
         assert_eq!(ChoiceLimits::of(&power, plan, "energy-saver-at"), ChoiceLimits::open(false));
+    }
+
+    #[test]
+    fn the_maximum_processor_state_is_not_offered_near_zero_but_a_low_one_is_shown() {
+        let power = laptop();
+        for key in ["processor-maximum", "processor-maximum-fast-cores"] {
+            let spec = power_setting(key).unwrap();
+            let limits = ChoiceLimits::of(&power, &power.plans[0], key);
+            let offered =
+                |current| value_choices(spec.kind, current, &limits, Language::English)[0].0;
+            assert_eq!(offered(100), 5, "({key} at 100): expected the list to start at 5%");
+            assert_eq!(offered(2), 2, "({key} at 2): expected the plan's own value listed");
+        }
+    }
+
+    #[test]
+    fn the_faster_cores_have_a_row_only_where_the_cores_differ() {
+        let mut power = desktop();
+        power.plans[0].values =
+            values(&[("processor-maximum", 100, 100), ("processor-maximum-fast-cores", 100, 100)]);
+        let keys = |power: &PowerStatus| -> Vec<&str> {
+            setting_rows(power, &power.plans[0], PowerSection::Advanced)
+                .iter()
+                .map(|row| row.spec.key)
+                .collect()
+        };
+        assert_eq!(keys(&power), ["processor-maximum"]);
+        power.hardware.mixed_cores = true;
+        assert_eq!(keys(&power), ["processor-maximum", "processor-maximum-fast-cores"]);
     }
 
     #[test]
