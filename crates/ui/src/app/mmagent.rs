@@ -1,16 +1,11 @@
 //! What the Memory management controls on the Performance page do.
 
-use std::sync::Arc;
-
 use syspilot_proto::message::Request;
 use syspilot_proto::mmagent::{MmAgentChange, MmAgentConfig, MmAgentStatus};
 
-use super::{Action, App, Background, Message, Work};
+use super::{Action, App, Background, Message};
 use crate::backend::Failure;
-use crate::model::mmagent::{
-    self as mmagent_model, ALP_SWITCH, APL_SWITCH, KEEP_SWITCH, MAX_FILES_REQUEST, MC_SWITCH,
-    OA_SWITCH, PC_SWITCH,
-};
+use crate::model::mmagent::{self as mmagent_model, KEEP_SWITCH, MAX_FILES_REQUEST};
 
 /// Draft state for the `MaxOperationAPIFiles` text input.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,16 +23,9 @@ pub struct MmAgentDraft {
 pub enum MmAgentInput {
     /// "Keep these settings" was ticked or unticked.
     Keep(bool),
-    /// `ApplicationLaunchPrefetching` switch was flipped.
-    ApplicationLaunchPrefetching(bool),
-    /// `ApplicationPreLaunch` switch was flipped.
-    ApplicationPreLaunch(bool),
-    /// `MemoryCompression` switch was flipped.
-    MemoryCompression(bool),
-    /// `OperationAPI` switch was flipped.
-    OperationApi(bool),
-    /// `PageCombining` switch was flipped.
-    PageCombining(bool),
+    /// The switch with this pending-switch key was flipped; see
+    /// [`mmagent_model::SWITCHES`].
+    Switch(&'static str, bool),
     /// The `MaxOperationAPIFiles` text box was edited.
     MaxFilesText(String),
     /// Save `MaxOperationAPIFiles` (button click or Enter).
@@ -108,48 +96,13 @@ impl App {
                     background,
                 );
             }
-            MmAgentInput::ApplicationLaunchPrefetching(on) => {
+            MmAgentInput::Switch(key, on) => {
+                let Some(spec) = mmagent_model::switch(key) else { return };
                 self.flip_switch(
-                    ALP_SWITCH,
-                    reported.as_ref().map(|v| v.application_launch_prefetching),
+                    spec.key,
+                    reported.as_ref().map(spec.value),
                     on,
-                    Request::ChangeMmAgent(MmAgentChange::ApplicationLaunchPrefetching(on)),
-                    background,
-                );
-            }
-            MmAgentInput::ApplicationPreLaunch(on) => {
-                self.flip_switch(
-                    APL_SWITCH,
-                    reported.as_ref().map(|v| v.application_pre_launch),
-                    on,
-                    Request::ChangeMmAgent(MmAgentChange::ApplicationPreLaunch(on)),
-                    background,
-                );
-            }
-            MmAgentInput::MemoryCompression(on) => {
-                self.flip_switch(
-                    MC_SWITCH,
-                    reported.as_ref().map(|v| v.memory_compression),
-                    on,
-                    Request::ChangeMmAgent(MmAgentChange::MemoryCompression(on)),
-                    background,
-                );
-            }
-            MmAgentInput::OperationApi(on) => {
-                self.flip_switch(
-                    OA_SWITCH,
-                    reported.as_ref().map(|v| v.operation_api),
-                    on,
-                    Request::ChangeMmAgent(MmAgentChange::OperationApi(on)),
-                    background,
-                );
-            }
-            MmAgentInput::PageCombining(on) => {
-                self.flip_switch(
-                    PC_SWITCH,
-                    reported.as_ref().map(|v| v.page_combining),
-                    on,
-                    Request::ChangeMmAgent(MmAgentChange::PageCombining(on)),
+                    Request::ChangeMmAgent((spec.change)(on)),
                     background,
                 );
             }
@@ -174,11 +127,10 @@ impl App {
                         // the number (see `max_files_sent`).
                         self.settling.sent(MAX_FILES_REQUEST);
                         let entered = self.mmagent_draft.text.clone();
-                        let backend = Arc::clone(&self.backend);
                         let request =
                             Request::ChangeMmAgent(MmAgentChange::MaxOperationApiFiles(count));
-                        background.run(Work::Send, move || {
-                            Message::MaxFilesSent(entered, backend.send(&request))
+                        self.request(request, background, move |result| {
+                            Message::MaxFilesSent(entered, result)
                         });
                     }
                     Err(message) => {
@@ -195,11 +147,14 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::super::Page;
     use super::super::tests::{
         RecordingBackground, RecordingService, answer_sent, app_on, deliver, demo_snapshot,
     };
     use super::*;
+    use crate::model::mmagent::{MC_SWITCH, PC_SWITCH, SWITCHES};
 
     /// An app on the Performance page of the healthy demo, on a service that
     /// answers every request with `answer`.
@@ -250,8 +205,8 @@ mod tests {
             .and_then(|status| status.values.as_ref())
             .map(|values| values.memory_compression)
             .expect("the demo reports memory compression");
-        app.mmagent_input(MmAgentInput::MemoryCompression(reported), &background);
-        app.mmagent_input(MmAgentInput::MemoryCompression(!reported), &background);
+        app.mmagent_input(MmAgentInput::Switch(MC_SWITCH, reported), &background);
+        app.mmagent_input(MmAgentInput::Switch(MC_SWITCH, !reported), &background);
         app.mmagent_input(MmAgentInput::Keep(true), &background);
         answer_sent(&mut app, &background);
         let received = service.received();
@@ -271,10 +226,29 @@ mod tests {
     }
 
     #[test]
+    fn every_switch_sends_its_own_change_and_an_unknown_key_sends_nothing() {
+        let (mut app, service, background) = on_performance(Ok(()));
+        let reported = app.mmagent_status().and_then(|status| status.values.clone()).unwrap();
+        let mut expected = Vec::new();
+        for spec in &SWITCHES {
+            let on = !(spec.value)(&reported);
+            app.mmagent_input(MmAgentInput::Switch(spec.key, on), &background);
+            expected.push(Request::ChangeMmAgent((spec.change)(on)));
+        }
+        app.mmagent_input(MmAgentInput::Switch("mmagent:unknown", true), &background);
+        answer_sent(&mut app, &background);
+        let received = service.received();
+        assert_eq!(
+            received, expected,
+            "(five switches and an unknown key): expected their five changes | received: {received:?}"
+        );
+    }
+
+    #[test]
     fn a_standard_user_flips_and_saves_nothing() {
         let (mut app, service, background) = on_performance(Ok(()));
         app.snapshot.elevated = false;
-        app.mmagent_input(MmAgentInput::PageCombining(true), &background);
+        app.mmagent_input(MmAgentInput::Switch(PC_SWITCH, true), &background);
         app.mmagent_input(MmAgentInput::MaxFilesText("1024".to_owned()), &background);
         app.mmagent_input(MmAgentInput::SaveMaxFiles, &background);
         app.mmagent_input(MmAgentInput::ApplyAgain, &background);

@@ -694,19 +694,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     let title = model::category_name(Category::Power, language);
     let subtitle = model::category_blurb(Category::Power, language);
     let Some(power) = app.power_status() else {
-        return widgets::page(
-            title,
-            subtitle,
-            [KeyedView::new(
-                "empty",
-                widgets::dim(language.pick(Text {
-                    en: "The service reports nothing about power.",
-                    pt_br: "O serviço não informa nada sobre energia.",
-                    es: "El servicio no informa de nada sobre la energía.",
-                    fr: "Le service ne signale rien sur l'alimentation.",
-                })),
-            )],
-        );
+        return crate::pages::offline::loading_hardware(app.language);
     };
     let config = app.power_config();
     let mut content = vec![KeyedView::new("keep", keep(app, config, context))];

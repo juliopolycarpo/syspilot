@@ -68,13 +68,6 @@ pub struct Snapshot {
     pub sensors: SensorList,
     /// Hardware and software inventory. Empty until [`Self::hardware_loaded`].
     pub system: SystemInfo,
-    /// Whether [`Self::status`], [`Self::system`] and [`Self::sensors`] are
-    /// the service's answers. The service answers those three when its sensor
-    /// worker has looked at the machine, which took 1.2 s where this was
-    /// measured, and the rest is ready long before. A load delivers them apart
-    /// from the rest (decision 69). A page that shows them says so while this
-    /// is `false`, and not that there are none.
-    pub hardware_loaded: bool,
 }
 
 /// What the service answers once its sensor worker has looked at the machine:
@@ -90,15 +83,25 @@ pub struct Hardware {
 }
 
 impl Snapshot {
+    /// Whether [`Self::status`], [`Self::system`] and [`Self::sensors`] are
+    /// the service's answers. The service answers those three when its sensor
+    /// worker has looked at the machine, which took 1.2 s where this was
+    /// measured, and the rest is ready long before. A load delivers them apart
+    /// from the rest (decision 69). A page that shows them says so while this
+    /// is `false`, and not that there are none.
+    pub fn hardware_loaded(&self) -> bool {
+        self.status.is_some()
+    }
+
     /// This snapshot with the part that waits for the worker in it.
     pub fn with_hardware(self, hardware: Hardware) -> Self {
         let Hardware { status, system, sensors } = hardware;
-        Self { status: Some(status), system, sensors, hardware_loaded: true, ..self }
+        Self { status: Some(status), system, sensors, ..self }
     }
 
     /// The part of this snapshot that waits for the worker, if it has it.
     pub fn hardware(&self) -> Option<Hardware> {
-        let status = self.status.clone().filter(|_| self.hardware_loaded)?;
+        let status = self.status.clone()?;
         Some(Hardware { status, system: self.system.clone(), sensors: self.sensors.clone() })
     }
 
@@ -108,9 +111,12 @@ impl Snapshot {
     /// rest (decision 69) may have had it answered first; what `previous`
     /// holds of it is then kept. Otherwise the snapshot comes as it is: it has
     /// that part, or the part is still on its way.
-    pub fn over(self, previous: &Self) -> Self {
-        match previous.hardware() {
-            Some(hardware) if !self.hardware_loaded => self.with_hardware(hardware),
+    pub fn over(self, previous: Self) -> Self {
+        let Self { status, system, sensors, .. } = previous;
+        match status {
+            Some(status) if !self.hardware_loaded() => {
+                self.with_hardware(Hardware { status, system, sensors })
+            }
             _ => self,
         }
     }
@@ -119,13 +125,7 @@ impl Snapshot {
     /// holds of the part that waits for the worker belongs to a service that
     /// may be gone, and the next load asks for it again apart from the rest.
     pub fn without_hardware(self) -> Self {
-        Self {
-            status: None,
-            system: SystemInfo::default(),
-            sensors: SensorList::default(),
-            hardware_loaded: false,
-            ..self
-        }
+        Self { status: None, system: SystemInfo::default(), sensors: SensorList::default(), ..self }
     }
 
     /// The custom action with this ID. `None` when there is none, and when
@@ -594,7 +594,13 @@ pub fn entry_note(status: &EntryStatus, language: Language) -> Option<String> {
     }
 }
 
-/// Capitalises the first letter and ends with a full stop.
+/// `lead`, then the technical `detail` as a sentence of its own when there
+/// is one.
+pub(crate) fn with_detail(lead: impl Into<String>, detail: &str) -> String {
+    let lead = lead.into();
+    if detail.trim().is_empty() { lead } else { format!("{lead} {}", sentence(detail)) }
+}
+
 /// Why an entry has nothing to do on this PC, as a sentence in `language`.
 pub fn inapplicable_text(reason: &Inapplicable, language: Language) -> String {
     match (reason, language) {
@@ -1903,6 +1909,27 @@ pub fn update_now(language: Language) -> &'static str {
     })
 }
 
+/// That `part`, a setting named in the middle of a sentence, couldn't be read.
+pub(crate) fn couldnt_read(part: &str, language: Language) -> String {
+    match language {
+        Language::English => format!("SysPilot couldn't read {part}."),
+        Language::PortugueseBrazil => format!("O SysPilot não conseguiu ler {part}."),
+        Language::Spanish => format!("SysPilot no pudo leer {part}."),
+        Language::French => format!("SysPilot n'a pas pu lire {part}."),
+    }
+}
+
+/// That `part`, a setting named in the middle of a sentence, couldn't be put
+/// back.
+pub(crate) fn couldnt_put_back(part: &str, language: Language) -> String {
+    match language {
+        Language::English => format!("SysPilot couldn't put back {part}."),
+        Language::PortugueseBrazil => format!("O SysPilot não conseguiu restaurar {part}."),
+        Language::Spanish => format!("SysPilot no pudo restaurar {part}."),
+        Language::French => format!("SysPilot n'a pas pu rétablir {part}."),
+    }
+}
+
 /// Where a switch stands: the user's choice while a request for it is under
 /// way (`pending`, by the switch's key), otherwise `reported`.
 pub fn standing(pending: &HashMap<String, bool>, key: &str, reported: bool) -> bool {
@@ -2023,11 +2050,7 @@ pub fn feature_text(
     };
     // The driver's sentence already says it all; its detail repeats it.
     let repeats = feature.problem == Some(FeatureProblem::NeedsDriver);
-    if advanced && !repeats && !feature.detail.trim().is_empty() {
-        format!("{lead} {}", sentence(&feature.detail))
-    } else {
-        lead
-    }
+    if advanced && !repeats { with_detail(lead, &feature.detail) } else { lead }
 }
 
 fn feature_problem_text(
@@ -2252,7 +2275,7 @@ pub fn launch_error_text(error: &crate::launch::LaunchError, language: Language)
             };
             system_error_text(&SystemError { context: String::new(), kind, code: *code }, language)
         }
-        LaunchError::Shell(failure, _) => language
+        LaunchError::Shell(failure) => language
             .pick(match failure {
                 ShellFailure::OutOfMemory => Text {
                     en: "Windows ran out of memory.",
@@ -2400,7 +2423,7 @@ pub fn status_problem_text(problem: &StatusProblem, language: Language) -> Strin
             detail,
         ),
     };
-    if detail.trim().is_empty() { lead } else { format!("{lead} {}", sentence(detail)) }
+    with_detail(lead, detail)
 }
 
 /// Why an action couldn't be applied, as sentences in `language`.
@@ -3170,11 +3193,7 @@ pub fn fan_read_only_text(reason: &FanReadOnly, language: Language) -> String {
                 es: "No se pudo leer el catálogo de placas.",
                 fr: "Le catalogue des cartes n'a pas pu être lu.",
             });
-            if detail.trim().is_empty() {
-                lead.to_owned()
-            } else {
-                format!("{lead} {}", sentence(detail))
-            }
+            with_detail(lead, detail)
         }
     }
 }
@@ -4649,14 +4668,14 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn a_snapshot_holds_no_hardware_answers_until_the_service_gives_them() {
         let first_part = snapshot(Vec::new());
         assert!(
-            !first_part.hardware_loaded
+            !first_part.hardware_loaded()
                 && first_part.status.is_none()
                 && first_part.sensors.sensors.is_empty(),
             "(first part of a load): expected the hardware answers marked as on their way and empty"
         );
         let whole = first_part.with_hardware(hardware_of(3));
         assert!(
-            whole.hardware_loaded && whole.status.is_some() && whole.sensors.sensors.len() == 1,
+            whole.hardware_loaded() && whole.status.is_some() && whole.sensors.sensors.len() == 1,
             "(with the hardware answers): expected them marked as loaded and held | received: {:?}",
             whole.sensors
         );
@@ -4666,9 +4685,9 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn a_first_part_put_over_a_snapshot_keeps_the_hardware_answers_that_came_before_it() {
         // The hardware answers came first, as when the rest takes longer.
         let hardware_first = Snapshot::default().with_hardware(hardware_of(2));
-        let merged = snapshot(Vec::new()).over(&hardware_first);
+        let merged = snapshot(Vec::new()).over(hardware_first.clone());
         assert_eq!(
-            (merged.hardware_loaded, merged.status.is_some(), merged.sensors.generation),
+            (merged.hardware_loaded(), merged.status.is_some(), merged.sensors.generation),
             (true, true, 2),
             "(first part after the hardware answers): expected the status and the list kept"
         );
@@ -4680,9 +4699,9 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     #[test]
     fn a_first_part_put_over_a_snapshot_without_hardware_answers_has_none() {
-        let merged = snapshot(Vec::new()).over(&Snapshot::default());
+        let merged = snapshot(Vec::new()).over(Snapshot::default());
         assert!(
-            !merged.hardware_loaded && merged.status.is_none(),
+            !merged.hardware_loaded() && merged.status.is_none(),
             "(no hardware answers yet): expected them still on their way"
         );
     }
@@ -4691,7 +4710,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn a_whole_snapshot_replaces_the_hardware_answers_it_is_put_over() {
         let old = Snapshot::default().with_hardware(hardware_of(1));
         let whole = snapshot(Vec::new()).with_hardware(hardware_of(5));
-        let merged = whole.over(&old);
+        let merged = whole.over(old.clone());
         assert_eq!(merged.sensors.generation, 5, "(whole snapshot): expected its own list");
     }
 
@@ -4699,7 +4718,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn a_snapshot_of_a_service_out_of_reach_has_no_hardware_answers_to_show() {
         let lost = snapshot(Vec::new()).with_hardware(hardware_of(1)).without_hardware();
         assert!(
-            !lost.hardware_loaded && lost.status.is_none() && lost.sensors.sensors.is_empty(),
+            !lost.hardware_loaded() && lost.status.is_none() && lost.sensors.sensors.is_empty(),
             "(service out of reach): expected the answers dropped and marked as on their way"
         );
         assert!(!lost.catalog.tweaks.is_empty(), "(service out of reach): expected the rest kept");
@@ -5714,6 +5733,29 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
                 received, expected,
                 "(label {:?}): expected it in each language | received: {received:?}",
                 expected[0]
+            );
+        }
+    }
+
+    #[test]
+    fn a_detail_follows_its_lead_as_a_sentence_and_a_blank_one_adds_nothing() {
+        for (detail, expected) in [("no answer", "Failed. No answer."), ("  ", "Failed.")] {
+            let received = with_detail("Failed.", detail);
+            assert_eq!(
+                received, expected,
+                "(detail {detail:?}): expected {expected:?} | received: {received:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_part_that_could_not_be_read_or_put_back_is_named_in_each_language() {
+        for language in Language::ALL {
+            let read = couldnt_read("X", language);
+            let put_back = couldnt_put_back("X", language);
+            assert!(
+                read.ends_with(" X.") && put_back.ends_with(" X.") && read != put_back,
+                "({language:?}): expected two sentences naming X | received: {read:?}, {put_back:?}"
             );
         }
     }
@@ -7852,13 +7894,13 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn every_launch_failure_is_worded_in_each_language() {
         use crate::launch::{LaunchError, ShellFailure};
         let failures = [
-            LaunchError::Shell(ShellFailure::OutOfMemory, 0),
-            LaunchError::Shell(ShellFailure::FileInUse, 32),
-            LaunchError::Shell(ShellFailure::NoProgram, 31),
-            LaunchError::Shell(ShellFailure::ProgramNotSetUp, 27),
-            LaunchError::Shell(ShellFailure::NoAnswer, 28),
-            LaunchError::Shell(ShellFailure::LibraryMissing, 32),
-            LaunchError::Shell(ShellFailure::Unknown, 17),
+            LaunchError::Shell(ShellFailure::OutOfMemory),
+            LaunchError::Shell(ShellFailure::FileInUse),
+            LaunchError::Shell(ShellFailure::NoProgram),
+            LaunchError::Shell(ShellFailure::ProgramNotSetUp),
+            LaunchError::Shell(ShellFailure::NoAnswer),
+            LaunchError::Shell(ShellFailure::LibraryMissing),
+            LaunchError::Shell(ShellFailure::Unknown),
             LaunchError::ServiceMissing,
             LaunchError::FolderMissing(r"C:\ProgramData\SysPilot\logs".into()),
         ];
@@ -7876,7 +7918,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             }
         }
         assert_eq!(
-            launch_error_text(&LaunchError::Shell(ShellFailure::NoProgram, 31), Language::Spanish),
+            launch_error_text(&LaunchError::Shell(ShellFailure::NoProgram), Language::Spanish),
             "No hay ningún programa configurado para abrir este tipo de archivo."
         );
     }

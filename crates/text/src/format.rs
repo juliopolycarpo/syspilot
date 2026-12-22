@@ -78,28 +78,33 @@ pub fn ago(language: Language, now_unix: u64, then_unix: u64) -> String {
     }
 }
 
-/// Sentence stating SysPilot is up to date and when it last checked.
-pub fn up_to_date_checked(language: Language, now_unix: u64, checked_unix: u64) -> String {
-    let elapsed = now_unix.saturating_sub(checked_unix);
+/// `elapsed` seconds as a time in the past inside a sentence (`just now`,
+/// `2 h ago`), where less than a minute counts as now.
+pub fn ago_in_sentence(language: Language, elapsed: u64) -> String {
     let recent = elapsed < 60;
     let duration = duration(language, elapsed);
     match language {
-        Language::English => {
-            let ago = if recent { "just now".to_owned() } else { format!("{duration} ago") };
-            format!("SysPilot is up to date. Last checked {ago}.")
-        }
+        Language::English if recent => "just now".to_owned(),
+        Language::English => format!("{duration} ago"),
+        Language::PortugueseBrazil if recent => "agora mesmo".to_owned(),
+        Language::PortugueseBrazil => format!("há {duration}"),
+        Language::Spanish if recent => "ahora mismo".to_owned(),
+        Language::Spanish => format!("hace {duration}"),
+        Language::French if recent => "à l'instant".to_owned(),
+        Language::French => format!("il y a {duration}"),
+    }
+}
+
+/// Sentence stating SysPilot is up to date and when it last checked.
+pub fn up_to_date_checked(language: Language, now_unix: u64, checked_unix: u64) -> String {
+    let ago = ago_in_sentence(language, now_unix.saturating_sub(checked_unix));
+    match language {
+        Language::English => format!("SysPilot is up to date. Last checked {ago}."),
         Language::PortugueseBrazil => {
-            let ago = if recent { "agora mesmo".to_owned() } else { format!("há {duration}") };
             format!("O SysPilot está atualizado. Última verificação: {ago}.")
         }
-        Language::Spanish => {
-            let ago = if recent { "ahora mismo".to_owned() } else { format!("hace {duration}") };
-            format!("SysPilot está actualizado. Última comprobación: {ago}.")
-        }
-        Language::French => {
-            let ago = if recent { "à l'instant".to_owned() } else { format!("il y a {duration}") };
-            format!("SysPilot est à jour. Dernière vérification\u{a0}: {ago}.")
-        }
+        Language::Spanish => format!("SysPilot está actualizado. Última comprobación: {ago}."),
+        Language::French => format!("SysPilot est à jour. Dernière vérification\u{a0}: {ago}."),
     }
 }
 
@@ -223,6 +228,23 @@ mod tests {
                     "({language:?} {count}): expected singular {expected}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_past_time_inside_a_sentence_is_now_for_under_a_minute() {
+        for (language, now, earlier) in [
+            (Language::English, "just now", "1 min ago"),
+            (Language::PortugueseBrazil, "agora mesmo", "há 1 min"),
+            (Language::Spanish, "ahora mismo", "hace 1 min"),
+            (Language::French, "à l'instant", "il y a 1\u{a0}min"),
+        ] {
+            let received = [ago_in_sentence(language, 59), ago_in_sentence(language, 60)];
+            assert_eq!(
+                received,
+                [now.to_owned(), earlier.to_owned()],
+                "({language:?} 59 s and 60 s): expected now, then a minute | received: {received:?}"
+            );
         }
     }
 

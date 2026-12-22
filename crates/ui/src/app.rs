@@ -808,6 +808,8 @@ enum Work {
     Retry,
     /// A request the user's click made, on its way to the service.
     Send,
+    /// Reading the lists the Time and language page offers.
+    RegionChoices,
 }
 
 /// Where the app's background work runs: on the toolkit's thread pool in the
@@ -1113,7 +1115,7 @@ impl App {
         // Without the hardware answers the load asks for them apart; with
         // them, the worker is up (or its look is quick) and one connection
         // does for all.
-        let hardware_apart = !self.snapshot.hardware_loaded;
+        let hardware_apart = !self.snapshot.hardware_loaded();
         self.progress =
             if hardware_apart { LoadProgress::in_two_parts() } else { LoadProgress::whole() };
         self.settling.load_started();
@@ -1128,7 +1130,7 @@ impl App {
     /// on their way, so that a page that shows them says it is loading and not
     /// that there is nothing.
     pub fn hardware_loading(&self) -> bool {
-        !self.snapshot.hardware_loaded
+        !self.snapshot.hardware_loaded()
     }
 
     /// Whether the page shown has to wait for the hardware answers: it has
@@ -1274,8 +1276,19 @@ impl App {
         if let Some(key) = &entry {
             self.settling.sent(key);
         }
+        self.request(request, background, move |result| Message::Sent(entry, result));
+    }
+
+    /// Sends `request` on a background job and hands the service's answer to
+    /// the message `answered` makes of it.
+    fn request(
+        &self,
+        request: Request,
+        background: &impl Background,
+        answered: impl FnOnce(Result<(), Failure>) -> Message + Send + 'static,
+    ) {
         let backend = Arc::clone(&self.backend);
-        background.run(Work::Send, move || Message::Sent(entry, backend.send(&request)));
+        background.run(Work::Send, move || answered(backend.send(&request)));
     }
 
     /// Like [`Self::send`] for a request under a device's switch, with the
@@ -1287,12 +1300,10 @@ impl App {
         entry: String,
         draft: BTreeMap<String, i32>,
         request: Request,
-        context: &ComponentContext<Self>,
+        background: &impl Background,
     ) {
         self.settling.sent(&entry);
-        let backend = Arc::clone(&self.backend);
-        _ = context
-            .spawn_background(move |_| Message::TuningSent(entry, draft, backend.send(&request)));
+        self.request(request, background, move |result| Message::TuningSent(entry, draft, result));
     }
 
     /// A request finished.
@@ -1752,11 +1763,10 @@ impl App {
         &mut self,
         entered: CustomForm,
         custom: CustomAction,
-        context: &ComponentContext<Self>,
+        background: &impl Background,
     ) {
-        let backend = Arc::clone(&self.backend);
-        _ = context.spawn_background(move |_| {
-            Message::CustomSent(entered, backend.send(&Request::PutCustom(custom)))
+        self.request(Request::PutCustom(custom), background, move |result| {
+            Message::CustomSent(entered, result)
         });
     }
 
@@ -1771,7 +1781,7 @@ impl App {
             Ok(snapshot) => {
                 // The hardware answers may have come in first (see
                 // `Snapshot::over`).
-                self.snapshot = (*snapshot).over(&self.snapshot);
+                self.snapshot = (*snapshot).over(std::mem::take(&mut self.snapshot));
                 self.refresh_home();
                 self.link = Link::Ready;
                 // Show the settings of a plan just added: it was made to be changed.
@@ -2094,9 +2104,8 @@ impl Component for App {
                 let handover = handover.and_then(|(instance, status)| {
                     launch::Handover::for_update(instance, status, theme, language)
                 });
-                let backend = Arc::clone(&self.backend);
-                _ = context.spawn_background(move |_| {
-                    Message::UpdateStarted(handover, backend.send(&Request::InstallUpdate))
+                self.request(Request::InstallUpdate, context, move |result| {
+                    Message::UpdateStarted(handover, result)
                 });
             }
             Message::UpdateStarted(handover, result) => {
@@ -3090,6 +3099,7 @@ mod tests {
                 Work::Listen => "listen",
                 Work::Retry => "retry",
                 Work::Send => "send",
+                Work::RegionChoices => "region choices",
             };
             lock(&self.names).push(name);
             lock(&self.waiting).push((name, Box::new(task)));
@@ -3523,6 +3533,30 @@ mod tests {
             backend.calls(),
             ["rest answered"],
             "(rest in, list never answered): expected nothing asked of the service but the rest"
+        );
+    }
+
+    /// A request's answer comes back as the message made of it, after a job
+    /// the tests can see.
+    #[test]
+    fn a_request_goes_out_on_a_background_job_and_comes_back_as_its_message() {
+        let refusal = Failure::Other("refused".to_owned());
+        let service = RecordingService::answering(Err(refusal.clone()), Snapshot::default());
+        let app = app_on(&service, Page::Home);
+        let background = RecordingBackground::default();
+        app.request(Request::InstallUpdate, &background, |result| {
+            Message::UpdateStarted(None, result)
+        });
+        let answers = background.run_named("send");
+        assert!(
+            matches!(&answers[..], [Message::UpdateStarted(None, Err(failure))] if *failure == refusal),
+            "(refused request): expected one UpdateStarted with the refusal"
+        );
+        let received = service.received();
+        assert_eq!(
+            received,
+            [Request::InstallUpdate],
+            "(one request): expected it at the service | received: {received:?}"
         );
     }
 

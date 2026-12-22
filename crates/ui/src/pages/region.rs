@@ -503,19 +503,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     let title = model::category_name(Category::Region, language);
     let subtitle = model::category_blurb(Category::Region, language);
     let Some(region) = app.region_status() else {
-        return widgets::page(
-            title,
-            subtitle,
-            [KeyedView::new(
-                "empty",
-                widgets::dim(language.pick(Text {
-                    en: "The service reports nothing about the time and language.",
-                    pt_br: "O serviço não informa nada sobre hora e idioma.",
-                    es: "El servicio no informa de nada sobre la hora y el idioma.",
-                    fr: "Le service ne signale rien sur l'heure et la langue.",
-                })),
-            )],
-        );
+        return crate::pages::offline::loading_hardware(app.language);
     };
     let mut content = vec![KeyedView::new("keep", keep(app, app.region_config(), context))];
     if region.held_back {

@@ -260,19 +260,7 @@ fn follow_curves(app: &App, status: &ServiceStatus, context: &ViewContext<App>) 
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
     let title = Page::Fans.label(app.language);
     let Some(status) = &app.snapshot.status else {
-        return widgets::page(
-            title,
-            &model::fan_page_subtitle("", app.language),
-            [KeyedView::new(
-                "empty",
-                widgets::dim(app.language.pick(Text {
-                    en: "The service reports nothing about fans.",
-                    pt_br: "O serviço não relata nada sobre ventoinhas.",
-                    es: "El servicio no informa de nada sobre los ventiladores.",
-                    fr: "Le service ne signale rien sur les ventilateurs.",
-                })),
-            )],
-        );
+        return crate::pages::offline::loading_hardware(app.language);
     };
     let subtitle = model::fan_page_subtitle(&status.fans.board, app.language);
     let mut content = Vec::new();

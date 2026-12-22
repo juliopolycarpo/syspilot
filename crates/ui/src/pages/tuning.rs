@@ -583,19 +583,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         fr: "Limites de puissance, fréquences et tensions des appareils dont le pilote permet de les régler.",
     });
     let Some(status) = &app.snapshot.status else {
-        return widgets::page(
-            title,
-            subtitle,
-            [KeyedView::new(
-                "empty",
-                widgets::dim(app.language.pick(Text {
-                    en: "The service reports nothing about tuning.",
-                    pt_br: "O serviço não relata nada sobre ajuste fino.",
-                    es: "El servicio no informa de nada sobre el ajuste fino.",
-                    fr: "Le service ne signale rien sur le réglage fin.",
-                })),
-            )],
-        );
+        return crate::pages::offline::loading_hardware(app.language);
     };
     let tuning = &status.tuning;
     let mut content = vec![KeyedView::new("introduction", introduction(app.language, context))];

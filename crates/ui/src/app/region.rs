@@ -11,9 +11,8 @@ use syspilot_proto::region::{
     RegionChange, RegionChoices, RegionConfig, RegionStatus, UserRegionStatus,
 };
 use syspilot_text::Text;
-use windows_reactor::ComponentContext;
 
-use super::{Action, App, Background, Message};
+use super::{Action, App, Background, Message, Work};
 use crate::backend::Failure;
 use crate::model::region::{
     self as region_model, AUTO_TIME_SWITCH, AUTO_TIME_ZONE_SWITCH, KEEP_SWITCH, LANGUAGES_EDIT,
@@ -73,13 +72,13 @@ impl App {
     /// Reads what there is to pick from, once, off the window's thread: the
     /// lists don't change while the app runs. A failed read is tried again
     /// on the next arrival at the page.
-    pub(super) fn load_region_choices(&mut self, context: &ComponentContext<Self>) {
+    pub(super) fn load_region_choices(&mut self, background: &impl Background) {
         if self.region_choices.is_some() || self.region_choices_loading {
             return;
         }
         self.region_choices_loading = true;
         let backend = Arc::clone(&self.backend);
-        _ = context.spawn_background(move |_| {
+        background.run(Work::RegionChoices, move || {
             Message::RegionChoicesLoaded(backend.region_choices().map(Box::new))
         });
     }
@@ -280,6 +279,24 @@ mod tests {
         let mut app = app_on(&service, Page::Region);
         app.region_choices = Some(RegionChoices::default().into());
         (app, service, RecordingBackground::default())
+    }
+
+    #[test]
+    fn the_lists_are_read_once_on_a_background_job() {
+        let (mut app, _service, background) = editing(Ok(()));
+        app.region_choices = None;
+        app.load_region_choices(&background);
+        app.load_region_choices(&background);
+        for message in background.run_named("region choices") {
+            let Message::RegionChoicesLoaded(result) = message else {
+                panic!("(region choices job): expected RegionChoicesLoaded | received: another");
+            };
+            app.region_choices_loaded(result);
+        }
+        assert!(app.region_choices.is_some(), "(lists answered): expected them kept");
+        app.load_region_choices(&background);
+        let again = background.run_named("region choices").len();
+        assert_eq!(again, 0, "(lists in hand): expected no other read | received: {again}");
     }
 
     #[test]

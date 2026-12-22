@@ -1384,7 +1384,6 @@ impl DemoState {
             }),
             history: if elevated { history(scenario) } else { Vec::new() },
             sensors: sensors(scenario),
-            hardware_loaded: true,
             system: system(),
             catalog: Arc::new(catalog),
             states,
@@ -2986,7 +2985,7 @@ mod tests {
         let whole = demo.load().unwrap();
         let part = demo.load_without_hardware().unwrap();
         assert!(
-            !part.hardware_loaded && part.status.is_none() && part.sensors.sensors.is_empty(),
+            !part.hardware_loaded() && part.status.is_none() && part.sensors.sensors.is_empty(),
             "(demo, part without hardware): expected the status and the list on their way and empty"
         );
         assert_eq!(part.states, whole.states, "(demo, part without hardware): expected the states");

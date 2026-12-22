@@ -46,14 +46,13 @@ const COMPANION_FOLDER: &str = "companion";
 const ICON_FILE: &str = "syspilot.ico";
 
 /// Why something couldn't be started or opened, as data the app words in its
-/// language ([`crate::model::launch_error_text`]). [`std::fmt::Display`] is
-/// the English of the tests and the log.
+/// language ([`crate::model::launch_error_text`]).
 #[derive(Debug)]
 pub enum LaunchError {
     /// Windows refused with this Win32 error code; Windows words it.
     Windows(u32),
-    /// `ShellExecuteW` failed with this result and no Windows error behind it.
-    Shell(ShellFailure, usize),
+    /// `ShellExecuteW` failed and there is no Windows error behind it.
+    Shell(ShellFailure),
     /// The service executable isn't next to the app.
     ServiceMissing,
     /// The folder to open isn't there yet.
@@ -80,42 +79,6 @@ pub enum ShellFailure {
     LibraryMissing,
     /// Any other result.
     Unknown,
-}
-
-impl ShellFailure {
-    /// The failure in English, as a sentence.
-    pub fn english(self) -> &'static str {
-        match self {
-            Self::OutOfMemory => "Windows ran out of memory.",
-            Self::FileInUse => "The file is in use by another program.",
-            Self::NoProgram => "No program is set to open this kind of file.",
-            Self::ProgramNotSetUp => "The program for this kind of file isn't set up correctly.",
-            Self::NoAnswer => "The program for this kind of file didn't answer.",
-            Self::LibraryMissing => "A library the program needs wasn't found.",
-            Self::Unknown => "Windows couldn't start it.",
-        }
-    }
-}
-
-impl std::fmt::Display for LaunchError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Windows(code) => {
-                #[expect(
-                    clippy::cast_possible_wrap,
-                    reason = "a Win32 error code, as std reads one"
-                )]
-                let code = *code as i32;
-                write!(f, "{}", io::Error::from_raw_os_error(code))
-            }
-            Self::Shell(failure, code) => {
-                write!(f, "{} (ShellExecute result {code})", failure.english())
-            }
-            Self::ServiceMissing => write!(f, "{SERVICE_EXECUTABLE} isn't next to the app"),
-            Self::FolderMissing(folder) => write!(f, "The folder {folder} doesn't exist yet."),
-            Self::Other(error) => write!(f, "{error}"),
-        }
-    }
 }
 
 impl From<io::Error> for LaunchError {
@@ -210,7 +173,7 @@ fn shell_execute_outcome(code: usize, last_error: u32) -> Result<(), LaunchError
         SE_ERR_DLLNOTFOUND => ShellFailure::LibraryMissing,
         _ => ShellFailure::Unknown,
     };
-    Err(LaunchError::Shell(failure, code))
+    Err(LaunchError::Shell(failure))
 }
 
 /// Whether this process runs with an elevated (full administrator) token.
@@ -681,39 +644,27 @@ mod tests {
     /// (os error 0)".
     #[test]
     fn a_failure_code_with_no_last_error_says_what_failed() {
-        let no_program = shell_execute_outcome(31, 0).unwrap_err();
-        assert_eq!(
-            no_program.to_string(),
-            "No program is set to open this kind of file. (ShellExecute result 31)",
-            "(SE_ERR_NOASSOC, last error 0)"
-        );
-        assert!(
-            matches!(no_program, LaunchError::Shell(ShellFailure::NoProgram, 31)),
-            "(SE_ERR_NOASSOC): expected the failure as data, not os error 0 | received: {no_program:?}"
-        );
+        for (code, expected) in [
+            (31, ShellFailure::NoProgram),
+            (0, ShellFailure::OutOfMemory),
+            (17, ShellFailure::Unknown),
+        ] {
+            let received = shell_execute_outcome(code, 0).unwrap_err();
+            assert!(
+                matches!(&received, LaunchError::Shell(failure) if *failure == expected),
+                "(result {code}, last error 0): expected {expected:?}, not os error 0 | received: {received:?}"
+            );
+        }
 
         let missing = shell_execute_outcome(2, 0).unwrap_err();
         assert!(
             matches!(missing, LaunchError::Windows(2)),
-            "(SE_ERR_FNF, last error 0): expected os error 2 | received: {missing}"
+            "(SE_ERR_FNF, last error 0): expected os error 2 | received: {missing:?}"
         );
         let denied = shell_execute_outcome(5, 0).unwrap_err();
         assert!(
             matches!(denied, LaunchError::Windows(5)),
-            "(SE_ERR_ACCESSDENIED, last error 0): expected os error 5 | received: {denied}"
-        );
-
-        let nothing = shell_execute_outcome(0, 0).unwrap_err();
-        assert_eq!(
-            nothing.to_string(),
-            "Windows ran out of memory. (ShellExecute result 0)",
-            "(result 0, last error 0)"
-        );
-        let unknown = shell_execute_outcome(17, 0).unwrap_err();
-        assert_eq!(
-            unknown.to_string(),
-            "Windows couldn't start it. (ShellExecute result 17)",
-            "(result 17, last error 0)"
+            "(SE_ERR_ACCESSDENIED, last error 0): expected os error 5 | received: {denied:?}"
         );
     }
 
@@ -724,12 +675,12 @@ mod tests {
         let refused = shell_execute_outcome(0, 1223).unwrap_err();
         assert!(
             matches!(refused, LaunchError::Windows(1223)),
-            "(result 0, ERROR_CANCELLED): expected os error 1223 | received: {refused}"
+            "(result 0, ERROR_CANCELLED): expected os error 1223 | received: {refused:?}"
         );
         let canceled = shell_execute_outcome(5, 1223).unwrap_err();
         assert!(
             matches!(canceled, LaunchError::Windows(1223)),
-            "(SE_ERR_ACCESSDENIED, ERROR_CANCELLED): expected os error 1223 | received: {canceled}"
+            "(SE_ERR_ACCESSDENIED, ERROR_CANCELLED): expected os error 1223 | received: {canceled:?}"
         );
     }
 
@@ -751,10 +702,9 @@ mod tests {
         assert!(!is_web_link("file:///C:/Windows"));
 
         let refused = open_web_link("calc.exe").unwrap_err();
-        assert!(
-            matches!(refused, LaunchError::Other(_)),
-            "(link): expected a refusal | received: {refused:?}"
-        );
+        let LaunchError::Other(refused) = refused else {
+            panic!("(link): expected a refusal | received: {refused:?}");
+        };
         assert_eq!(
             refused.to_string(),
             "(link): expected an https:// address | received: \"calc.exe\""

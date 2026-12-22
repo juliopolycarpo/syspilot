@@ -3,8 +3,8 @@
 //! part of the profile.
 
 use syspilot_proto::mmagent::{
-    MAX_OPERATION_API_FILES, MIN_OPERATION_API_FILES, MmAgentConfig, MmAgentFailure, MmAgentPart,
-    MmAgentProblem, MmAgentSettings, MmAgentStatus,
+    MAX_OPERATION_API_FILES, MIN_OPERATION_API_FILES, MmAgentChange, MmAgentConfig, MmAgentFailure,
+    MmAgentPart, MmAgentProblem, MmAgentSettings, MmAgentStatus,
 };
 use syspilot_text::{Language, Text};
 
@@ -198,9 +198,9 @@ pub fn problems_text(problems: &[MmAgentProblem], language: Language) -> Option<
     (!sentences.is_empty()).then(|| sentences.join(" "))
 }
 
-/// Title, plain-language summary and technical detail for one boolean `MMAgent`
-/// switch.
-pub struct SwitchText {
+/// One boolean `MMAgent` switch: what the page says of it, and which setting
+/// it shows and changes.
+pub struct MmAgentSwitch {
     /// Pending-switch key.
     pub key: &'static str,
     /// Title in sentence case.
@@ -209,11 +209,17 @@ pub struct SwitchText {
     pub summary: Text<&'static str>,
     /// Technical detail shown at the Advanced level.
     pub detail: &'static str,
+    /// Where the switch stands in the reported settings.
+    pub value: fn(&MmAgentSettings) -> bool,
+    /// The change that turns it on or off.
+    pub change: fn(bool) -> MmAgentChange,
+    /// The part the service names when Windows refuses the change.
+    pub part: MmAgentPart,
 }
 
 /// All five boolean `Get-MMAgent` switches in display order.
-pub const SWITCHES: [SwitchText; 5] = [
-    SwitchText {
+pub const SWITCHES: [MmAgentSwitch; 5] = [
+    MmAgentSwitch {
         key: ALP_SWITCH,
         title: Text {
             en: "Application launch prefetching",
@@ -228,8 +234,11 @@ pub const SWITCHES: [SwitchText; 5] = [
             fr: "Précharge les données et le code utilisés au démarrage des applications pour les ouvrir plus vite.",
         },
         detail: "Get-MMAgent: ApplicationLaunchPrefetching (-ApplicationLaunchPrefetching)",
+        value: |settings| settings.application_launch_prefetching,
+        change: MmAgentChange::ApplicationLaunchPrefetching,
+        part: MmAgentPart::ApplicationLaunchPrefetching,
     },
-    SwitchText {
+    MmAgentSwitch {
         key: APL_SWITCH,
         title: Text {
             en: "Application prelaunch",
@@ -244,8 +253,11 @@ pub const SWITCHES: [SwitchText; 5] = [
             fr: "Lance en arrière-plan les applications du Microsoft Store avant que vous ne les ouvriez.",
         },
         detail: "Get-MMAgent: ApplicationPreLaunch (-ApplicationPreLaunch)",
+        value: |settings| settings.application_pre_launch,
+        change: MmAgentChange::ApplicationPreLaunch,
+        part: MmAgentPart::ApplicationPreLaunch,
     },
-    SwitchText {
+    MmAgentSwitch {
         key: MC_SWITCH,
         title: Text {
             en: "Memory compression",
@@ -260,8 +272,11 @@ pub const SWITCHES: [SwitchText; 5] = [
             fr: "Compresse les pages inutilisées en RAM au lieu de les écrire dans le fichier d'échange.",
         },
         detail: "Get-MMAgent: MemoryCompression (-MemoryCompression)",
+        value: |settings| settings.memory_compression,
+        change: MmAgentChange::MemoryCompression,
+        part: MmAgentPart::MemoryCompression,
     },
-    SwitchText {
+    MmAgentSwitch {
         key: OA_SWITCH,
         title: Text {
             en: "Operation recorder",
@@ -276,8 +291,11 @@ pub const SWITCHES: [SwitchText; 5] = [
             fr: "Permet à Windows et aux applications d'enregistrer les accès aux fichiers pour accélérer les tâches répétées.",
         },
         detail: "Get-MMAgent: OperationAPI (-OperationAPI)",
+        value: |settings| settings.operation_api,
+        change: MmAgentChange::OperationApi,
+        part: MmAgentPart::OperationApi,
     },
-    SwitchText {
+    MmAgentSwitch {
         key: PC_SWITCH,
         title: Text {
             en: "Page combining",
@@ -292,33 +310,26 @@ pub const SWITCHES: [SwitchText; 5] = [
             fr: "Fusionne les pages identiques entre processus pour économiser de la RAM.",
         },
         detail: "Get-MMAgent: PageCombining (-PageCombining)",
+        value: |settings| settings.page_combining,
+        change: MmAgentChange::PageCombining,
+        part: MmAgentPart::PageCombining,
     },
 ];
 
-/// Current value of switch `key` from `settings`.
-pub fn switch_value(key: &str, settings: &MmAgentSettings) -> bool {
-    match key {
-        ALP_SWITCH => settings.application_launch_prefetching,
-        APL_SWITCH => settings.application_pre_launch,
-        MC_SWITCH => settings.memory_compression,
-        OA_SWITCH => settings.operation_api,
-        PC_SWITCH => settings.page_combining,
-        _ => false,
-    }
+/// The switch with this pending-switch key.
+pub fn switch(key: &str) -> Option<&'static MmAgentSwitch> {
+    SWITCHES.iter().find(|spec| spec.key == key)
 }
 
 /// Whether Windows refused to change switch `key` (or, for
 /// [`MAX_FILES_REQUEST`], the maximum files) on this PC: the service
 /// reports it among its problems and won't try it again until it restarts.
 pub fn refused(key: &str, status: &MmAgentStatus) -> bool {
-    let part = match key {
-        ALP_SWITCH => MmAgentPart::ApplicationLaunchPrefetching,
-        APL_SWITCH => MmAgentPart::ApplicationPreLaunch,
-        MC_SWITCH => MmAgentPart::MemoryCompression,
-        OA_SWITCH => MmAgentPart::OperationApi,
-        PC_SWITCH => MmAgentPart::PageCombining,
-        MAX_FILES_REQUEST => MmAgentPart::MaxOperationApiFiles,
-        _ => return false,
+    let part = if key == MAX_FILES_REQUEST {
+        MmAgentPart::MaxOperationApiFiles
+    } else {
+        let Some(spec) = switch(key) else { return false };
+        spec.part
     };
     status.problems.iter().any(
         |problem| matches!(problem, MmAgentProblem::Unsupported(parts) if parts.contains(&part)),
@@ -540,7 +551,7 @@ mod tests {
             }
             let on: Vec<&str> = SWITCHES
                 .iter()
-                .filter(|other| switch_value(other.key, &settings))
+                .filter(|other| (other.value)(&settings))
                 .map(|other| other.key)
                 .collect();
             assert_eq!(
@@ -550,7 +561,19 @@ mod tests {
                 spec.key
             );
         }
-        let received = switch_value(KEEP_SWITCH, &all_off);
-        assert!(!received, "(keep key, not a setting): expected off | received: {received}");
+    }
+
+    #[test]
+    fn a_switch_is_found_by_its_key_and_keep_is_none() {
+        for spec in &SWITCHES {
+            let received = switch(spec.key).map(|found| found.key);
+            assert_eq!(
+                received,
+                Some(spec.key),
+                "({}): expected its own switch | received: {received:?}",
+                spec.key
+            );
+        }
+        assert!(switch(KEEP_SWITCH).is_none(), "(keep key): expected no switch | received: one");
     }
 }

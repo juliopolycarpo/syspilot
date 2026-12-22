@@ -5,14 +5,13 @@
 //! this sends what they decide and keeps what the user is entering.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use syspilot_proto::message::Request;
 use syspilot_proto::power::{
     PowerChange, PowerConfig, PowerStatus, fast_startup_in_effect, power_setting,
 };
 
-use super::{Action, App, Background, Dialog, Message, Work};
+use super::{Action, App, Background, Dialog, Message};
 use crate::backend::Failure;
 use crate::model;
 use crate::model::power::{
@@ -117,9 +116,8 @@ impl App {
     /// until its answer.
     fn send_plan(&mut self, draft: PlanDraft, change: PowerChange, background: &impl Background) {
         self.settling.sent(draft.key());
-        let backend = Arc::clone(&self.backend);
         let request = Request::ChangePower(change);
-        background.run(Work::Send, move || Message::PlanSent(draft, backend.send(&request)));
+        self.request(request, background, move |result| Message::PlanSent(draft, result));
     }
 
     /// A plan's add or rename finished.
@@ -302,6 +300,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::super::Page;
     use super::super::tests::{
         RecordingBackground, RecordingService, answer_sent, app_on, demo_snapshot,

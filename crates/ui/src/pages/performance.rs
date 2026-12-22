@@ -8,10 +8,7 @@ use windows_reactor::*;
 
 use crate::app::{Action, App, Message, MmAgentInput, Page};
 use crate::keys;
-use crate::model::mmagent::{
-    self as mmagent_model, ALP_SWITCH, APL_SWITCH, KEEP_SWITCH, MAX_FILES_REQUEST, MC_SWITCH,
-    OA_SWITCH, PC_SWITCH, SWITCHES,
-};
+use crate::model::mmagent::{self as mmagent_model, KEEP_SWITCH, MAX_FILES_REQUEST, SWITCHES};
 use crate::model::{self, Tone, ViewLevel};
 use crate::pages::tweaks::{self, switch};
 use crate::pages::{held_back_banner, keep_check_box};
@@ -19,19 +16,6 @@ use crate::widgets::{self, GAP_SMALL, GAP_TIGHT, NUMBER_BOX_WIDTH};
 
 fn input(input: MmAgentInput) -> Message {
     Message::MmAgent(input)
-}
-
-/// What flipping the switch `key` to `on` tells the app. A key that is not
-/// one of [`SWITCHES`] is "Keep these settings".
-fn switch_message(key: &str, on: bool) -> Message {
-    input(match key {
-        ALP_SWITCH => MmAgentInput::ApplicationLaunchPrefetching(on),
-        APL_SWITCH => MmAgentInput::ApplicationPreLaunch(on),
-        MC_SWITCH => MmAgentInput::MemoryCompression(on),
-        OA_SWITCH => MmAgentInput::OperationApi(on),
-        PC_SWITCH => MmAgentInput::PageCombining(on),
-        _ => MmAgentInput::Keep(on),
-    })
 }
 
 /// "Keep these settings", or for someone who can't read the profile, who
@@ -144,10 +128,6 @@ fn memory_management(app: &App, context: &ViewContext<App>) -> Vec<KeyedView> {
         vec![KeyedView::new("mmagent-heading", widgets::heading(model::mmagent::title(language)))];
 
     let Some(mmagent) = app.mmagent_status() else {
-        items.push(KeyedView::new(
-            "mmagent-unavailable",
-            widgets::card().content(widgets::dim(model::unknown(language))),
-        ));
         return items;
     };
 
@@ -204,14 +184,14 @@ fn memory_management(app: &App, context: &ViewContext<App>) -> Vec<KeyedView> {
         }
         let control: View = match &mmagent.values {
             Some(values) => {
-                let on = app.standing(spec.key, mmagent_model::switch_value(spec.key, values));
+                let on = app.standing(spec.key, (spec.value)(values));
                 let key = spec.key;
                 switch(
                     title,
                     on,
                     app.can_change() && !refused,
                     language,
-                    context.callback(move |value| switch_message(key, value)),
+                    context.callback(move |value| input(MmAgentInput::Switch(key, value))),
                 )
             }
             None => widgets::dim(model::unknown(language)).into(),
@@ -254,27 +234,4 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
 
     let subtitle = tweaks::subtitle(app, Category::Performance);
     widgets::page(Page::Performance.label(language), &subtitle, content)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_switch_sends_its_own_input_and_any_other_key_is_keep() {
-        for (key, expected) in [
-            (ALP_SWITCH, MmAgentInput::ApplicationLaunchPrefetching(true)),
-            (APL_SWITCH, MmAgentInput::ApplicationPreLaunch(true)),
-            (MC_SWITCH, MmAgentInput::MemoryCompression(true)),
-            (OA_SWITCH, MmAgentInput::OperationApi(true)),
-            (PC_SWITCH, MmAgentInput::PageCombining(true)),
-            (KEEP_SWITCH, MmAgentInput::Keep(true)),
-        ] {
-            let received = switch_message(key, true);
-            assert!(
-                matches!(&received, Message::MmAgent(sent) if *sent == expected),
-                "({key} flipped on): expected {expected:?} | received: another message"
-            );
-        }
-    }
 }
