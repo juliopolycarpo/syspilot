@@ -17,17 +17,27 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Po
 
 [[tweak]]
 id = "performance.background-apps"
-title = "Block apps from running in the background"
-summary = "Microsoft Store apps no longer run in the background, so they only work while you use them."
-detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > App Privacy > Let Windows apps run in the background, with "Select a setting" set to Force Deny. Sets HKLM\Software\Policies\Microsoft\Windows\AppPrivacy\LetAppsRunInBackground (REG_DWORD) to 2 (Force Deny). Applies to Windows 10 1703 and later and Windows 11.'''
+title = "Apps in the background"
+summary = "Decides whether Microsoft Store apps can run while you're not using them."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > App Privacy > Let Windows apps run in the background, with "Select a setting" set to Force Allow or Force Deny. Sets HKLM\Software\Policies\Microsoft\Windows\AppPrivacy\LetAppsRunInBackground (REG_DWORD) to 1 (Force Allow) or 2 (Force Deny). With either, the user can't change it in Settings. An app that is open has to be restarted for the change to reach it. Applies to Windows 10 1703 and later and Windows 11.'''
 level = "advanced"
 category = "performance"
-side-effects = "Microsoft documents that some apps, including Cortana and Search, might not function as expected."
-source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-privacy#letappsruninbackground"
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsRunInBackground", data = { dword = 2 } }
 
+[[tweak.choice]]
+key = "on"
+label = "Always allowed"
+effect = "Apps can run in the background, and Settings can't block them."
+values = [1]
+
+[[tweak.choice]]
+key = "off"
+label = "Blocked"
+effect = "Apps work only while you use them. Notifications for mail, messages and calls may not arrive, and Microsoft says some apps, including Cortana and Search, might not work as expected."
+values = [2]
 [[tweak]]
 id = "performance.game-recording"
 title = "Turn off game recording and broadcasting"
@@ -43,18 +53,28 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\GameD
 
 [[tweak]]
 id = "performance.last-access-time"
-title = "Turn off last-access time updates"
-summary = "Windows stops updating the last accessed date of files, which saves some disk writes. Programs that rely on that date may see stale values."
-detail = '''Sets HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\NtfsDisableLastAccessUpdate (REG_DWORD) to 0x80000001 (2147483649). Microsoft documents the value as a bit field on Windows 10 1803 and later: 0x00000001 disables LastAccessTime updates, 0x00000002 means system managed (NTFS applies its own policy and rewrites flag 0x00000001 at startup), and 0x80000000 marks the flags as initialized. This entry sets the initialized flag and the disable flag and leaves out the system managed flag, so the choice holds across restarts. If the value is controlled by group policy, only flag 0x00000001 is recognized. The fsutil reference says that disabling the update reduces the cost of logging Last Access Time and improves the speed of file and directory access, that on-disk values can lag by up to one hour, that queries still return the correct value from memory, and that programs such as Backup and Remote Storage can be affected. It also says a restart is required.'''
+title = "Last-access time updates"
+summary = "Decides whether Windows notes when a file was last opened."
+detail = '''Sets HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\NtfsDisableLastAccessUpdate (REG_DWORD) to 0x80000001 (2147483649, off) or 0x80000000 (2147483648, on). Microsoft documents the value as a bit field on Windows 10 1803 and later: 0x00000001 disables LastAccessTime updates, 0x00000002 means system managed (NTFS applies its own policy and rewrites flag 0x00000001 at startup), and 0x80000000 marks the flags as initialized. This entry sets the initialized flag, with the disable flag to turn the updates off, and leaves out the system managed flag, so the choice holds across restarts. If the value is controlled by group policy, only flag 0x00000001 is recognized. The fsutil reference says that disabling the update reduces the cost of logging Last Access Time and improves the speed of file and directory access, that on-disk values can lag by up to one hour, that queries still return the correct value from memory, and that programs such as Backup and Remote Storage can be affected. It also says a restart is required.'''
 level = "advanced"
 category = "performance"
-side-effects = "Programs that read the last accessed date, such as some backup tools, may see stale dates."
 reboot = "restart"
 source = "https://learn.microsoft.com/openspecs/windows_protocols/ms-fsa/4e3695bd-7574-4f24-a223-b4679c065b63"
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\FileSystem', name = "NtfsDisableLastAccessUpdate", data = { dword = 2147483649 } }
 
+[[tweak.choice]]
+key = "on"
+label = "On"
+effect = "Windows updates the last accessed date of files, which costs some disk writes."
+values = [2147483648]
+
+[[tweak.choice]]
+key = "off"
+label = "Off"
+effect = "Windows stops updating that date, which saves some disk writes. Programs that read it, such as some backup tools, may see stale dates."
+values = [2147483649]
 [[tweak]]
 id = "performance.background-task-cpu-share"
 title = "Reserve less CPU time for background tasks"
@@ -112,9 +132,9 @@ registry = { scope = "machine", key = 'System\CurrentControlSet\Services\LanmanW
 
 [[tweak]]
 id = "performance.game-mode"
-title = "Turn on Game Mode"
-summary = "Windows prioritizes the running game and holds back background tasks such as Windows Update notifications while you play."
-detail = '''Sets HKCU\Software\Microsoft\GameBar\AutoGameModeEnabled (REG_DWORD) to 1. Microsoft lists the value, 0 or 1, as the switch behind Settings > Gaming > Game Mode > Game Mode.'''
+title = "Game Mode"
+summary = "Decides whether Windows puts the game you're playing first."
+detail = '''Sets HKCU\Software\Microsoft\GameBar\AutoGameModeEnabled (REG_DWORD) to 1 (on) or 0 (off). Microsoft lists the value, 0 or 1, as the switch behind Settings > Gaming > Game Mode > Game Mode.'''
 level = "simple"
 category = "performance"
 min-build = 22000
@@ -122,3 +142,15 @@ source = "https://learn.microsoft.com/windows/apps/develop/settings/settings-win
 
 [[tweak.action]]
 registry = { scope = "user", key = 'Software\Microsoft\GameBar', name = "AutoGameModeEnabled", data = { dword = 1 } }
+
+[[tweak.choice]]
+key = "on"
+label = "On"
+effect = "Windows prioritizes the running game and holds back background tasks such as Windows Update notifications while you play."
+values = [1]
+
+[[tweak.choice]]
+key = "off"
+label = "Off"
+effect = "Games get no priority over other programs."
+values = [0]

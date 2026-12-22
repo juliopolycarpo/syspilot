@@ -53,7 +53,7 @@ Shown as a badge next to a tweak, a check or a history row.
 | ----- | ----- |
 | Applied | Turned on and in place. |
 | Not applied yet | Turned on, but the setting currently has another value. Also a tweak that is on while one it needs is off; its line names that one. |
-| Already set | Turned off in SysPilot, but the setting has the tweak's value anyway. |
+| Already set | Turned off in SysPilot, but the setting has the tweak's value anyway. Not shown for a tweak with choices, where it wouldn't say which one. |
 | Restored | Something changed the setting and SysPilot put it back. |
 | Keeps changing | Something keeps changing the setting. SysPilot stopped restoring it and tries again later. Also the badge of a history line that says so, and of the Power settings item when something keeps changing a plan or a setting. The engine, the protocol and the command line call this state *contested*. |
 | Blocked by Windows | Windows doesn't allow the change. SysPilot doesn't work around it. |
@@ -99,6 +99,7 @@ information.
 | ---- | --- | --- |
 | Needs | The line under a tweak that is off and does nothing without another tweak that is off too: "Needs" and that tweak's title. Turning it on asks to turn on both. | Requires, depends on, prerequisite |
 | Turn on, turn off | A tweak, a custom action, sensor recording, tuning of a device. | Enable, disable, activate, apply |
+| Leave alone | The first line of the list of a tweak with choices: SysPilot keeps none of them and puts back what was there. | Off, default, not configured, none |
 | Apply again | Trying again with a tweak that isn't in place, tuning values that keep changing, are held back or failed, or power, time and language or memory management settings SysPilot stopped putting back. | Reapply, retry, force |
 | Keep these settings | The check box on the Power page: SysPilot applies the plans, their settings, hibernation and fast startup again and puts them back. Unchecked, a change is made once. The Time and language page has one too, for the time zone, the clock settings and your language settings, and the Performance page one for the memory management settings. | Enforce, lock |
 | Sync the clock | Setting the clock from a time server on the internet, as Windows' own "Sync now" does. *Sync the clock after applying* does it when Windows starts, the PC wakes up, a setting on the page is changed or put back, and the settings are applied again. | Resync, NTP update |
@@ -165,6 +166,7 @@ Windows has one. A new piece of text uses these words or adds a row here.
 | Regional format | Formato regional | Formato regional | Format régional |
 | Turn on, turn off | Ativar, desativar | Activar, desactivar | Activer, désactiver |
 | Needs | Precisa de | Necesita | Nécessite |
+| Leave alone | Não alterar | No modificar | Ne pas modifier |
 | Add, remove | Adicionar, remover | Agregar, quitar | Ajouter, supprimer |
 | Apply again | Aplicar novamente | Volver a aplicar | Appliquer à nouveau |
 | Keep these settings | Manter estas configurações | Mantener esta configuración | Conserver ces paramètres |

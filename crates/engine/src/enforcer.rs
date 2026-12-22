@@ -2085,6 +2085,8 @@ impl Enforcer {
             actions,
             drift_count: units().map(|unit| unit.drift_count).sum(),
             last_drift_unix: units().filter_map(|unit| unit.last_drift_unix).max(),
+            // The enforcer knows what to keep, not that it was chosen.
+            choice: None,
         }
     }
 

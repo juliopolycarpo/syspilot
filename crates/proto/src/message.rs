@@ -141,6 +141,30 @@ pub enum Request {
     ProcessRules,
     /// Applies process settings or edits a launch rule.
     ChangeProcess(crate::process_policy::Change),
+    /// Changes what is kept of several catalog tweaks as one change: all of
+    /// them, or none when one is refused. Unlike [`Self::SetTweaks`], each
+    /// may go its own way and name one of the tweak's choices. Mutating.
+    ChangeTweaks(Vec<TweakChange>),
+}
+
+/// What to keep of one catalog tweak, in [`Request::ChangeTweaks`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TweakChange {
+    /// Catalog ID.
+    pub id: String,
+    /// What to keep from now on.
+    pub keep: Keep,
+}
+
+/// What SysPilot keeps of a catalog tweak.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Keep {
+    /// Nothing: the original values are put back.
+    LeaveAlone,
+    /// The tweak, at its default choice when it offers several.
+    Default,
+    /// The tweak at the choice with this key.
+    Choice(String),
 }
 
 impl Request {
@@ -182,7 +206,8 @@ impl Request {
             | Self::ApplyMmAgent
             | Self::SetTweaks { .. }
             | Self::ProcessRules
-            | Self::ChangeProcess(_) => true,
+            | Self::ChangeProcess(_)
+            | Self::ChangeTweaks(_) => true,
         }
     }
 }
@@ -864,6 +889,13 @@ pub enum Inapplicable {
         /// Its English title.
         title: String,
     },
+    /// The profile keeps a choice of the entry that this catalog doesn't
+    /// have, as one saved by a later version can. Nothing is applied: any
+    /// other choice would be a guess.
+    ChoiceMissing {
+        /// The choice's key.
+        choice: String,
+    },
 }
 
 impl std::fmt::Display for Inapplicable {
@@ -878,6 +910,9 @@ impl std::fmt::Display for Inapplicable {
                 write!(f, "needs Windows build {min} or later (this is build {current})")
             }
             Self::RequirementOff { title, .. } => write!(f, "needs {title} to be on"),
+            Self::ChoiceMissing { choice } => {
+                write!(f, "this version doesn't have the choice {choice}")
+            }
         }
     }
 }
@@ -906,6 +941,8 @@ pub struct EntryStatus {
     pub drift_count: u32,
     /// When it last drifted, seconds since the Unix epoch.
     pub last_drift_unix: Option<u64>,
+    /// The key of the choice kept, for an enforced tweak that offers several.
+    pub choice: Option<String>,
 }
 
 /// What happened in an enforcement event.
@@ -1954,6 +1991,11 @@ mod tests {
             Request::ApplyMmAgent,
             Request::RefreshMmAgent,
             Request::SetTweaks { ids: vec!["privacy.x".into(), "privacy.y".into()], enabled: true },
+            Request::ChangeTweaks(vec![
+                TweakChange { id: "privacy.x".into(), keep: Keep::LeaveAlone },
+                TweakChange { id: "privacy.y".into(), keep: Keep::Default },
+                TweakChange { id: "privacy.z".into(), keep: Keep::Choice("weekly".into()) },
+            ]),
         ];
         for request in requests {
             assert_eq!(round_trip(&request), request);
@@ -2021,6 +2063,7 @@ mod tests {
 
         let privileged = [
             Request::SetTweaks { ids: Vec::new(), enabled: false },
+            Request::ChangeTweaks(Vec::new()),
             Request::Profile,
             Request::History { limit: 1 },
             Request::SetTweak { id: String::new(), enabled: false },
@@ -2214,6 +2257,7 @@ mod tests {
             }],
             drift_count: 4,
             last_drift_unix: Some(1_700_000_000),
+            choice: Some("weekly".into()),
         };
         let responses = [
             Response::Hello(Welcome { protocol: 1, version: "0.1.0".into(), elevated: false }),

@@ -39,16 +39,27 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\DataC
 
 [[tweak]]
 id = "privacy.recent-items"
-title = "Hide recent files in Start and File Explorer"
-summary = "Start, File Explorer and Jump Lists stop listing the files and items you opened recently."
-detail = '''Sets HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Start_TrackDocs (REG_DWORD) to 0. This is the same as turning off "Show recently opened items in Start, Jump Lists, and File Explorer" under Settings > Personalization > Start. The setting controls whether recommended files in Start, recent files in File Explorer and items in Jump Lists are shown.'''
+title = "Recent files in Start and File Explorer"
+summary = "Decides whether Start, File Explorer and Jump Lists list the files and items you opened recently."
+detail = '''Sets HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Start_TrackDocs (REG_DWORD) to 1 (shown) or 0 (hidden). This is the same as "Show recently opened items in Start, Jump Lists, and File Explorer" under Settings > Personalization > Start. The setting controls whether recommended files in Start, recent files in File Explorer and items in Jump Lists are shown.'''
 level = "simple"
 category = "privacy"
-source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+source = "https://learn.microsoft.com/windows/apps/develop/settings/settings-common"
 
 [[tweak.action]]
 registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', name = "Start_TrackDocs", data = { dword = 0 } }
 
+[[tweak.choice]]
+key = "on"
+label = "Shown"
+effect = "Recent files are listed, where others who use your account can see them."
+values = [1]
+
+[[tweak.choice]]
+key = "off"
+label = "Hidden"
+effect = "Recent files aren't listed."
+values = [0]
 [[tweak]]
 id = "privacy.diagnostic-data-required"
 title = "Send only required diagnostic data"

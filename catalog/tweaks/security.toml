@@ -182,7 +182,7 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Po
 id = "security.autoplay-non-volume-devices"
 title = "Turn off AutoPlay for phones and cameras"
 summary = "Connecting a phone, camera or other MTP device no longer starts AutoPlay."
-detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > AutoPlay Policies > Disallow Autoplay for non-volume devices (NoAutoplayfornonVolume). Sets HKLM\Software\Policies\Microsoft\Windows\Explorer\NoAutoplayfornonVolume (REG_DWORD) to 1, the value the policy writes when enabled. Microsoft states that the policy disallows AutoPlay for MTP devices like cameras or phones. Drives and discs are covered by "Turn off AutoRun on every drive type" and "Turn off AutoPlay".'''
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > AutoPlay Policies > Disallow Autoplay for non-volume devices (NoAutoplayfornonVolume). Sets HKLM\Software\Policies\Microsoft\Windows\Explorer\NoAutoplayfornonVolume (REG_DWORD) to 1, the value the policy writes when enabled. Microsoft states that the policy disallows AutoPlay for MTP devices like cameras or phones. Drives and discs are covered by "Turn off AutoRun on every drive type" and by "AutoPlay" when it's kept off.'''
 level = "advanced"
 category = "security"
 direction = "hardens"

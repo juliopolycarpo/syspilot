@@ -310,11 +310,30 @@ A requirement is met by an entry that is on in the profile, which SysPilot
 keeps. A value that Windows happens to hold already doesn't count: nothing
 would restore it.
 
+For an entry with choices, that means on at its default choice, the one that
+turns the feature on. Choosing another one is refused while an entry that is
+on requires it.
+
 A stored profile can still break the rule when a release gives an entry a
 requirement it didn't have. The service turns nothing on by itself. It leaves
 that entry unapplied and reports it as not applicable, with the entry it
 waits for (`Inapplicable::RequirementOff`), until that one is turned on or
 the waiting one is turned off.
+
+## Entries with choices
+
+An entry can offer several values (`[[tweak.choice]]`). The profile's
+`choices` table holds the key of the one to keep; an enabled entry that isn't
+in it keeps its default. For the enforcer an entry with a choice is an entry
+with those values: when the choice changes, the value that was applied is put
+back first and the new one is applied over the original, so leaving the entry
+alone restores what was there before the first choice. The history has a
+line for the value put back, and one for the new value unless the original
+already was that value and nothing had to be written.
+
+A stored choice that the catalog doesn't have, from a profile another version
+saved, isn't replaced by the default. The entry is left unapplied and reported
+as not applicable (`Inapplicable::ChoiceMissing`) until the user picks one.
 
 ## States
 

@@ -1,13 +1,15 @@
 //! The command-line interface: argument parsing, the client commands and
 //! their text output.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use syspilot_proto::catalog::{Catalog, Reboot, Tweak};
 use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, Event, FanAvailability, FanPhase, FanStatus,
-    HistoryEvent, HistoryKind, Request, ServiceStatus, SystemInfo, UpdateState, UpdateStatus,
+    HistoryEvent, HistoryKind, Keep, Request, ServiceStatus, SystemInfo, TweakChange, UpdateState,
+    UpdateStatus,
 };
 use syspilot_proto::mmagent::{MmAgentPart, MmAgentStatus};
 use syspilot_proto::power::{PowerStatus, fast_startup_in_effect};
@@ -67,6 +69,8 @@ pub enum Command {
     Info,
     /// Turn tweaks on or off.
     SetTweaks { ids: Vec<String>, enabled: bool },
+    /// Keep a tweak at one of the choices it offers.
+    Choose { id: String, choice: String },
     /// Apply a tweak again now.
     Reapply { id: String },
     /// Write the profile as TOML to a file or standard output.
@@ -105,8 +109,10 @@ Look:
   info                       Hardware and system inventory
 
 Change (administrator):
-  enable <id>...             Turn tweaks on
+  enable <id>...             Turn tweaks on, each at its default choice
   disable <id>...            Turn tweaks off and restore the previous values
+  choose <id> <choice>       Turn a tweak on at one of the choices that
+                             show <id> lists
   reapply <id>               Apply a tweak again now
   export [file]              Write the profile as TOML
   apply <file>               Replace the profile with a TOML file
@@ -209,6 +215,14 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Invocation, 
             }
             Command::SetTweaks { ids: std::mem::take(&mut rest), enabled: name == "enable" }
         }
+        "choose" => match <[String; 2]>::try_from(std::mem::take(&mut rest)) {
+            Ok([id, choice]) => Command::Choose { id, choice },
+            Err(received) => {
+                return Err(usage_error(format!(
+                    "(choose): expected an ID and a choice | received: {received:?}"
+                )));
+            }
+        },
         "reapply" => Command::Reapply { id: one_id(&mut rest)? },
         "export" => Command::Export { path: rest.pop().map(PathBuf::from) },
         "apply" => match rest.pop() {
@@ -596,6 +610,22 @@ fn percent(duty: Option<u8>) -> String {
 
 /// One-word state of an entry for the list view. Checks only report, so
 /// they read as a finding rather than as on or off.
+///
+/// An entry that is off is compared with its default, so one with choices
+/// gives no hint that it is already set: that would not say to which one.
+fn tweak_state(status: &EntryStatus, tweak: Option<&Tweak>) -> String {
+    let choices = tweak.is_some_and(|tweak| !tweak.choices.is_empty());
+    if choices && !status.enabled && status.state == ActionState::Compliant {
+        return "off".into();
+    }
+    let label = state_label(status, tweak.is_some_and(|tweak| tweak.audit));
+    match &status.choice {
+        Some(choice) => format!("{label}: {choice}"),
+        None => label,
+    }
+}
+
+/// [`tweak_state`] without regard to choices.
 fn state_label(status: &EntryStatus, audit: bool) -> String {
     match (&status.state, status.enabled, audit) {
         (ActionState::NotApplicable { .. }, _, _) => "n/a".into(),
@@ -633,8 +663,7 @@ pub fn render_list(
                     .find(|(id, _)| *id == status.id)
                     .map(|(_, title)| title.as_str())
             });
-            let audit = tweak.is_some_and(|tweak| tweak.audit);
-            (state_label(status, audit), status.id.as_str(), title.unwrap_or(""))
+            (tweak_state(status, tweak), status.id.as_str(), title.unwrap_or(""))
         })
         .collect();
     if rows.is_empty() {
@@ -669,6 +698,15 @@ pub fn render_tweak(tweak: &Tweak, status: Option<&EntryStatus>) -> String {
     }
     field("Risk", tweak.risk.as_deref().unwrap_or(""));
     field("Side effects", &tweak.side_effects);
+    let default = tweak.default_choice().map(|choice| &choice.key);
+    for choice in &tweak.choices {
+        let mark = if Some(&choice.key) == default { " (default)" } else { "" };
+        let risk = choice.risk.as_ref().map(|risk| format!(" {risk}")).unwrap_or_default();
+        field(
+            "Choice",
+            &format!("{}{mark}: {}. {}{risk}", choice.key, choice.label, choice.effect),
+        );
+    }
     match tweak.reboot {
         Reboot::None => {}
         Reboot::SignOut => field("Takes effect", "after you sign out and back in"),
@@ -679,7 +717,7 @@ pub fn render_tweak(tweak: &Tweak, status: Option<&EntryStatus>) -> String {
     }
     field("Source", &tweak.source);
     if let Some(status) = status {
-        field("State", &state_label(status, tweak.audit));
+        field("State", &tweak_state(status, Some(tweak)));
         if status.drift_count > 0 {
             field(
                 "Restored",
@@ -692,7 +730,9 @@ pub fn render_tweak(tweak: &Tweak, status: Option<&EntryStatus>) -> String {
         }
     }
     out.push_str("Settings\n");
-    for (index, action) in tweak.actions.iter().enumerate() {
+    let kept = status.and_then(|status| status.choice.as_deref());
+    let actions = tweak.actions_for(kept).unwrap_or(Cow::Borrowed(&tweak.actions));
+    for (index, action) in actions.iter().enumerate() {
         let _ = writeln!(out, "  {}", action.describe());
         let current = status.and_then(|status| status.actions.get(index));
         if let Some(current) = current.filter(|current| !current.current.is_empty()) {
@@ -849,7 +889,13 @@ fn read_sensors(instance: &Instance) -> Result<(SensorList, Vec<Sample>), String
 /// it, up to an hour, and the answer comes when it ends: waiting for it takes
 /// as long as the command does, so these requests have no time limit.
 fn applies_in_the_request(command: &Command) -> bool {
-    matches!(command, Command::SetTweaks { .. } | Command::Reapply { .. } | Command::Apply { .. })
+    matches!(
+        command,
+        Command::SetTweaks { .. }
+            | Command::Choose { .. }
+            | Command::Reapply { .. }
+            | Command::Apply { .. }
+    )
 }
 
 /// Runs a command that talks to the service and returns what to print.
@@ -895,6 +941,11 @@ pub fn run_client_command(instance: &Instance, command: Command) -> Result<Strin
                 .command(&Request::SetTweaks { ids: ids.clone(), enabled })
                 .map_err(|error| refused_as_one_change(ids.len(), &error.to_string()))?;
             Ok(format!("{}: {}\n", turned(enabled), ids.join(", ")))
+        }
+        Command::Choose { id, choice } => {
+            let change = TweakChange { id: id.clone(), keep: Keep::Choice(choice.clone()) };
+            client.command(&Request::ChangeTweaks(vec![change])).map_err(client_problem)?;
+            Ok(format!("Turned on: {id} ({choice})\n"))
         }
         Command::Reapply { id } => {
             client.command(&Request::Reapply { id: id.clone() }).map_err(client_problem)?;
@@ -1021,6 +1072,10 @@ mod tests {
             command("disable a.b"),
             Command::SetTweaks { ids: vec!["a.b".into()], enabled: false }
         );
+        assert_eq!(
+            command("choose a.b weekly"),
+            Command::Choose { id: "a.b".into(), choice: "weekly".into() }
+        );
         assert_eq!(command("updates"), Command::Updates { mode: None });
         assert_eq!(
             command("updates automatic"),
@@ -1038,6 +1093,7 @@ mod tests {
             ("enable a.b", true),
             ("disable a.b", true),
             ("reapply a.b", true),
+            ("choose a.b weekly", true),
             ("apply p.toml", true),
             ("status", false),
             ("list", false),
@@ -1637,6 +1693,7 @@ mod tests {
             actions: vec![ActionStatus { state: ActionState::Compliant, current: "1".into() }],
             drift_count: 0,
             last_drift_unix: None,
+            choice: None,
         }
     }
 
@@ -1764,6 +1821,63 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
              \x20 HKCU\\Software\\Example\\Enabled = dword:0\n",
             "(tweak view needing a restart, no status): expected the Takes effect line, no State"
         );
+    }
+
+    #[test]
+    fn choose_takes_an_id_and_a_choice() {
+        for line in ["choose", "choose a.b", "choose a.b weekly daily"] {
+            let error = parse_words(line).unwrap_err();
+            assert!(
+                error.contains("(choose): expected an ID and a choice"),
+                "({line}): expected what choose takes | received: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_choices_of_a_tweak_are_listed_and_the_kept_one_shown() {
+        let choices = r#"
+[[tweak.choice]]
+key = "off"
+label = "Off"
+effect = "Apps get no ID."
+values = [0]
+[[tweak.choice]]
+key = "on"
+label = "On"
+effect = "Apps get an ID."
+risk = "Less private."
+values = [1]
+"#;
+        let text = CATALOG.replacen(
+            "data = { dword = 0 } }\n",
+            &format!("data = {{ dword = 0 }} }}\n{choices}"),
+            1,
+        );
+        let text = text.replacen("level = \"simple\"", "level = \"advanced\"", 1);
+        let catalog = Catalog::parse(&text).unwrap();
+        let mut status = entry("privacy.ads", true, ActionState::Compliant);
+        status.choice = Some("on".into());
+        assert_eq!(
+            render_list(&catalog, std::slice::from_ref(&status), &[], false),
+            "privacy.ads  on: on  Turn off the advertising ID\n"
+        );
+        (status.enabled, status.choice) = (false, None);
+        assert_eq!(
+            render_list(&catalog, std::slice::from_ref(&status), &[], false),
+            "privacy.ads  off  Turn off the advertising ID\n",
+            "(left alone at its default): expected no \"already set\""
+        );
+        (status.enabled, status.choice) = (true, Some("on".into()));
+        let shown = render_tweak(catalog.get("privacy.ads").unwrap(), Some(&status));
+        for line in [
+            "  Choice       off (default): Off. Apps get no ID.\n",
+            "  Choice       on: On. Apps get an ID. Less private.\n",
+            "  State        on: on\n",
+            "  HKCU\\Software\\Example\\Enabled = dword:1\n",
+        ] {
+            assert!(shown.contains(line), "(show): expected {line:?} | received: {shown}");
+        }
     }
 
     #[test]

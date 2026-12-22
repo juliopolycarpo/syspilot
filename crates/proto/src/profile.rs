@@ -4,7 +4,7 @@
 //! administrators only) and travels over IPC as `postcard`. The UI never
 //! reads the file; it asks the service.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,10 @@ pub struct Profile {
     /// How SysPilot keeps itself up to date.
     #[serde(default)]
     pub updates: UpdateMode,
+    /// The choice kept for an enforced tweak that offers several, by tweak
+    /// ID. An ID that isn't here keeps the tweak's default choice.
+    #[serde(default)]
+    pub choices: BTreeMap<String, String>,
     /// User-defined actions.
     #[serde(default)]
     pub custom: Vec<CustomAction>,
@@ -71,6 +75,7 @@ impl Default for Profile {
             schema: PROFILE_SCHEMA,
             enabled: Vec::new(),
             updates: UpdateMode::default(),
+            choices: BTreeMap::new(),
             custom: Vec::new(),
             logging: LoggingConfig::default(),
             fans: Vec::new(),
@@ -280,6 +285,11 @@ fn from_field(location: &str, error: InvalidField) -> ProfileError {
 }
 
 impl Profile {
+    /// The choice named for the tweak `id`, `None` for its default.
+    pub fn choice(&self, id: &str) -> Option<&str> {
+        self.choices.get(id).map(String::as_str)
+    }
+
     /// Parses and validates a profile document.
     pub fn parse(text: &str) -> Result<Self, ProfileError> {
         // Check the schema version before the full shape, so a profile from
@@ -320,6 +330,9 @@ impl Profile {
             if !seen.insert(id.as_str()) {
                 return Err(invalid("enabled".into(), "each id at most once", id));
             }
+        }
+        if let Some(id) = self.choices.keys().find(|id| !seen.contains(id.as_str())) {
+            return Err(invalid("choices".into(), "ids that are in enabled", id));
         }
         let mut seen = HashSet::new();
         for custom in &self.custom {
@@ -558,6 +571,18 @@ device = "gpu.amd-699f.bus-3"
 power-limit = -20
 core-p7-voltage = 1000
 "#;
+
+    #[test]
+    fn a_choice_round_trips_and_needs_its_tweak_enabled() {
+        let id = "privacy.advertising-id";
+        let mut profile = Profile::parse(SAMPLE).unwrap();
+        assert_eq!(profile.choice(id), None, "(profile without choices)");
+        profile.choices.insert(id.into(), "weekly".into());
+        let again = Profile::parse(&profile.to_toml()).unwrap();
+        assert_eq!((again.choice(id), &again), (Some("weekly"), &profile));
+        profile.enabled.retain(|enabled| enabled != id);
+        assert_eq!(invalid_location(&profile), "choices");
+    }
 
     fn invalid_location(profile: &Profile) -> String {
         match profile.validate() {

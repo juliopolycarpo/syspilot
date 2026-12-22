@@ -8,10 +8,18 @@ side-effects = "Menus e janelas aparecem sem efeitos de esmaecimento ou deslizam
 
 [[tweak]]
 id = "performance.background-apps"
-title = "Bloquear aplicativos em segundo plano"
-summary = "Aplicativos da Microsoft Store deixam de rodar em segundo plano e só funcionam enquanto você os usa."
-side-effects = "A Microsoft documenta que alguns aplicativos, incluindo a Cortana e a Pesquisa, podem não funcionar como esperado."
+title = "Aplicativos em segundo plano"
+summary = "Define se os aplicativos da Microsoft Store podem rodar enquanto você não os usa."
 
+[[tweak.choice]]
+key = "on"
+label = "Sempre permitidos"
+effect = "Os aplicativos podem rodar em segundo plano, e as Configurações não podem bloqueá-los."
+
+[[tweak.choice]]
+key = "off"
+label = "Bloqueados"
+effect = "Os aplicativos só funcionam enquanto você os usa. Notificações de email, mensagens e chamadas podem não chegar, e a Microsoft diz que alguns aplicativos, incluindo a Cortana e a Pesquisa, podem não funcionar como esperado."
 [[tweak]]
 id = "performance.game-recording"
 title = "Desativar gravação e transmissão de jogos"
@@ -20,10 +28,18 @@ side-effects = "Gravar clipes e transmitir pela Barra de Jogos deixam de funcion
 
 [[tweak]]
 id = "performance.last-access-time"
-title = "Desativar atualização da data do último acesso"
-summary = "O Windows para de atualizar a data do último acesso dos arquivos, reduzindo gravações no disco. Programas que dependem dessa data podem ver valores desatualizados."
-side-effects = "Programas que leem a data do último acesso, como algumas ferramentas de backup, podem ver datas desatualizadas."
+title = "Atualização da data do último acesso"
+summary = "Define se o Windows registra quando um arquivo foi aberto pela última vez."
 
+[[tweak.choice]]
+key = "on"
+label = "Ativado"
+effect = "O Windows atualiza a data do último acesso dos arquivos, o que custa algumas gravações no disco."
+
+[[tweak.choice]]
+key = "off"
+label = "Desativado"
+effect = "O Windows para de atualizar essa data, reduzindo gravações no disco. Programas que a leem, como algumas ferramentas de backup, podem ver datas desatualizadas."
 [[tweak]]
 id = "performance.background-task-cpu-share"
 title = "Reservar menos tempo de CPU para tarefas em segundo plano"
@@ -50,5 +66,15 @@ side-effects = "Transferências grandes para pastas compartilhadas na rede podem
 
 [[tweak]]
 id = "performance.game-mode"
-title = "Ativar o Modo de Jogo"
-summary = "O Windows prioriza o jogo em execução e segura tarefas em segundo plano, como notificações do Windows Update, enquanto você joga."
+title = "Modo de Jogo"
+summary = "Define se o Windows dá prioridade ao jogo que você está jogando."
+
+[[tweak.choice]]
+key = "on"
+label = "Ativado"
+effect = "O Windows prioriza o jogo em execução e segura tarefas em segundo plano, como notificações do Windows Update, enquanto você joga."
+
+[[tweak.choice]]
+key = "off"
+label = "Desativado"
+effect = "Os jogos não têm prioridade sobre outros programas."

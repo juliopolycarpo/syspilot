@@ -633,6 +633,43 @@ fn summaries_end_with_a_period() {
     assert_clean("summaries", &problems);
 }
 
+/// The texts of the choices of `tweak`, each with the name of its field.
+fn choice_texts(tweak: &Tweak) -> impl Iterator<Item = (String, &str)> {
+    tweak.choices.iter().flat_map(|choice| {
+        [
+            ("label", Some(&choice.label)),
+            ("effect", Some(&choice.effect)),
+            ("risk", choice.risk.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(field, text)| {
+            Some((format!("choice {} {field}", choice.key), text?.as_str()))
+        })
+    })
+}
+
+/// Longest label the list of choices shows whole.
+const MAX_LABEL_CHARS: usize = 28;
+
+#[test]
+fn choices_have_short_labels_and_effects_that_are_sentences() {
+    let mut problems = Vec::new();
+    for tweak in &load_catalog().tweaks {
+        for choice in &tweak.choices {
+            let label = &choice.label;
+            let length = label.chars().count();
+            if length > MAX_LABEL_CHARS || label.ends_with('.') {
+                let expected = format!("a label <= {MAX_LABEL_CHARS} chars without a period");
+                problems.push(problem(&tweak.id, expected, format!("{label:?} ({length} chars)")));
+            }
+            for text in [Some(&choice.effect), choice.risk.as_ref()].into_iter().flatten() {
+                problems.extend(summary_problems(&tweak.id, text));
+            }
+        }
+    }
+    assert_clean("choices", &problems);
+}
+
 #[test]
 fn text_has_no_exclamation_marks_or_marketing_words() {
     let catalog = load_catalog();
@@ -643,6 +680,9 @@ fn text_has_no_exclamation_marks_or_marketing_words() {
         problems.extend(wording_problems(&tweak.id, "detail", &tweak.detail));
         problems.extend(wording_problems(&tweak.id, "risk", tweak.risk.as_deref().unwrap_or("")));
         problems.extend(wording_problems(&tweak.id, "side-effects", &tweak.side_effects));
+        for (field, text) in choice_texts(tweak) {
+            problems.extend(wording_problems(&tweak.id, &field, text));
+        }
     }
     assert_clean("wording", &problems);
 }
@@ -660,6 +700,9 @@ fn the_text_the_app_shows_in_plain_language_uses_contractions() {
             tweak.risk.as_deref().unwrap_or(""),
         ));
         problems.extend(contraction_problems(&tweak.id, "side-effects", &tweak.side_effects));
+        for (field, text) in choice_texts(tweak) {
+            problems.extend(contraction_problems(&tweak.id, &field, text));
+        }
     }
     assert_clean("contractions", &problems);
 }

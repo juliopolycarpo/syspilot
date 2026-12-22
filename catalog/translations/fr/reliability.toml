@@ -40,10 +40,18 @@ side-effects = "Vous devez installer vous-même les mises à jour de pilotes, y 
 
 [[tweak]]
 id = "reliability.storage-sense"
-title = "Activer l'Assistant Stockage"
-summary = "Windows libère de l'espace disque de lui-même quand le disque manque d'espace libre."
-side-effects = "L'Assistant Stockage peut supprimer certains fichiers de l'utilisateur pour libérer de l'espace disque, et les utilisateurs ne peuvent pas le désactiver tant que la stratégie est définie."
+title = "Assistant Stockage"
+summary = "Détermine si Windows libère de l'espace disque de lui-même quand le disque manque d'espace libre."
 
+[[tweak.choice]]
+key = "on"
+label = "Activé"
+effect = "L'Assistant Stockage peut supprimer certains de vos fichiers pour libérer de l'espace disque, et ne peut pas être désactivé dans Paramètres."
+
+[[tweak.choice]]
+key = "off"
+label = "Désactivé"
+effect = "L'Assistant Stockage ne nettoie jamais, même quand le disque est presque plein, et ne peut pas être activé dans Paramètres."
 [[tweak]]
 id = "reliability.storage-sense-weekly"
 title = "Exécuter l'Assistant Stockage chaque semaine"

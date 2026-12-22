@@ -41,10 +41,18 @@ summary = "Edge envoie une demande Do Not Track avec chaque page qu'il charge. L
 
 [[tweak]]
 id = "edge.sidebar"
-title = "Désactiver la barre latérale dans Edge"
-summary = "La barre d'applications sur le côté droit de la fenêtre d'Edge n'est jamais affichée."
-side-effects = "Le bouton Copilot de la barre d'outils reste affiché."
+title = "Barre latérale d'Edge"
+summary = "Détermine si la barre d'applications sur le côté droit de la fenêtre d'Edge est présente."
 
+[[tweak.choice]]
+key = "on"
+label = "Toujours affichée"
+effect = "La barre latérale est toujours là."
+
+[[tweak.choice]]
+key = "off"
+label = "Jamais affichée"
+effect = "La barre latérale n'apparaît jamais. Le bouton Copilot de la barre d'outils reste affiché."
 [[tweak]]
 id = "edge.copilot-address-bar"
 title = "Désactiver les suggestions Copilot dans la barre d'adresse d'Edge"
@@ -57,10 +65,18 @@ summary = "Copilot ne peut pas effectuer d'actions de navigation dans Edge en vo
 
 [[tweak]]
 id = "edge.favorites-bar"
-title = "Masquer la barre des favoris dans Edge"
-summary = "La barre des favoris sous la barre d'adresse n'est jamais affichée."
-side-effects = "Vos favoris restent dans le menu Favoris."
+title = "Barre des favoris d'Edge"
+summary = "Détermine si la barre des favoris sous la barre d'adresse est présente."
 
+[[tweak.choice]]
+key = "on"
+label = "Toujours affichée"
+effect = "La barre des favoris est toujours là."
+
+[[tweak.choice]]
+key = "off"
+label = "Jamais affichée"
+effect = "La barre des favoris n'apparaît jamais. Vos favoris restent dans le menu Favoris."
 [[tweak]]
 id = "edge.shopping"
 title = "Désactiver les fonctionnalités d'achat dans Edge"
@@ -122,10 +138,18 @@ side-effects = "Prend effet à la prochaine ouverture d'Edge."
 
 [[tweak]]
 id = "edge.preload"
-title = "Désactiver le chargement anticipé des pages dans Edge"
-summary = "Edge ne recherche plus les sites derrière les liens et ne s'y connecte plus avant que vous les ouvriez."
-side-effects = "Les pages peuvent mettre un peu plus de temps à s'ouvrir."
+title = "Chargement anticipé des pages dans Edge"
+summary = "Détermine si Edge recherche les sites derrière les liens et s'y connecte avant que vous les ouvriez."
 
+[[tweak.choice]]
+key = "on"
+label = "Activé"
+effect = "Edge prépare les pages à l'avance, ce qui contacte des sites que vous n'ouvrirez peut-être jamais."
+
+[[tweak.choice]]
+key = "off"
+label = "Désactivé"
+effect = "Edge ne contacte un site que quand vous l'ouvrez. Les pages peuvent mettre un peu plus de temps à s'ouvrir."
 [[tweak]]
 id = "edge.payment-method-query"
 title = "Empêcher les sites d'interroger Edge sur vos moyens de paiement enregistrés"
@@ -133,20 +157,46 @@ summary = "Les sites ne peuvent plus savoir si vous avez des moyens de paiement 
 
 [[tweak]]
 id = "edge.startup-boost"
-title = "Désactiver l'optimisation du démarrage dans Edge"
-summary = "Edge ne démarre plus quand vous vous connectez à Windows, et ne redémarre plus en arrière-plan après la fermeture de sa dernière fenêtre."
+title = "Optimisation du démarrage d'Edge"
+summary = "Détermine si Edge démarre de lui-même quand vous vous connectez à Windows, pour être prêt quand vous l'ouvrez."
 
+[[tweak.choice]]
+key = "on"
+label = "Activé"
+effect = "Edge démarre quand vous vous connectez, et redémarre en arrière-plan après la fermeture de sa dernière fenêtre."
+
+[[tweak.choice]]
+key = "off"
+label = "Désactivé"
+effect = "Edge ne démarre pas à l'avance. Il démarre quand même à la connexion s'il est gardé en arrière-plan."
 [[tweak]]
 id = "edge.background-mode"
-title = "Fermer complètement Edge à la fermeture de sa dernière fenêtre"
-summary = "Edge ne reste plus actif en arrière-plan, avec ses extensions et applications, une fois que vous l'avez fermé."
-side-effects = "Les extensions et applications qui fonctionnent en arrière-plan s'arrêtent quand vous fermez Edge."
+title = "Edge en arrière-plan"
+summary = "Détermine si Edge reste actif, avec ses extensions et applications, après la fermeture de sa dernière fenêtre."
 
+[[tweak.choice]]
+key = "on"
+label = "Reste actif"
+effect = "Edge démarre quand vous vous connectez et reste actif après sa fermeture. Son icône près de l'horloge le ferme pour de bon."
+
+[[tweak.choice]]
+key = "off"
+label = "Se ferme complètement"
+effect = "Les extensions et applications s'arrêtent à la fermeture de la dernière fenêtre. Edge peut redémarrer en arrière-plan si l'optimisation du démarrage est activée."
 [[tweak]]
 id = "edge.sleeping-tabs"
-title = "Mettre en veille les onglets inutilisés dans Edge"
-summary = "Les onglets que vous n'avez pas utilisés depuis un moment sont mis en veille, ce qui économise du temps processeur, de la batterie et de la mémoire."
+title = "Onglets en veille dans Edge"
+summary = "Détermine si les onglets que vous n'avez pas utilisés depuis un moment sont mis en veille."
 
+[[tweak.choice]]
+key = "on"
+label = "Activé"
+effect = "Les onglets que vous n'utilisez pas sont mis en veille, ce qui économise du temps processeur, de la batterie et de la mémoire."
+
+[[tweak.choice]]
+key = "off"
+label = "Désactivé"
+effect = "Les onglets restent actifs. Edge peut encore en mettre en veille quand le PC manque de mémoire."
 [[tweak]]
 id = "edge.efficiency-mode"
 title = "Désactiver l'économiseur d'énergie dans Edge"

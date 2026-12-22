@@ -40,10 +40,18 @@ side-effects = "Tienes que instalar tú mismo las actualizaciones de controlador
 
 [[tweak]]
 id = "reliability.storage-sense"
-title = "Activar Sensor de almacenamiento"
-summary = "Windows libera espacio en el disco por su cuenta cuando queda poco espacio libre."
-side-effects = "Sensor de almacenamiento puede eliminar algunos archivos del usuario para liberar espacio, y los usuarios no pueden desactivarlo mientras la directiva esté configurada."
+title = "Sensor de almacenamiento"
+summary = "Decide si Windows libera espacio en el disco por su cuenta cuando queda poco espacio libre."
 
+[[tweak.choice]]
+key = "on"
+label = "Activado"
+effect = "Sensor de almacenamiento puede eliminar algunos de tus archivos para liberar espacio, y no se puede desactivar en Configuración."
+
+[[tweak.choice]]
+key = "off"
+label = "Desactivado"
+effect = "Sensor de almacenamiento no limpia nunca, ni con el disco casi lleno, y no se puede activar en Configuración."
 [[tweak]]
 id = "reliability.storage-sense-weekly"
 title = "Ejecutar Sensor de almacenamiento cada semana"

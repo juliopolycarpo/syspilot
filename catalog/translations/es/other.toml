@@ -2,9 +2,18 @@
 
 [[tweak]]
 id = "other.transparency"
-title = "Desactivar los efectos de transparencia"
-summary = "Las ventanas y superficies como Inicio y la barra de tareas usan colores sólidos en lugar de translúcidos."
+title = "Efectos de transparencia"
+summary = "Decide si las ventanas y superficies como Inicio y la barra de tareas son translúcidas."
 
+[[tweak.choice]]
+key = "on"
+label = "Activado"
+effect = "Las ventanas y superficies dejan ver parte de lo que hay detrás."
+
+[[tweak.choice]]
+key = "off"
+label = "Desactivado"
+effect = "Las ventanas y superficies usan colores sólidos."
 [[tweak]]
 id = "other.start-recommendations"
 title = "Ocultar las recomendaciones en Inicio"
@@ -68,10 +77,19 @@ side-effects = "El interruptor Mostrar aplicaciones agregadas recientemente de C
 
 [[tweak]]
 id = "other.start-most-used-apps"
-title = "Ocultar las aplicaciones más usadas en Inicio"
-summary = "Inicio ya no muestra las aplicaciones que más usas."
+title = "Aplicaciones más usadas en Inicio"
+summary = "Decide si Inicio muestra las aplicaciones que más usas."
 side-effects = "El interruptor Mostrar aplicaciones más usadas de Configuración aparece atenuado."
 
+[[tweak.choice]]
+key = "on"
+label = "Siempre visibles"
+effect = "Inicio las muestra siempre. Windows 10 puede dejar la elección a Configuración."
+
+[[tweak.choice]]
+key = "off"
+label = "Siempre ocultas"
+effect = "Inicio no las muestra nunca."
 [[tweak]]
 id = "other.start-more-pins"
 title = "Mostrar más elementos anclados en Inicio"
@@ -79,9 +97,18 @@ summary = "Inicio da más espacio a las aplicaciones ancladas y menos a los elem
 
 [[tweak]]
 id = "other.autoplay"
-title = "Desactivar Reproducción automática"
-summary = "Windows ya no pregunta qué hacer, ni abre una aplicación, cuando insertas una unidad, una tarjeta de memoria o un disco, o conectas un dispositivo."
+title = "Reproducción automática"
+summary = "Decide si Windows pregunta qué hacer, o abre una aplicación, cuando insertas una unidad, una tarjeta de memoria o un disco, o conectas un dispositivo."
 
+[[tweak.choice]]
+key = "on"
+label = "Activado"
+effect = "Windows pregunta, o abre la aplicación que elegiste para ese tipo de medio."
+
+[[tweak.choice]]
+key = "off"
+label = "Desactivado"
+effect = "No se abre nada hasta que lo abras tú."
 [[tweak]]
 id = "other.lock-screen"
 title = "Omitir la pantalla de bloqueo"
@@ -89,9 +116,18 @@ summary = "Al bloquear el PC se muestra directamente la pantalla de inicio de se
 
 [[tweak]]
 id = "other.game-bar-controller-button"
-title = "Impedir que el botón del control abra Game Bar"
-summary = "Presionar el botón Xbox de un control ya no abre Game Bar."
+title = "Botón del control para Game Bar"
+summary = "Decide si presionar el botón Xbox de un control abre Game Bar."
 
+[[tweak.choice]]
+key = "on"
+label = "Abre Game Bar"
+effect = "El botón Xbox abre Game Bar."
+
+[[tweak.choice]]
+key = "off"
+label = "No la abre"
+effect = "El botón Xbox no abre Game Bar. Win+G sí."
 [[tweak]]
 id = "other.password-reveal"
 title = "Ocultar el botón para mostrar la contraseña"

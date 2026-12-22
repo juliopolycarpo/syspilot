@@ -461,6 +461,7 @@ mod tests {
             actions: Vec::new(),
             drift_count: 0,
             last_drift_unix: None,
+            choice: None,
         };
         let app = App::showing(Snapshot { states: vec![status], ..Snapshot::default() });
         let pair = callbacks();
@@ -490,6 +491,7 @@ mod tests {
             actions: Vec::new(),
             drift_count: 3,
             last_drift_unix: None,
+            choice: None,
         };
         let note = model::entry_note(&status, syspilot_text::Language::English)
             .unwrap_or_else(|| panic!("(contested status): expected a note"));

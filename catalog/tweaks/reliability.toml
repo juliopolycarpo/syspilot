@@ -96,22 +96,32 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Windo
 
 [[tweak]]
 id = "reliability.storage-sense"
-title = "Turn on Storage Sense"
-summary = "Windows frees disk space on its own when the disk runs low on free space."
-detail = '''Policy: Computer Configuration > Administrative Templates > System > Storage Sense > Allow Storage Sense, enabled. Sets HKLM\Software\Policies\Microsoft\Windows\StorageSense\AllowStorageSenseGlobal (REG_DWORD) to 1 (allow). Storage Sense is then on with the default cadence "during low free disk space", and users can change the cadence but cannot turn it off. Applies to Windows 10 1903 and later and Windows 11.'''
+title = "Storage Sense"
+summary = "Decides whether Windows frees disk space on its own when the disk runs low on free space."
+detail = '''Policy: Computer Configuration > Administrative Templates > System > Storage Sense > Allow Storage Sense, enabled or disabled. Sets HKLM\Software\Policies\Microsoft\Windows\StorageSense\AllowStorageSenseGlobal (REG_DWORD) to 1 (allow) or 0 (block). With 1, Storage Sense is on with the default cadence "during low free disk space", and users can change the cadence but cannot turn it off. With 0, it is off and users cannot turn it on. Not configured, it is off until the disk runs low on space or the user turns it on. Applies to Windows 10 1903 and later and Windows 11.'''
 level = "advanced"
 category = "reliability"
-side-effects = "Storage Sense can clean up some of the user's files to free disk space, and users can't turn it off while the policy is set."
 source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-storage#allowstoragesenseglobal"
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\StorageSense', name = "AllowStorageSenseGlobal", data = { dword = 1 } }
 
+[[tweak.choice]]
+key = "on"
+label = "On"
+effect = "Storage Sense can clean up some of your files to free disk space, and can't be turned off in Settings."
+values = [1]
+
+[[tweak.choice]]
+key = "off"
+label = "Off"
+effect = "Storage Sense never cleans up, even when the disk is nearly full, and can't be turned on in Settings."
+values = [0]
 [[tweak]]
 id = "reliability.storage-sense-weekly"
 title = "Run Storage Sense every week"
 summary = "Storage Sense cleans up every week, not only when the disk runs low on free space."
-detail = '''Policy: Computer Configuration > Administrative Templates > System > Storage Sense > Configure Storage Sense cadence, set to weekly. Sets HKLM\Software\Policies\Microsoft\Windows\StorageSense\ConfigStorageSenseGlobalCadence (REG_DWORD) to 7 (weekly; 1 is daily, 30 is monthly and 0, the default, is during low free disk space). Microsoft states that this policy has no effect while the Allow Storage Sense policy is disabled, so this entry needs "Turn on Storage Sense". Applies to Windows 10 1903 and later and Windows 11.'''
+detail = '''Policy: Computer Configuration > Administrative Templates > System > Storage Sense > Configure Storage Sense cadence, set to weekly. Sets HKLM\Software\Policies\Microsoft\Windows\StorageSense\ConfigStorageSenseGlobalCadence (REG_DWORD) to 7 (weekly; 1 is daily, 30 is monthly and 0, the default, is during low free disk space). Microsoft states that this policy has no effect while the Allow Storage Sense policy is disabled, so this entry needs "Storage Sense" kept on. Applies to Windows 10 1903 and later and Windows 11.'''
 level = "advanced"
 category = "reliability"
 side-effects = "Users can't change how often Storage Sense runs while the policy is set."

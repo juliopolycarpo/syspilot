@@ -5,6 +5,7 @@
 //! watches, service control) lives in other modules; everything here runs
 //! against fakes in tests.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -16,8 +17,9 @@ use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{Hive, Os, PowerOptions};
 use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_proto::message::{
-    EntryName, ErrorCode, Failure, HistoryKind, HistoryNote, Inapplicable, MMAGENT_HISTORY_ID,
-    POWER_HISTORY_ID, REGION_HISTORY_ID, RefusalReason, Request, Response, StatusProblem,
+    EntryName, EntryStatus, ErrorCode, Failure, HistoryKind, HistoryNote, Inapplicable, Keep,
+    MMAGENT_HISTORY_ID, POWER_HISTORY_ID, REGION_HISTORY_ID, RefusalReason, Request, Response,
+    StatusProblem, TweakChange,
 };
 use syspilot_proto::mmagent::MmAgentStatus;
 use syspilot_proto::power::PowerStatus;
@@ -150,6 +152,7 @@ fn writes_profile(request: &Request) -> bool {
         request,
         Request::SetTweak { .. }
             | Request::SetTweaks { .. }
+            | Request::ChangeTweaks(_)
             | Request::PutCustom(_)
             | Request::RemoveCustom { .. }
             | Request::SetProfile(_)
@@ -622,13 +625,18 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         }
         let response = match request {
             Request::Catalog => Response::Catalog(self.catalog.clone()),
-            Request::States => Response::States(self.enforcer.status()),
+            Request::States => Response::States(self.states()),
             Request::Profile => Response::Profile(self.profile.clone()),
             Request::History { limit } => {
                 Response::History(self.enforcer.history(limit.min(HISTORY_LIMIT) as usize))
             }
-            Request::SetTweak { id, enabled } => self.set_tweaks(&[id], enabled, &mut effects),
-            Request::SetTweaks { ids, enabled } => self.set_tweaks(&ids, enabled, &mut effects),
+            Request::SetTweak { id, enabled } => {
+                self.change_tweaks(&turned(vec![id], enabled), &mut effects)
+            }
+            Request::SetTweaks { ids, enabled } => {
+                self.change_tweaks(&turned(ids, enabled), &mut effects)
+            }
+            Request::ChangeTweaks(changes) => self.change_tweaks(&changes, &mut effects),
             Request::PutCustom(custom) => self.put_custom(custom, &mut effects),
             Request::RemoveCustom { id } => self.remove_custom(&id, &mut effects),
             Request::Reapply { id } => {
@@ -824,44 +832,68 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         (response, effects)
     }
 
-    /// Turns the tweaks `ids` on or off as one change: every one is
+    /// The state of every entry, with the choice kept of those that offer
+    /// several.
+    fn states(&self) -> Vec<EntryStatus> {
+        let mut states = self.enforcer.status();
+        for status in states.iter_mut().filter(|status| status.enabled) {
+            let Some(tweak) = self.catalog.get(&status.id) else { continue };
+            let kept = tweak.choice_or_default(self.profile.choice(&status.id));
+            status.choice = kept.map(|choice| choice.key.clone());
+        }
+        states
+    }
+
+    /// Changes what is kept of several tweaks as one change: every one is
     /// checked against the profile as it would be with all of them changed,
     /// and one refusal leaves the profile as it was. So an entry and what it
     /// requires go on together, and a required entry goes off with the
     /// entries that need it, in whatever order they are named.
-    fn set_tweaks(&mut self, ids: &[String], enabled: bool, effects: &mut Effects) -> Response {
+    fn change_tweaks(&mut self, changes: &[TweakChange], effects: &mut Effects) -> Response {
         let mut profile = self.profile.clone();
-        for id in ids {
+        for (index, TweakChange { id, keep }) in changes.iter().enumerate() {
             let Some(tweak) = self.catalog.get(id) else {
                 return error(ErrorCode::NotFound, RefusalReason::NoTweak { id: id.clone() });
             };
-            if enabled {
-                if tweak.audit {
-                    let reason =
-                        RefusalReason::IsACheck { id: id.clone(), title: tweak.title.clone() };
-                    return error(ErrorCode::Invalid, reason);
-                }
-                if let Some(reason) = self.inapplicable(tweak) {
-                    let reason = RefusalReason::TweakInapplicable {
-                        id: id.clone(),
-                        title: tweak.title.clone(),
-                        reason,
-                    };
-                    return error(ErrorCode::Unsupported, reason);
-                }
+            if changes[..index].iter().any(|earlier| earlier.id == *id && earlier.keep != *keep) {
+                let message = format!("(request): expected one change per tweak | received: {id}");
+                return error(ErrorCode::Invalid, RefusalReason::Invalid(message));
             }
             profile.enabled.retain(|existing| existing != id);
-            if enabled {
-                profile.enabled.push(id.clone());
+            profile.choices.remove(id);
+            let choice = match keep {
+                Keep::LeaveAlone => continue,
+                Keep::Default => None,
+                Keep::Choice(key) => Some(key.as_str()),
+            };
+            if tweak.audit {
+                let reason = RefusalReason::IsACheck { id: id.clone(), title: tweak.title.clone() };
+                return error(ErrorCode::Invalid, reason);
+            }
+            if let Some(refused) = unknown_choice(tweak, choice) {
+                return refused;
+            }
+            if let Some(reason) = self.inapplicable(tweak) {
+                let reason = RefusalReason::TweakInapplicable {
+                    id: id.clone(),
+                    title: tweak.title.clone(),
+                    reason,
+                };
+                return error(ErrorCode::Unsupported, reason);
+            }
+            profile.enabled.push(id.clone());
+            if let Some(key) = choice {
+                profile.choices.insert(id.clone(), key.to_owned());
             }
         }
-        for id in ids {
-            let refused = if enabled {
-                requirement_refusal(&self.catalog, &profile.enabled, id)
+        for TweakChange { id, .. } in changes {
+            let refused = if profile.enabled.contains(id) {
+                requirement_refusal(&self.catalog, &profile, id)
                     .or_else(|| self.clash_involving(&profile, id))
             } else {
-                dependents_refusal(&self.catalog, &profile.enabled, id)
+                None
             };
+            let refused = refused.or_else(|| dependents_refusal(&self.catalog, &profile, id));
             if let Some(refused) = refused {
                 return refused;
             }
@@ -939,7 +971,11 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                         format!("(profile.enabled): {id} is a check and can't be turned on");
                     return error(ErrorCode::Invalid, RefusalReason::Invalid(message));
                 }
-                Some(_) => {}
+                Some(tweak) => {
+                    if let Some(refused) = unknown_choice(tweak, profile.choice(id)) {
+                        return refused;
+                    }
+                }
             }
         }
         if !self.fan_control && !profile.fans.is_empty() {
@@ -947,7 +983,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         }
         // An entry without what it requires would be on and do nothing.
         for id in &profile.enabled {
-            if let Some(refused) = requirement_refusal(&self.catalog, &profile.enabled, id) {
+            if let Some(refused) = requirement_refusal(&self.catalog, &profile, id) {
                 return refused;
             }
         }
@@ -1012,6 +1048,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         // (logging, updates, tuning, fans, or a request that changes
         // nothing) leaves the states as they were.
         let shows_in_states = profile.enabled != self.profile.enabled
+            || profile.choices != self.profile.choices
             || profile.custom != self.profile.custom
             || profile.power != self.profile.power
             || profile.region != self.profile.region;
@@ -1033,16 +1070,22 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     }
 
     /// Why `tweak` is not enforced though the profile has it on, if so: this
-    /// Windows build, or an entry it requires that is off. Requests refuse
-    /// the second, so only a profile saved before the entry had the
-    /// requirement holds it. Nothing is turned on for the user: the entry
-    /// waits, and says for what.
+    /// Windows build, a choice this catalog doesn't have, or an entry it
+    /// requires that is off. Requests refuse the last two, so only a profile
+    /// saved by another version holds one. Nothing is chosen or turned on for
+    /// the user: the entry waits, and says for what.
     fn set_aside(&self, tweak: &Tweak) -> Option<Inapplicable> {
         self.inapplicable(tweak).or_else(|| {
             if !self.profile.enabled.contains(&tweak.id) {
                 return None;
             }
-            let unmet = self.catalog.unmet_requirements(&self.profile.enabled, &tweak.id);
+            if let Some(choice) = self.profile.choice(&tweak.id)
+                && tweak.choice(choice).is_none()
+            {
+                return Some(Inapplicable::ChoiceMissing { choice: choice.to_owned() });
+            }
+            let Profile { enabled, choices, .. } = &self.profile;
+            let unmet = self.catalog.unmet_requirements(enabled, choices, &tweak.id);
             unmet.first().map(|required| Inapplicable::RequirementOff {
                 id: required.id.clone(),
                 title: required.title.clone(),
@@ -1055,7 +1098,11 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         let tweak_entries = self.catalog.tweaks.iter().map(|tweak| Entry {
             id: tweak.id.clone(),
             triggers: (0..tweak.actions.len()).map(|index| tweak.triggers_for(index)).collect(),
-            actions: tweak.actions.clone(),
+            // Without the choice the entry is set aside, and shows what its
+            // default would set.
+            actions: tweak
+                .actions_for(self.profile.choice(&tweak.id))
+                .map_or_else(|| tweak.actions.clone(), Cow::into_owned),
             audit: tweak.audit,
             not_applicable: self.set_aside(tweak),
         });
@@ -1117,12 +1164,17 @@ fn claimants_of<'a>(
         // Checks and tweaks this Windows doesn't have are never enforced,
         // nor is an entry whose requirement is off.
         .filter(|tweak| !tweak.audit && tweak.min_build.is_none_or(|min| os_build >= min))
-        .filter(|tweak| catalog.unmet_requirements(&profile.enabled, &tweak.id).is_empty())
-        .map(|tweak| Claimant { id: &tweak.id, title: &tweak.title, actions: &tweak.actions });
+        .filter(|tweak| {
+            catalog.unmet_requirements(&profile.enabled, &profile.choices, &tweak.id).is_empty()
+        })
+        .filter_map(|tweak| {
+            let actions = tweak.actions_for(profile.choice(&tweak.id))?;
+            Some(Claimant { id: &tweak.id, title: &tweak.title, actions })
+        });
     let customs = profile.custom.iter().filter(|custom| custom.enabled).map(|custom| Claimant {
         id: &custom.id,
         title: &custom.title,
-        actions: std::slice::from_ref(&custom.action),
+        actions: Cow::Borrowed(std::slice::from_ref(&custom.action)),
     });
     tweaks.chain(customs).collect()
 }
@@ -1134,10 +1186,30 @@ fn entry_names(tweaks: &[&Tweak]) -> Vec<EntryName> {
         .collect()
 }
 
-/// The refusal for turning `id` on while `enabled`, the list it is already
-/// in, lacks an entry it requires.
-fn requirement_refusal(catalog: &Catalog, enabled: &[String], id: &str) -> Option<Response> {
-    let missing = catalog.unmet_requirements(enabled, id);
+/// The changes that turn every tweak of `ids` on, at its default choice, or
+/// off.
+fn turned(ids: Vec<String>, enabled: bool) -> Vec<TweakChange> {
+    let keep = if enabled { Keep::Default } else { Keep::LeaveAlone };
+    ids.into_iter().map(|id| TweakChange { id, keep: keep.clone() }).collect()
+}
+
+/// The refusal for keeping `tweak` at a `choice` it doesn't offer.
+fn unknown_choice(tweak: &Tweak, choice: Option<&str>) -> Option<Response> {
+    let key = choice.filter(|key| tweak.choice(key).is_none())?;
+    let expected = if tweak.choices.is_empty() {
+        "no choice".to_owned()
+    } else {
+        let keys: Vec<&str> = tweak.choices.iter().map(|choice| choice.key.as_str()).collect();
+        keys.join(" | ")
+    };
+    let message = format!("(choice of {}): expected {expected} | received: {key:?}", tweak.id);
+    Some(error(ErrorCode::Invalid, RefusalReason::Invalid(message)))
+}
+
+/// The refusal for turning `id` on in `profile`, which it is already in, when
+/// an entry it requires is off or kept at another choice than its default.
+fn requirement_refusal(catalog: &Catalog, profile: &Profile, id: &str) -> Option<Response> {
+    let missing = catalog.unmet_requirements(&profile.enabled, &profile.choices, id);
     let tweak = catalog.get(id).filter(|_| !missing.is_empty())?;
     let reason = RefusalReason::Requires {
         id: id.to_owned(),
@@ -1147,10 +1219,14 @@ fn requirement_refusal(catalog: &Catalog, enabled: &[String], id: &str) -> Optio
     Some(error(ErrorCode::Invalid, reason))
 }
 
-/// The refusal for turning `id` off while `enabled`, the list it has left,
-/// still has an entry that requires it.
-fn dependents_refusal(catalog: &Catalog, enabled: &[String], id: &str) -> Option<Response> {
-    let dependents = catalog.enabled_dependents(enabled, id);
+/// The refusal for turning `id` off, or choosing something else than its
+/// default, while `profile` still has an entry on that requires it.
+fn dependents_refusal(catalog: &Catalog, profile: &Profile, id: &str) -> Option<Response> {
+    let mut dependents = catalog.enabled_dependents(&profile.enabled, id);
+    dependents.retain(|dependent| {
+        let unmet = catalog.unmet_requirements(&profile.enabled, &profile.choices, &dependent.id);
+        unmet.iter().any(|required| required.id == id)
+    });
     let tweak = catalog.get(id).filter(|_| !dependents.is_empty())?;
     let reason = RefusalReason::RequiredBy {
         id: id.to_owned(),
@@ -1207,6 +1283,7 @@ fn migrate_profile(profile: &mut Profile) -> bool {
             continue;
         }
         changed = true;
+        let choice = profile.choices.remove(*old);
         if profile.enabled.iter().any(|id| id == new) {
             // Both are enabled: the new ID already stands for the old one,
             // and a profile may name an ID only once.
@@ -1214,6 +1291,9 @@ fn migrate_profile(profile: &mut Profile) -> bool {
         } else {
             for id in profile.enabled.iter_mut().filter(|id| id == old) {
                 *id = (*new).to_owned();
+            }
+            if let Some(choice) = choice {
+                profile.choices.insert((*new).to_owned(), choice);
             }
         }
     }
@@ -1347,6 +1427,54 @@ requires = ["other.mid"]
 source = "https://learn.microsoft.com/windows/"
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Top", data = { dword = 1 } }
+
+[[tweak]]
+id = "other.pace"
+title = "Pace"
+summary = "Chooses how often a feature runs."
+level = "advanced"
+category = "other"
+source = "https://learn.microsoft.com/windows/"
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Pace", data = { dword = 7 } }
+[[tweak.action]]
+power = { subgroup = "54533251-82be-4824-96c1-47b60b740d00", setting = "893dee8e-2bef-41e0-89c6-b55d0929964d", ac = 70 }
+[[tweak.choice]]
+key = "off"
+label = "Off"
+effect = "The feature never runs."
+values = [0, 0]
+[[tweak.choice]]
+key = "weekly"
+label = "Weekly"
+effect = "The feature runs once a week."
+values = [7, 70]
+[[tweak.choice]]
+key = "monthly"
+label = "Monthly"
+effect = "The feature runs once a month."
+values = [30, 100]
+
+[[tweak]]
+id = "other.paced"
+title = "Paced"
+summary = "A setting of the feature that has a pace."
+level = "advanced"
+category = "other"
+requires = ["other.pace"]
+source = "https://learn.microsoft.com/windows/"
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Paced", data = { dword = 1 } }
+
+[[tweak]]
+id = "other.pace-clash"
+title = "Same pace"
+summary = "Sets the pace of the feature to monthly."
+level = "advanced"
+category = "other"
+source = "https://learn.microsoft.com/windows/"
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Pace", data = { dword = 30 } }
 "#;
 
     struct Fixture {
@@ -1474,6 +1602,210 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Top
 
     fn set_tweaks(ids: &[&str], enabled: bool) -> Request {
         Request::SetTweaks { ids: ids.iter().map(|id| (*id).to_owned()).collect(), enabled }
+    }
+
+    fn choose(id: &str, choice: &str) -> TweakChange {
+        TweakChange { id: id.into(), keep: Keep::Choice(choice.into()) }
+    }
+
+    /// The value the pace of the test catalog has, and the choice reported.
+    fn pace(fixture: &mut Fixture) -> (Option<RegValue>, Option<String>) {
+        (fixture.value("Pace"), fixture.status("other.pace").choice)
+    }
+
+    fn at_pace(value: u32, choice: &str) -> (Option<RegValue>, Option<String>) {
+        (Some(RegValue::from_dword(value)), Some(choice.to_owned()))
+    }
+
+    #[test]
+    fn a_tweak_turned_on_without_a_choice_keeps_its_default() {
+        let mut fixture = Fixture::new();
+        assert_eq!(pace(&mut fixture), (None, None), "(off): expected no choice reported");
+        fixture.ok(set_tweak("other.pace", true));
+        assert_eq!(pace(&mut fixture), at_pace(7, "weekly"));
+        assert!(fixture.core.profile().choices.is_empty(), "(default): expected none stored");
+        fixture.ok(set_tweak("other.first", true));
+        assert_eq!(fixture.status("other.first").choice, None, "(an entry without choices)");
+    }
+
+    #[test]
+    fn another_choice_replaces_the_value_and_leaving_it_alone_puts_the_first_one_back() {
+        let mut fixture = Fixture::new();
+        let before = RegValue::from_dword(3);
+        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Pace", Some(before.clone()));
+        for (choice, value) in [("monthly", 30), ("off", 0), ("weekly", 7)] {
+            let effects = fixture.ok(Request::ChangeTweaks(vec![choose("other.pace", choice)]));
+            assert!(effects.states && effects.profile, "({choice}): expected both told changed");
+            assert_eq!(pace(&mut fixture), at_pace(value, choice), "({choice})");
+            assert_eq!(fixture.status("other.pace").state, ActionState::Compliant, "({choice})");
+        }
+        let leave = TweakChange { id: "other.pace".into(), keep: Keep::LeaveAlone };
+        fixture.ok(Request::ChangeTweaks(vec![leave]));
+        assert_eq!(
+            pace(&mut fixture),
+            (Some(before), None),
+            "(left alone): expected what was there before the first choice"
+        );
+        assert!(fixture.core.profile().choices.is_empty(), "(left alone): expected none stored");
+    }
+
+    #[test]
+    fn a_choice_that_equals_the_original_is_kept_without_a_second_history_line() {
+        let mut fixture = Fixture::new();
+        let monthly = Some(RegValue::from_dword(30));
+        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Pace", monthly);
+        fixture.ok(Request::ChangeTweaks(vec![choose("other.pace", "off")]));
+        fixture.ok(Request::ChangeTweaks(vec![choose("other.pace", "monthly")]));
+        assert_eq!(pace(&mut fixture), at_pace(30, "monthly"));
+        let kinds: Vec<_> = fixture.history().into_iter().map(|event| event.kind).collect();
+        let changed =
+            |kind: &HistoryKind| matches!(kind, HistoryKind::Applied | HistoryKind::Reverted);
+        assert_eq!(
+            kinds.iter().filter(|kind| changed(kind)).count(),
+            2,
+            "(history): expected off applied and put back, no more | received: {kinds:?}"
+        );
+        let other = Some(RegValue::from_dword(1));
+        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Pace", other);
+        let mut fixture = fixture.restarted();
+        assert_eq!(pace(&mut fixture), at_pace(30, "monthly"), "(changed): expected it restored");
+    }
+
+    #[test]
+    fn turning_a_tweak_on_again_goes_back_to_its_default_choice() {
+        let mut fixture = Fixture::new();
+        fixture.ok(Request::ChangeTweaks(vec![choose("other.pace", "monthly")]));
+        fixture.ok(set_tweak("other.pace", true));
+        assert_eq!(pace(&mut fixture), at_pace(7, "weekly"));
+    }
+
+    #[test]
+    fn a_choice_survives_a_restart_and_is_restored_when_changed_back() {
+        let mut fixture = Fixture::new();
+        fixture.ok(Request::ChangeTweaks(vec![choose("other.pace", "monthly")]));
+        let other = Some(RegValue::from_dword(1));
+        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Pace", other);
+        let mut fixture = fixture.restarted();
+        assert_eq!(pace(&mut fixture), at_pace(30, "monthly"), "(changed while stopped)");
+    }
+
+    #[test]
+    fn a_choice_the_tweak_does_not_have_is_refused_with_those_it_has() {
+        let mut fixture = Fixture::new();
+        for (id, expected) in
+            [("other.pace", "off | weekly | monthly"), ("other.first", "no choice")]
+        {
+            let message = format!("(choice of {id}): expected {expected} | received: \"yearly\"");
+            let error = fixture.refused(Request::ChangeTweaks(vec![choose(id, "yearly")]), true);
+            assert_eq!(error.reason, RefusalReason::Invalid(message.clone()));
+            let profile = Profile {
+                enabled: vec![id.into()],
+                choices: [(id.to_owned(), "yearly".to_owned())].into(),
+                ..Profile::default()
+            };
+            let error = fixture.refused(Request::SetProfile(profile), true);
+            assert_eq!(error.reason, RefusalReason::Invalid(message), "(profile with {id})");
+        }
+    }
+
+    #[test]
+    fn two_different_changes_to_one_tweak_are_refused() {
+        let mut fixture = Fixture::new();
+        let both = vec![choose("other.pace", "off"), choose("other.pace", "monthly")];
+        let error = fixture.refused(Request::ChangeTweaks(both), true);
+        assert_eq!(
+            error.reason,
+            RefusalReason::Invalid(
+                "(request): expected one change per tweak | received: other.pace".into()
+            )
+        );
+        let twice = vec![choose("other.pace", "off"), choose("other.pace", "off")];
+        fixture.ok(Request::ChangeTweaks(twice));
+        assert_eq!(fixture.core.profile().enabled, ["other.pace"], "(the same change twice)");
+    }
+
+    #[test]
+    fn changing_what_is_kept_needs_an_administrator() {
+        let mut fixture = Fixture::new();
+        let error =
+            fixture.refused(Request::ChangeTweaks(vec![choose("other.pace", "off")]), false);
+        assert_eq!(error.code, ErrorCode::AccessDenied);
+        assert_eq!(fixture.value("Pace"), None);
+    }
+
+    /// What builds on an entry builds on its default choice: with any other,
+    /// it would be on and do nothing.
+    #[test]
+    fn a_requirement_is_met_by_the_default_choice_only() {
+        let mut fixture = Fixture::new();
+        fixture.ok(Request::ChangeTweaks(vec![choose("other.pace", "off")]));
+        let error = fixture.refused(set_tweak("other.paced", true), true);
+        assert!(
+            matches!(&error.reason, RefusalReason::Requires { missing, .. }
+                if *missing == [named("other.pace", "Pace")]),
+            "(paced with the pace off): expected the pace named | received: {error:?}"
+        );
+        // Naming the default is the same as naming none.
+        let weekly = vec![
+            choose("other.pace", "weekly"),
+            TweakChange { id: "other.paced".into(), keep: Keep::Default },
+        ];
+        fixture.ok(Request::ChangeTweaks(weekly));
+        assert_eq!(fixture.value("Paced"), Some(RegValue::from_dword(1)));
+
+        let error = fixture.refused(Request::ChangeTweaks(vec![choose("other.pace", "off")]), true);
+        assert!(
+            matches!(&error.reason, RefusalReason::RequiredBy { dependents, .. }
+                if *dependents == [named("other.paced", "Paced")]),
+            "(pace off with paced on): expected paced named | received: {error:?}"
+        );
+        let together = vec![
+            choose("other.pace", "off"),
+            TweakChange { id: "other.paced".into(), keep: Keep::LeaveAlone },
+        ];
+        fixture.ok(Request::ChangeTweaks(together));
+        assert_eq!((fixture.value("Paced"), pace(&mut fixture)), (None, at_pace(0, "off")));
+    }
+
+    #[test]
+    fn whether_two_tweaks_clash_depends_on_the_choice() {
+        let mut fixture = Fixture::new();
+        fixture.ok(Request::ChangeTweaks(vec![choose("other.pace", "monthly")]));
+        fixture.ok(set_tweak("other.pace-clash", true));
+        let error = fixture.refused(Request::ChangeTweaks(vec![choose("other.pace", "off")]), true);
+        assert_refused_as_a_clash(
+            error,
+            "Pace sets the same setting as Same pace, but to something else. Turn Same pace off \
+             first.",
+            "another pace than the one both set",
+        );
+        assert_eq!(pace(&mut fixture), at_pace(30, "monthly"), "(refused): expected no change");
+    }
+
+    /// A profile another version saved: nothing is applied in place of a
+    /// choice this catalog doesn't have, and the entry says so.
+    #[test]
+    fn a_stored_choice_this_catalog_does_not_have_waits() {
+        let store = MemoryStateStore::default();
+        let stored = Profile {
+            enabled: vec!["other.pace".into()],
+            choices: [("other.pace".to_owned(), "yearly".to_owned())].into(),
+            ..Profile::default()
+        };
+        store.save(PROFILE_NAME, &stored.to_toml()).unwrap();
+        let mut fixture = Fixture::with_store(store, FakeOs::default(), true);
+        assert_eq!(pace(&mut fixture), (None, None));
+        let status = fixture.status("other.pace");
+        assert!(status.enabled, "(other.pace): expected it still on in the profile");
+        assert_eq!(
+            status.state,
+            ActionState::NotApplicable {
+                reason: Inapplicable::ChoiceMissing { choice: "yearly".into() }
+            }
+        );
+        // The user gets out of it by choosing one that exists.
+        fixture.ok(Request::ChangeTweaks(vec![choose("other.pace", "off")]));
+        assert_eq!(pace(&mut fixture), at_pace(0, "off"));
     }
 
     fn named(id: &str, title: &str) -> EntryName {
@@ -3493,6 +3825,29 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Top
         assert!(migrate_profile(&mut profile));
         assert_eq!(profile.enabled, ["power.power-throttling", "other.kept"]);
         assert!(!migrate_profile(&mut profile), "(carried-over profile): expected no change");
+    }
+
+    #[test]
+    fn a_choice_follows_its_tweak_to_a_new_id() {
+        let old = "performance.power-throttling".to_owned();
+        let mut profile = Profile {
+            enabled: vec![old.clone()],
+            choices: [(old.clone(), "off".to_owned())].into(),
+            ..Profile::default()
+        };
+        assert!(migrate_profile(&mut profile));
+        assert_eq!(profile.choice("power.power-throttling"), Some("off"));
+        assert_eq!(profile.choice(&old), None, "(old id): expected its choice gone");
+        assert_eq!(profile.validate(), Ok(()));
+
+        // Beside its new name, the old ID and what was chosen for it go.
+        let mut both = Profile {
+            enabled: vec![old.clone(), "power.power-throttling".into()],
+            choices: [(old, "off".to_owned())].into(),
+            ..Profile::default()
+        };
+        assert!(migrate_profile(&mut both));
+        assert_eq!((both.choices.len(), both.validate()), (0, Ok(())));
     }
 
     /// #128: a profile enabling an old ID and its new name came out of the
