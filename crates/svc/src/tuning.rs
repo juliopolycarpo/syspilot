@@ -1228,6 +1228,8 @@ impl Tuning {
     /// (the driver writes its own first) say nothing yet.
     pub fn graphics_reported(&mut self, now: Instant) {
         if self.anything_in_effect() && self.new_timeout() {
+            // Each timeout has retries of its own, whatever used them before.
+            self.reset_retries = 0;
             self.look_at(now);
         }
     }
@@ -2987,6 +2989,21 @@ mod tests {
                 fixture.assert_state(&expected, &format!("{listed} card read, lost: {lost}"));
             }
         }
+    }
+
+    #[test]
+    fn each_timeout_has_its_own_retries() {
+        let mut fixture = settled();
+        fixture.tuning.reset_retries = RESET_RETRIES;
+        fixture.tuner.state().failure = Some("the driver is starting".into());
+        time_out(&mut fixture);
+        assert_eq!(
+            fixture.tuning.next_wake(fixture.now),
+            Some(RESET_RETRY),
+            "(next look after earlier retries were used up)"
+        );
+        fixture.pass(RESET_RETRY.as_secs());
+        fixture.assert_state(&TuningState::Held, "after the look that worked");
     }
 
     /// Values that were not in place before the timeout were not lost in it.
