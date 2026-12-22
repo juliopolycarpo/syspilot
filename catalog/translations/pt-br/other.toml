@@ -16,6 +16,27 @@ label = "Desativado"
 effect = "Janelas e superfícies usam cores sólidas."
 
 [[tweak]]
+id = "other.color-mode"
+title = "Modo claro ou escuro"
+summary = "Define se o Windows e os aplicativos usam cores claras ou escuras."
+side-effects = "Os aplicativos abertos e a barra de tarefas podem mudar só depois que você entrar novamente. Se você mudar o modo nas Configurações, o SysPilot o muda de volta enquanto estiver mantido."
+
+[[tweak.choice]]
+key = "light"
+label = "Claro"
+effect = "O Windows e os aplicativos usam cores claras."
+
+[[tweak.choice]]
+key = "dark"
+label = "Escuro"
+effect = "O Windows e os aplicativos usam cores escuras."
+
+[[tweak.choice]]
+key = "dark-windows"
+label = "Windows escuro, apps claros"
+effect = "O Iniciar e a barra de tarefas usam cores escuras, e os aplicativos, cores claras."
+
+[[tweak]]
 id = "other.start-recommendations"
 title = "Ocultar recomendações no Iniciar"
 summary = "O menu Iniciar para de exibir dicas recomendadas, atalhos e aplicativos novos."
