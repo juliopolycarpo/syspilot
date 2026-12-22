@@ -25,11 +25,13 @@ use syspilot_proto::profile::FanCurve;
 use crate::bus::{BusError, BusLocks, SuperIo};
 use crate::chips::Detected;
 
+use super::FanRuleError;
 use super::board::{BoardChannel, ControlGrant};
 use super::curve::{Curve, CurvePoint, Readings, TemperatureSource};
 use super::failsafe::{
     ChannelEvent, ChannelPlan, Event, FailSafePolicy, FanChannel, FanController, OriginalStore,
     PanicRelease, Phase, StoreError, Tuning, install_panic_release, remove_panic_release,
+    whole_percent,
 };
 use super::layout::channel_key;
 use super::nct677x::{Nct677xChannel, Nct677xFanBus};
@@ -37,15 +39,14 @@ use super::nct677x::{Nct677xChannel, Nct677xFanBus};
 /// Why a session could not start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionError {
-    expected: String,
-    received: String,
+    rule: FanRuleError,
     /// See [`SessionError::can_pass`].
     can_pass: bool,
 }
 
 impl SessionError {
     fn new(expected: impl Into<String>, received: impl Into<String>) -> Self {
-        Self { expected: expected.into(), received: received.into(), can_pass: false }
+        Self { rule: FanRuleError::new("fan session", expected, received), can_pass: false }
     }
 
     /// Whether the cause can go away by itself, so that a caller should try
@@ -59,7 +60,7 @@ impl SessionError {
 
 impl fmt::Display for SessionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "(fan session): expected {} | received: {}", self.expected, self.received)
+        self.rule.fmt(f)
     }
 }
 
@@ -100,10 +101,6 @@ fn phase_of(phase: Phase) -> FanPhase {
         Phase::ReleasePending => FanPhase::ReleasePending,
         Phase::Blocked => FanPhase::Blocked,
     }
-}
-
-fn percent(duty: f64) -> u8 {
-    duty.round().clamp(0.0, 100.0) as u8
 }
 
 /// The channel keys of every channel `store` holds an original for: what a
@@ -261,8 +258,7 @@ impl FanSession {
                 });
                 continue;
             };
-            let plan = ChannelPlan::restore_only(channel)
-                .map_err(|error| SessionError::new("a valid recovery plan", error.to_string()))?;
+            let plan = ChannelPlan::restore_only(channel);
             tracked.push(Tracked {
                 runtime: FanRuntime {
                     channel: channel_key(channel.pwm),
@@ -434,7 +430,7 @@ impl FanSession {
                 ChannelEvent::TookControl { duty }
                 | ChannelEvent::DutySet { duty }
                 | ChannelEvent::RaisedToMinimum { duty } => {
-                    runtime.target_duty_pct = Some(percent(*duty));
+                    runtime.target_duty_pct = Some(whole_percent(*duty));
                     // Following the curve again: whatever went wrong is over.
                     if !matches!(event.event, ChannelEvent::RaisedToMinimum { .. }) {
                         runtime.problem = None;
@@ -480,7 +476,7 @@ impl Drop for FanSession {
 #[cfg(test)]
 mod tests {
     use std::mem::ManuallyDrop;
-    use std::sync::{Mutex, MutexGuard, PoisonError};
+    use std::sync::Mutex;
 
     use super::*;
     use crate::bus::replay::{ReplaySuperIo, SuperIoWrite, superio_hwm_key};
@@ -488,9 +484,9 @@ mod tests {
     use crate::chips::nct67xx::Chip;
     use crate::fan::board::BoardCatalog;
     use crate::fan::failsafe::{ControlSnapshot, serialize_panic_hook_tests};
+    use crate::fan::fake::{MemoryOriginalStore, nuvoton_detected};
     use syspilot_proto::profile::CurvePoint as ProfilePoint;
 
-    const BASE: u16 = 0x0A20;
     const BOARD: &str = r#"
 [[board]]
 manufacturer = "ACME"
@@ -517,50 +513,6 @@ may-stop = false
     const BIOS_MODE: u8 = 0x45;
     const BIOS_DUTY: u8 = 0x66;
     const CPU: &str = "cpu.package.temp";
-
-    /// An in-memory original store, shared by clones, so a "restarted"
-    /// session finds what a "crashed" one saved.
-    #[derive(Clone, Default)]
-    struct MemoryOriginalStore(Arc<Mutex<Vec<(String, ControlSnapshot)>>>);
-
-    impl MemoryOriginalStore {
-        /// The records, also after a test thread panicked while holding them,
-        /// so that a store method never panics inside its `Result`.
-        fn records(&self) -> MutexGuard<'_, Vec<(String, ControlSnapshot)>> {
-            self.0.lock().unwrap_or_else(PoisonError::into_inner)
-        }
-    }
-
-    impl OriginalStore for MemoryOriginalStore {
-        fn load(&mut self, channel: &str) -> Result<Option<ControlSnapshot>, StoreError> {
-            let records = self.records();
-            Ok(records.iter().find(|(id, _)| id == channel).map(|(_, record)| record.clone()))
-        }
-
-        fn save(&mut self, channel: &str, original: &ControlSnapshot) -> Result<(), StoreError> {
-            self.records().push((channel.to_owned(), original.clone()));
-            Ok(())
-        }
-
-        fn clear(&mut self, channel: &str) -> Result<(), StoreError> {
-            self.records().retain(|(id, _)| id != channel);
-            Ok(())
-        }
-
-        fn channels(&mut self) -> Result<Vec<String>, StoreError> {
-            Ok(self.records().iter().map(|(id, _)| id.clone()).collect())
-        }
-    }
-
-    fn detected() -> Detected {
-        Detected::Nuvoton {
-            slot: SuperIoSlot::Primary,
-            chip: Chip::Nct6779D,
-            id_and_revision: 0xC562,
-            base: BASE,
-            lock_register: 0,
-        }
-    }
 
     /// Outputs 1 and 3 of an NCT6779D under BIOS control.
     fn chip_fixture() -> Fixture {
@@ -616,7 +568,7 @@ may-stop = false
                 );
             }
             let rig = Self::over(fixture);
-            rig.store.0.lock().unwrap().push((
+            rig.store.records().push((
                 "pwm3".into(),
                 ControlSnapshot { registers: vec![(0x309, BIOS_DUTY), (0x302, BIOS_MODE)] },
             ));
@@ -637,7 +589,7 @@ may-stop = false
             let io = self.io.take().expect("a rig starts one session");
             FanSession::start(
                 &grant,
-                &detected(),
+                &nuvoton_detected(Chip::Nct6779D),
                 curves,
                 Box::new(io),
                 self.locks.clone(),
@@ -855,7 +807,7 @@ may-stop = false
         assert_eq!(runtime[0].target_duty_pct, None);
         assert_eq!(rig.register(0x102), BIOS_MODE);
         assert_eq!(rig.register(0x109), BIOS_DUTY);
-        assert!(rig.store.0.lock().unwrap().is_empty(), "the stored original is cleared");
+        assert!(rig.store.records().is_empty(), "the stored original is cleared");
         let writes = rig.fan_writes().len();
         steps(&mut session, Some(45.0), 3);
         assert_eq!(rig.fan_writes().len(), writes, "nothing is written after a stop");
@@ -885,7 +837,7 @@ may-stop = false
             "(problem of the pending release): expected the reason reported"
         );
         assert!(session.has_work(), "a stopped session with a pending release is not done");
-        assert!(rig.store.0.lock().unwrap().len() == 1, "the saved original is kept");
+        assert!(rig.store.records().len() == 1, "the saved original is kept");
         assert_eq!(rig.register(0x102), BIOS_MODE & 0x0F, "still manual: nothing could be written");
 
         // The other tool lets go; the next step hands the channel back and
@@ -896,7 +848,7 @@ may-stop = false
         assert_eq!(runtime[0].problem, None);
         assert_eq!(rig.register(0x102), BIOS_MODE);
         assert_eq!(rig.register(0x109), BIOS_DUTY);
-        assert!(rig.store.0.lock().unwrap().is_empty(), "the stored original is cleared");
+        assert!(rig.store.records().is_empty(), "the stored original is cleared");
         assert!(!session.has_work());
         assert_eq!(rig.locks.live_guards(), 0);
     }
@@ -923,7 +875,7 @@ may-stop = false
              received: {runtime:?}"
         );
         assert_eq!(rig.register(0x102), BIOS_MODE);
-        assert!(rig.store.0.lock().unwrap().is_empty());
+        assert!(rig.store.records().is_empty());
         assert!(!session.has_work());
     }
 
@@ -955,7 +907,7 @@ may-stop = false
             "(panic path): expected the BIOS mode to be the last write | received: {writes:?}"
         );
         assert_eq!(rig.register(0x109), BIOS_DUTY);
-        assert!(rig.store.0.lock().unwrap().is_empty(), "the stored original is cleared");
+        assert!(rig.store.records().is_empty(), "the stored original is cleared");
         assert_eq!(rig.locks.live_guards(), 0);
 
         // A session that survives sees a channel that is no longer its own
@@ -1055,7 +1007,7 @@ may-stop = false
         // Its `Drop` would hand the fans back; a crash does not get to run it.
         let _crashed = ManuallyDrop::new(crashed);
         assert_eq!(rig.register(0x102), BIOS_MODE & 0x0F, "the crash left manual mode");
-        assert_eq!(rig.store.0.lock().unwrap().len(), 1);
+        assert_eq!(rig.store.records().len(), 1);
 
         // A restart: a new handle on the same (replayed) chip state, which a
         // real restart would find in the registers. The replay bus holds the
@@ -1074,7 +1026,7 @@ may-stop = false
             "(recovery): expected the BIOS mode to be the last write"
         );
         assert_eq!(restarted.runtime()[0].phase, FanPhase::Bios);
-        assert!(next.store.0.lock().unwrap().is_empty());
+        assert!(next.store.records().is_empty());
     }
 
     #[test]
@@ -1084,7 +1036,7 @@ may-stop = false
         let mut fixture = chip_fixture();
         fixture.set(superio_hwm_key(SuperIoSlot::Primary, 0x03, 0x09), 0x10);
         let mut rig = Rig::over(fixture);
-        rig.store.0.lock().unwrap().push((
+        rig.store.records().push((
             "pwm3".into(),
             ControlSnapshot { registers: vec![(0x309, BIOS_DUTY), (0x302, BIOS_MODE)] },
         ));
@@ -1094,7 +1046,7 @@ may-stop = false
             "(channel in an automatic mode): expected nothing written | received: {:?}",
             rig.fan_writes()
         );
-        assert!(rig.store.0.lock().unwrap().is_empty(), "the record is cleared");
+        assert!(rig.store.records().is_empty(), "the record is cleared");
         assert_eq!(session.runtime()[0].phase, FanPhase::Bios);
         assert!(!session.has_work());
     }
@@ -1169,7 +1121,7 @@ may-stop = false
             "(recovery): expected pwm3 raised to its 25 % minimum first | received: {writes:?}"
         );
         assert!(
-            rig.store.0.lock().unwrap().is_empty(),
+            rig.store.records().is_empty(),
             "(recovery): expected pwm3's record cleared once restored"
         );
         assert_eq!(
@@ -1190,7 +1142,7 @@ may-stop = false
         let mut session = rig.start(&[curve("board.pwm1")]).unwrap();
         let after_recovery = pwm3_writes(&rig);
         assert_eq!(after_recovery.last(), Some(&(0x302, BIOS_MODE)), "{after_recovery:?}");
-        assert!(rig.store.0.lock().unwrap().is_empty());
+        assert!(rig.store.records().is_empty());
 
         let runtime = steps(&mut session, Some(45.0), 6);
         assert_eq!(
@@ -1205,9 +1157,7 @@ may-stop = false
     fn a_stored_original_the_board_cannot_explain_is_reported_blocked_and_kept() {
         let mut rig = Rig::new();
         rig.store
-            .0
-            .lock()
-            .unwrap()
+            .records()
             .push(("pwm9".into(), ControlSnapshot { registers: vec![(0x909, 1), (0x902, 2)] }));
         let session = rig.start(&[curve("board.pwm1")]).unwrap();
         let runtime = session.runtime();
@@ -1223,15 +1173,13 @@ may-stop = false
                 .contains("received: pwm9"),
             "{runtime:?}"
         );
-        assert_eq!(rig.store.0.lock().unwrap().len(), 1, "the record is kept");
+        assert_eq!(rig.store.records().len(), 1, "the record is kept");
         assert!(rig.fan_writes().is_empty(), "nothing is written for a channel nobody knows");
 
         // With no curve to run, that alone is not a session.
         let mut rig = Rig::new();
         rig.store
-            .0
-            .lock()
-            .unwrap()
+            .records()
             .push(("pwm9".into(), ControlSnapshot { registers: vec![(0x909, 1), (0x902, 2)] }));
         let error = rig.start(&[]).err().unwrap().to_string();
         assert!(
@@ -1264,7 +1212,7 @@ may-stop = false
         let grant = rig.catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
         let error = FanSession::start(
             &grant,
-            &detected(),
+            &nuvoton_detected(Chip::Nct6779D),
             &[curve("board.pwm1")],
             Box::new(ReplaySuperIo::new(chip_fixture())),
             rig.locks.clone(),
@@ -1312,7 +1260,7 @@ may-stop = false
         let grant = rig.catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
         let failure = FanSession::start(
             &grant,
-            &detected(),
+            &nuvoton_detected(Chip::Nct6779D),
             &[],
             Box::new(rig.io.take().unwrap()),
             rig.locks.clone(),
@@ -1331,7 +1279,7 @@ may-stop = false
         // One load works: the one before the bus is opened.
         FanSession::start(
             &grant,
-            &detected(),
+            &nuvoton_detected(Chip::Nct6779D),
             &[],
             Box::new(rig.io.take().unwrap()),
             rig.locks.clone(),

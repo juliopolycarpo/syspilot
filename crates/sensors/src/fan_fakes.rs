@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use syspilot_hw::bus::replay::{ReplaySuperIo, SuperIoWrite, superio_hwm_key};
 use syspilot_hw::bus::{BusKind, FakeBusLocks, Fixture, SuperIoSlot};
-use syspilot_hw::chips::Detected;
 use syspilot_hw::chips::nct67xx::Chip;
 use syspilot_hw::driver::ModuleError;
 use syspilot_hw::fan::board::BoardCatalog;
-use syspilot_hw::fan::failsafe::{ControlSnapshot, OriginalStore, StoreError};
+use syspilot_hw::fan::failsafe::{ControlSnapshot, StoreError};
+use syspilot_hw::fan::fake::{MemoryOriginalStore, nuvoton_detected};
 use syspilot_hw::fan::session::{FanSession, recorded_channel_keys};
 use syspilot_proto::profile::{CurvePoint, FanCurve};
 
@@ -42,33 +42,6 @@ min-duty = 20
 may-stop = false
 "#;
 
-/// The records of an original store, shared by every session of one access,
-/// which is how a "restarted" worker finds what a "crashed" one saved.
-type Records = Arc<Mutex<Vec<(String, ControlSnapshot)>>>;
-
-/// An original store over [`Records`].
-struct SharedStore(Records);
-
-impl OriginalStore for SharedStore {
-    fn load(&mut self, channel: &str) -> Result<Option<ControlSnapshot>, StoreError> {
-        let records = locked(&self.0);
-        Ok(records.iter().find(|(id, _)| id == channel).map(|(_, record)| record.clone()))
-    }
-    fn save(&mut self, channel: &str, original: &ControlSnapshot) -> Result<(), StoreError> {
-        let mut records = locked(&self.0);
-        records.retain(|(id, _)| id != channel);
-        records.push((channel.to_owned(), original.clone()));
-        Ok(())
-    }
-    fn clear(&mut self, channel: &str) -> Result<(), StoreError> {
-        locked(&self.0).retain(|(id, _)| id != channel);
-        Ok(())
-    }
-    fn channels(&mut self) -> Result<Vec<String>, StoreError> {
-        Ok(locked(&self.0).iter().map(|(id, _)| id.clone()).collect())
-    }
-}
-
 /// The writes one replayed chip received.
 type WriteLog = Arc<Mutex<Vec<SuperIoWrite>>>;
 
@@ -77,7 +50,7 @@ type WriteLog = Arc<Mutex<Vec<SuperIoWrite>>>;
 pub struct ReplayHandles {
     logs: Arc<Mutex<Vec<WriteLog>>>,
     directories: Arc<Mutex<Vec<String>>>,
-    records: Records,
+    records: MemoryOriginalStore,
     buses: Arc<Mutex<Vec<Weak<FakeBusLocks>>>>,
     /// Another tool holds the ISA bus: buses opened from now on start held.
     isa_held: Arc<AtomicBool>,
@@ -127,7 +100,7 @@ impl ReplayHandles {
 
     /// The channels the store holds a saved original for.
     pub fn stored_channels(&self) -> Vec<String> {
-        locked(&self.records).iter().map(|(id, _)| id.clone()).collect()
+        self.records.records().iter().map(|(id, _)| id.clone()).collect()
     }
 
     /// The fan registers written so far, over every session, as
@@ -189,7 +162,7 @@ impl FanAccess for ReplayAccess {
             let error = StoreError("an injected read failure".into());
             return Err(OpenError::from_store(&error, vec!["board.pwm1".into()]));
         }
-        let recorded = recorded_channel_keys(&mut SharedStore(self.handles.records.clone()))
+        let recorded = recorded_channel_keys(&mut self.handles.records.clone())
             .map_err(|error| error.to_string())?;
         if let Some(failure) = locked(&self.handles.module_failure).as_ref() {
             return Err(OpenError::from_module(failure, recorded));
@@ -215,20 +188,13 @@ impl FanAccess for ReplayAccess {
         let grant = catalog
             .offer("ACME", "TEST BOARD", Chip::Nct6779D)
             .map_err(|reason| reason.to_string())?;
-        let detected = Detected::Nuvoton {
-            slot: SuperIoSlot::Primary,
-            chip: Chip::Nct6779D,
-            id_and_revision: 0xC562,
-            base: 0x0A20,
-            lock_register: 0,
-        };
         FanSession::start(
             &grant,
-            &detected,
+            &nuvoton_detected(Chip::Nct6779D),
             curves,
             Box::new(io),
             locks,
-            Box::new(SharedStore(self.handles.records.clone())),
+            Box::new(self.handles.records.clone()),
         )
         .map_err(|error| OpenError::from_session(&error, recorded))
     }
@@ -246,7 +212,7 @@ pub fn replay_access() -> (Access, ReplayHandles) {
 /// BIOS registers still in the store.
 pub fn crashed_replay_access() -> (Access, ReplayHandles) {
     let handles = ReplayHandles::default();
-    locked(&handles.records).push((
+    handles.records.records().push((
         "pwm1".into(),
         ControlSnapshot { registers: vec![(0x109, BIOS_DUTY), (0x102, BIOS_MODE)] },
     ));

@@ -905,7 +905,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::bus::replay::{ReplaySuperIo, SuperIoWrite, superio_hwm_key};
+    use crate::bus::replay::{HwmAccess, HwmFault, ReplaySuperIo, SuperIoWrite, superio_hwm_key};
     use crate::bus::{Fixture, SuperIoSlot, Unlock, is_permitted_bank};
 
     const BASE: u16 = 0x0A20;
@@ -1752,68 +1752,24 @@ mod tests {
         assert_eq!(banks.last(), Some(&0), "bank 0 is selected again after the failure");
     }
 
-    /// A chip whose bank write lands but reports an error the `fail_on`th
-    /// time it writes a non-zero bank: the driver wrote the value, then the
-    /// call failed (a timeout on the way back, say), so the chip is on the
-    /// new bank while the caller was told the switch failed.
-    struct BankWriteFailsAfterLandingSuperIo {
-        io: ReplaySuperIo,
-        non_zero_bank_writes: usize,
-        fail_on: usize,
-    }
-
-    impl SuperIo for BankWriteFailsAfterLandingSuperIo {
-        fn select_slot(&mut self, slot: SuperIoSlot) -> Result<(), BusError> {
-            self.io.select_slot(slot)
-        }
-        fn enter_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
-            self.io.enter_config_mode(unlock)
-        }
-        fn exit_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
-            self.io.exit_config_mode(unlock)
-        }
-        fn select_logical_device(&mut self, device: u8) -> Result<(), BusError> {
-            self.io.select_logical_device(device)
-        }
-        fn config_read(&mut self, register: u8) -> Result<u8, BusError> {
-            self.io.config_read(register)
-        }
-        fn discover_io_ranges(&mut self) -> Result<(), BusError> {
-            self.io.discover_io_ranges()
-        }
-        fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
-            self.io.hwm_set_index(base, index)
-        }
-        fn hwm_write_bank(&mut self, base: u16, bank: u8) -> Result<(), BusError> {
-            self.io.hwm_write_bank(base, bank)?;
-            if bank != 0 {
-                self.non_zero_bank_writes += 1;
-                if self.non_zero_bank_writes == self.fail_on {
-                    return Err(BusError::rejected(
-                        "bank-write fixture hwm_write_bank",
-                        "the write to report success",
-                        format!("a failure after bank {bank:#x} was written"),
-                    ));
-                }
-            }
-            Ok(())
-        }
-        fn hwm_read_index(&mut self, base: u16) -> Result<u8, BusError> {
-            self.io.hwm_read_index(base)
-        }
-        fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
-            self.io.hwm_read_data(base)
-        }
-    }
-
     /// Runs one pass over the reference machine where the `fail_on`th
     /// non-zero bank write fails after landing, and returns the banks written,
     /// in order.
     fn banks_written_when_a_bank_write_fails(fail_on: usize) -> Vec<u8> {
-        let io = replay(&reference_registers());
+        let mut non_zero_bank_writes = 0;
+        let mut io = replay(&reference_registers()).with_fault(move |access| {
+            let HwmAccess::WriteBank { bank: bank @ 1.. } = access else { return None };
+            non_zero_bank_writes += 1;
+            (non_zero_bank_writes == fail_on).then(|| {
+                HwmFault::Fail(BusError::rejected(
+                    "bank-write fixture hwm_write_bank",
+                    "the write to report success",
+                    format!("a failure after bank {bank:#x} was written"),
+                ))
+            })
+        });
         let log = io.write_log();
         log.lock().unwrap().clear();
-        let mut io = BankWriteFailsAfterLandingSuperIo { io, non_zero_bank_writes: 0, fail_on };
         let mut chip = Nct67xx::new(Chip::Nct6779D, BASE);
         let error = chip.discover(&mut io).unwrap_err();
         assert!(

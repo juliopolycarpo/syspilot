@@ -19,6 +19,11 @@
 //!   across a crash, and drops a record of an earlier boot.
 //! - `boot` (feature `fan-control`): which cold start of the kernel a record was
 //!   saved in. Fast Startup and hibernation keep it.
+//! - `fake` (feature `fan-control`): the store and the detected chip the tests
+//!   of a session use.
+//!
+//! Every rule a curve, a catalog, a controller or a session breaks is a
+//! [`FanRuleError`].
 //!
 //! Decision 12 keeps version 1 from writing to hardware. Everything that can
 //! write a fan register is behind the `fan-control` feature, which is off by
@@ -30,6 +35,8 @@ pub mod boot;
 pub mod curve;
 #[cfg(feature = "fan-control")]
 pub mod failsafe;
+#[cfg(feature = "fan-control")]
+pub mod fake;
 pub mod layout;
 #[cfg(feature = "fan-control")]
 pub mod nct677x;
@@ -37,3 +44,39 @@ pub mod nct677x;
 pub mod session;
 #[cfg(feature = "fan-control")]
 pub mod store;
+
+/// A rule of fan control that a curve, a setting, the board catalog or a
+/// configuration breaks, with the offending value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FanRuleError {
+    what: &'static str,
+    expected: String,
+    received: String,
+}
+
+impl FanRuleError {
+    fn new(what: &'static str, expected: impl Into<String>, received: impl Into<String>) -> Self {
+        Self { what, expected: expected.into(), received: received.into() }
+    }
+}
+
+impl std::fmt::Display for FanRuleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "({}): expected {} | received: {}", self.what, self.expected, self.received)
+    }
+}
+
+impl std::error::Error for FanRuleError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_error_names_what_was_expected_and_received() {
+        assert_eq!(
+            FanRuleError::new("fan curve", "at least 2 points", "1").to_string(),
+            "(fan curve): expected at least 2 points | received: 1"
+        );
+    }
+}

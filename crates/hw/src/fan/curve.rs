@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::RangeInclusive;
 
+use super::FanRuleError;
+
 /// The largest duty, in percent.
 pub const MAX_DUTY: f64 = 100.0;
 
@@ -21,28 +23,6 @@ pub const PLAUSIBLE_TEMPERATURE: RangeInclusive<f64> = -20.0..=125.0;
 
 /// Sensor readings by sensor key; `None` is a sensor that did not answer.
 pub type Readings = BTreeMap<String, Option<f64>>;
-
-/// A curve, source or setting that breaks a rule of the engine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CurveError {
-    what: &'static str,
-    expected: String,
-    received: String,
-}
-
-impl CurveError {
-    fn new(what: &'static str, expected: impl Into<String>, received: impl Into<String>) -> Self {
-        Self { what, expected: expected.into(), received: received.into() }
-    }
-}
-
-impl fmt::Display for CurveError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "({}): expected {} | received: {}", self.what, self.expected, self.received)
-    }
-}
-
-impl std::error::Error for CurveError {}
 
 // ---------------------------------------------------------------------------
 // Curve
@@ -70,9 +50,9 @@ impl Curve {
     /// and strictly increasing, duties in `0..=100` and never decreasing (a
     /// fan that slows down as the machine heats up is a mistake, not a
     /// preference).
-    pub fn new(points: Vec<CurvePoint>) -> Result<Self, CurveError> {
+    pub fn new(points: Vec<CurvePoint>) -> Result<Self, FanRuleError> {
         if points.len() < 2 {
-            return Err(CurveError::new(
+            return Err(FanRuleError::new(
                 "fan curve",
                 "at least 2 points",
                 format!("{} point(s)", points.len()),
@@ -81,7 +61,7 @@ impl Curve {
         for (index, point) in points.iter().enumerate() {
             if !point.temperature.is_finite() || !PLAUSIBLE_TEMPERATURE.contains(&point.temperature)
             {
-                return Err(CurveError::new(
+                return Err(FanRuleError::new(
                     "fan curve",
                     format!(
                         "point {index} temperature within {}..={} °C",
@@ -92,7 +72,7 @@ impl Curve {
                 ));
             }
             if !point.duty.is_finite() || !(0.0..=MAX_DUTY).contains(&point.duty) {
-                return Err(CurveError::new(
+                return Err(FanRuleError::new(
                     "fan curve",
                     format!("point {index} duty within 0..=100 %"),
                     format!("{} %", point.duty),
@@ -101,7 +81,7 @@ impl Curve {
         }
         for (index, pair) in points.windows(2).enumerate() {
             if pair[1].temperature <= pair[0].temperature {
-                return Err(CurveError::new(
+                return Err(FanRuleError::new(
                     "fan curve",
                     format!(
                         "point {} temperature above point {index} ({} °C)",
@@ -112,7 +92,7 @@ impl Curve {
                 ));
             }
             if pair[1].duty < pair[0].duty {
-                return Err(CurveError::new(
+                return Err(FanRuleError::new(
                     "fan curve",
                     format!(
                         "point {} duty not below point {index} ({} %)",
@@ -124,11 +104,6 @@ impl Curve {
             }
         }
         Ok(Self { points })
-    }
-
-    /// The points, in order.
-    pub fn points(&self) -> &[CurvePoint] {
-        &self.points
     }
 
     /// The duty for `temperature`, in `0..=100`. A non-finite temperature
@@ -182,17 +157,6 @@ pub enum SourceFault {
     },
 }
 
-impl SourceFault {
-    /// The sensor at fault.
-    pub fn sensor(&self) -> &str {
-        match self {
-            Self::Missing { sensor }
-            | Self::NoReading { sensor }
-            | Self::Implausible { sensor, .. } => sensor,
-        }
-    }
-}
-
 impl fmt::Display for SourceFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -232,13 +196,13 @@ impl TemperatureSource {
     }
 
     /// The maximum over `sensors`: at least one, without repeats.
-    pub fn maximum_of(sensors: Vec<String>) -> Result<Self, CurveError> {
+    pub fn maximum_of(sensors: Vec<String>) -> Result<Self, FanRuleError> {
         if sensors.is_empty() {
-            return Err(CurveError::new("temperature source", "at least 1 sensor", "none"));
+            return Err(FanRuleError::new("temperature source", "at least 1 sensor", "none"));
         }
         for (index, sensor) in sensors.iter().enumerate() {
             if sensors[..index].contains(sensor) {
-                return Err(CurveError::new(
+                return Err(FanRuleError::new(
                     "temperature source",
                     "each sensor listed once",
                     format!("`{sensor}` twice"),
@@ -246,11 +210,6 @@ impl TemperatureSource {
             }
         }
         Ok(Self { sensors })
-    }
-
-    /// The sensor keys.
-    pub fn sensors(&self) -> &[String] {
-        &self.sensors
     }
 
     /// The temperature now: the largest reading, after checking that every
@@ -294,16 +253,16 @@ pub struct FollowerSettings {
 impl FollowerSettings {
     /// Checks every value: hysteresis finite and not negative, minimum duty
     /// in `0..=100`, ramp limits finite and positive.
-    pub fn validate(&self) -> Result<(), CurveError> {
+    pub fn validate(&self) -> Result<(), FanRuleError> {
         if !self.hysteresis.is_finite() || self.hysteresis < 0.0 {
-            return Err(CurveError::new(
+            return Err(FanRuleError::new(
                 "fan curve settings",
                 "a hysteresis of 0 °C or more",
                 format!("{}", self.hysteresis),
             ));
         }
         if !self.min_duty.is_finite() || !(0.0..=MAX_DUTY).contains(&self.min_duty) {
-            return Err(CurveError::new(
+            return Err(FanRuleError::new(
                 "fan curve settings",
                 "a minimum duty within 0..=100 %",
                 format!("{}", self.min_duty),
@@ -315,7 +274,7 @@ impl FollowerSettings {
             if let Some(limit) = limit
                 && (!limit.is_finite() || limit <= 0.0)
             {
-                return Err(CurveError::new(
+                return Err(FanRuleError::new(
                     "fan curve settings",
                     format!("a ramp-{name} limit above 0 %/s, or none"),
                     format!("{limit}"),
@@ -347,7 +306,7 @@ pub struct CurveFollower {
 
 impl CurveFollower {
     /// A follower of `curve` under `settings`.
-    pub fn new(curve: Curve, settings: FollowerSettings) -> Result<Self, CurveError> {
+    pub fn new(curve: Curve, settings: FollowerSettings) -> Result<Self, FanRuleError> {
         settings.validate()?;
         Ok(Self { curve, settings, followed: None, output: None })
     }
@@ -355,11 +314,6 @@ impl CurveFollower {
     /// The settings.
     pub fn settings(&self) -> &FollowerSettings {
         &self.settings
-    }
-
-    /// The duty last returned, if any.
-    pub fn output(&self) -> Option<f64> {
-        self.output
     }
 
     /// Forgets everything followed so far: the next step returns the curve's
@@ -380,16 +334,16 @@ impl CurveFollower {
     /// The duty for `temperature` after `elapsed_seconds` since the previous
     /// step, always within `min_duty..=100`. The first step has nothing to
     /// ramp from and returns the curve's duty.
-    pub fn step(&mut self, temperature: f64, elapsed_seconds: f64) -> Result<f64, CurveError> {
+    pub fn step(&mut self, temperature: f64, elapsed_seconds: f64) -> Result<f64, FanRuleError> {
         if !temperature.is_finite() {
-            return Err(CurveError::new(
+            return Err(FanRuleError::new(
                 "fan curve step",
                 "a finite temperature",
                 format!("{temperature}"),
             ));
         }
         if !elapsed_seconds.is_finite() || elapsed_seconds < 0.0 {
-            return Err(CurveError::new(
+            return Err(FanRuleError::new(
                 "fan curve step",
                 "an elapsed time of 0 s or more",
                 format!("{elapsed_seconds}"),
@@ -574,7 +528,6 @@ mod tests {
         ];
         for (now, expected) in cases {
             let fault = source.resolve(&now).unwrap_err();
-            assert_eq!(fault.sensor(), expected.sensor());
             assert_eq!(fault.to_string(), expected.to_string());
         }
     }
@@ -611,7 +564,7 @@ mod tests {
                 .to_string(),
             "(temperature source): expected each sensor listed once | received: `cpu` twice"
         );
-        assert_eq!(TemperatureSource::single("cpu").sensors(), ["cpu".to_owned()]);
+        assert_eq!(TemperatureSource::single("cpu").sensors, ["cpu".to_owned()]);
     }
 
     #[test]
@@ -646,7 +599,7 @@ mod tests {
             follower.step(40.0, -1.0).unwrap_err().to_string(),
             "(fan curve step): expected an elapsed time of 0 s or more | received: -1"
         );
-        assert_eq!(follower.output(), None, "a refused step changes nothing");
+        assert_eq!(follower.output, None, "a refused step changes nothing");
     }
 
     #[test]
@@ -705,7 +658,7 @@ mod tests {
         follower.restart_from(100.0);
         assert_eq!(follower.step(30.0, 1.0), Ok(95.0), "from full duty down at 5 %/s");
         follower.restart_from(5.0);
-        assert_eq!(follower.output(), Some(20.0), "a restart is clamped to the minimum duty");
+        assert_eq!(follower.output, Some(20.0), "a restart is clamped to the minimum duty");
     }
 
     #[test]
@@ -714,7 +667,7 @@ mod tests {
         let mut follower = CurveFollower::new(standard_curve(), limited).unwrap();
         assert_eq!(follower.step(70.0, 1.0), Ok(100.0));
         follower.reset();
-        assert_eq!(follower.output(), None);
+        assert_eq!(follower.output, None);
         assert_eq!(follower.step(30.0, 1.0), Ok(20.0), "no ramp from the earlier 100 %");
     }
 

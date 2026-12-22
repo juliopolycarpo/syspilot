@@ -9,24 +9,23 @@
 //!    define a channel's original control mode are read, handed to the
 //!    [`OriginalStore`] (a file in the service, so it survives a crash) and
 //!    only then is the channel written.
-//! 2. **BIOS control comes back** on stop, before shutdown, on suspend and
-//!    from the panic path ([`PanicRelease`], which does not need the
-//!    controller); a restore that fails is retried on every tick (also after a
-//!    stop or while suspended) and keeps its record. The last stop or shutdown
-//!    of a process retries within a budget taken from the service's grace
-//!    (see [`FanController::stop`]), then tries to hold a channel that still
-//!    is not back at full duty (the write needs the bus whose contention
-//!    failed the restore, so it can fail too), and drop tries once more. A
-//!    stop that must answer soon makes one attempt and does not wait
-//!    ([`FanController::stop_without_waiting`]). A restore writes the saved duty
-//!    before the mode, so one that fails on the mode write leaves a manual
-//!    channel at the duty the BIOS's automatic mode had left in that register,
-//!    which is never checked against the minimum and can be 0 (decision 47).
-//!    So a release that fails in a tick, a recovery or a suspend holds a
-//!    channel known to be in manual mode at 100 % (or one whose mode a recovery
-//!    could not read while a record says it may be), and so does every retry
-//!    that fails again, whether the controller is running, suspended or
-//!    stopped.
+//! 2. **BIOS control comes back** on stop, on suspend and from the panic path
+//!    ([`PanicRelease`], which does not need the controller); a restore that
+//!    fails is retried on every tick (also after a stop or while suspended)
+//!    and keeps its record. The last stop of a process retries within a budget
+//!    taken from the service's grace (see [`FanController::stop`]), then tries
+//!    to hold a channel that still is not back at full duty (the write needs
+//!    the bus whose contention failed the restore, so it can fail too), and
+//!    drop tries once more. A stop that must answer soon makes one attempt and
+//!    does not wait ([`FanController::stop_without_waiting`]). A restore
+//!    writes the saved duty before the mode, so one that fails on the mode
+//!    write leaves a manual channel at the duty the BIOS's automatic mode had
+//!    left in that register, which is never checked against the minimum and
+//!    can be 0 (decision 47). So a release that fails in a tick, a recovery or
+//!    a suspend holds a channel known to be in manual mode at 100 % (or one
+//!    whose mode a recovery could not read while a record says it may be), and
+//!    so does every retry that fails again, whether the controller is running,
+//!    suspended or stopped.
 //! 3. **A sensor that fails drives its fans to 100 %**: a missing, `None`,
 //!    non-finite or implausible reading, or a gap between ticks so long that
 //!    the machine was probably asleep. Only the channels that use the sensor
@@ -102,11 +101,9 @@ use syspilot_proto::message::{FanProblem, FanStep};
 
 use crate::bus::BusError;
 
+use super::FanRuleError;
 use super::board::BoardChannel;
-use super::curve::{
-    Curve, CurveError, CurveFollower, CurvePoint, FollowerSettings, MAX_DUTY, Readings,
-    TemperatureSource,
-};
+use super::curve::{Curve, CurveFollower, FollowerSettings, MAX_DUTY, Readings, TemperatureSource};
 
 // ---------------------------------------------------------------------------
 // What a channel is
@@ -264,19 +261,9 @@ pub trait OriginalStore: Send {
 // ---------------------------------------------------------------------------
 
 /// A rule of the controller that a configuration breaks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ControllerError {
-    expected: String,
-    received: String,
+fn unusable(expected: impl Into<String>, received: impl Into<String>) -> FanRuleError {
+    FanRuleError::new("fan controller", expected, received)
 }
-
-impl fmt::Display for ControllerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "(fan controller): expected {} | received: {}", self.expected, self.received)
-    }
-}
-
-impl std::error::Error for ControllerError {}
 
 /// How a channel's curve is shaped, beyond the limits the board entry sets.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -292,11 +279,12 @@ pub struct Tuning {
 /// What one channel follows.
 pub struct ChannelPlan {
     id: String,
-    source: TemperatureSource,
-    follower: CurveFollower,
-    /// Whether the controller may ever take the channel. `false` for a
-    /// channel that is only handed back to the BIOS ([`ChannelPlan::restore_only`]).
-    following: bool,
+    /// The board entry's minimum duty, percent.
+    min_duty: f64,
+    /// The sensors and the curve of a channel the controller may take. `None`
+    /// for one that is only handed back to the BIOS
+    /// ([`ChannelPlan::restore_only`]).
+    following: Option<(TemperatureSource, CurveFollower)>,
 }
 
 impl ChannelPlan {
@@ -304,27 +292,12 @@ impl ChannelPlan {
     /// recorded in the store and the current profile has no curve for. The
     /// controller restores it, clears its record, retries a failed restore on
     /// every tick, and writes nothing else.
-    ///
-    /// The curve and source are placeholders the controller never reads (a
-    /// plan that does not follow is skipped before them); the placeholder is
-    /// full duty, the safe answer should one ever be used.
-    pub fn restore_only(channel: &BoardChannel) -> Result<Self, CurveError> {
-        let point = |temperature, duty| CurvePoint { temperature, duty };
-        let settings = FollowerSettings {
-            hysteresis: 0.0,
-            min_duty: f64::from(channel.limits.min_duty),
-            max_rise_per_second: None,
-            max_fall_per_second: None,
-        };
-        Ok(Self {
+    pub fn restore_only(channel: &BoardChannel) -> Self {
+        Self {
             id: format!("pwm{}", channel.pwm),
-            source: TemperatureSource::single(""),
-            follower: CurveFollower::new(
-                Curve::new(vec![point(0.0, MAX_DUTY), point(100.0, MAX_DUTY)])?,
-                settings,
-            )?,
-            following: false,
-        })
+            min_duty: f64::from(channel.limits.min_duty),
+            following: None,
+        }
     }
 
     /// A plan for a channel of a validated board: the minimum duty comes from
@@ -334,7 +307,7 @@ impl ChannelPlan {
         curve: Curve,
         source: TemperatureSource,
         tuning: Tuning,
-    ) -> Result<Self, CurveError> {
+    ) -> Result<Self, FanRuleError> {
         let settings = FollowerSettings {
             hysteresis: tuning.hysteresis,
             min_duty: f64::from(channel.limits.min_duty),
@@ -343,19 +316,14 @@ impl ChannelPlan {
         };
         Ok(Self {
             id: format!("pwm{}", channel.pwm),
-            source,
-            follower: CurveFollower::new(curve, settings)?,
-            following: true,
+            min_duty: settings.min_duty,
+            following: Some((source, CurveFollower::new(curve, settings)?)),
         })
     }
 
     /// The channel's id, `pwm` and its output number.
     pub fn id(&self) -> &str {
         &self.id
-    }
-
-    fn minimum_duty(&self) -> f64 {
-        self.follower.settings().min_duty
     }
 }
 
@@ -384,10 +352,8 @@ impl Default for FailSafePolicy {
 }
 
 impl FailSafePolicy {
-    fn validate(&self) -> Result<(), ControllerError> {
-        let refuse = |expected: &str, received: String| {
-            Err(ControllerError { expected: expected.to_owned(), received })
-        };
+    fn validate(&self) -> Result<(), FanRuleError> {
+        let refuse = |expected: &str, received: String| Err(unusable(expected, received));
         if self.faults_before_fail_safe == 0 {
             return refuse("faults-before-fail-safe of 1 or more", "0".into());
         }
@@ -413,8 +379,6 @@ impl FailSafePolicy {
 pub enum ReleaseReason {
     /// The service stopped control.
     Stop,
-    /// The machine is about to shut down.
-    Shutdown,
     /// The machine is about to sleep.
     Suspend,
     /// The controller was dropped.
@@ -690,7 +654,7 @@ struct BusNote {
 }
 
 /// `percent` rounded to a whole percent from 0 to 100.
-fn whole_percent(percent: f64) -> u8 {
+pub(super) fn whole_percent(percent: f64) -> u8 {
     // In range after the clamp, so the cast drops only the fraction.
     #[expect(
         clippy::cast_possible_truncation,
@@ -714,7 +678,9 @@ impl ManagedChannel {
     fn forget_progress(&mut self) {
         self.faults = 0;
         self.good_readings = 0;
-        self.plan.follower.reset();
+        if let Some((_, follower)) = &mut self.plan.following {
+            follower.reset();
+        }
     }
 
     /// Whether the channel is, or may be, away from BIOS control.
@@ -977,7 +943,9 @@ impl ManagedChannel {
             }
             read
         };
-        let duty = match self.plan.follower.step(temperature, 0.0) {
+        // Only a channel that follows a curve is ever taken.
+        let Some((_, follower)) = &mut self.plan.following else { return };
+        let duty = match follower.step(temperature, 0.0) {
             Ok(duty) => duty,
             Err(error) => return self.problem(out, FanStep::FollowingCurve, error),
         };
@@ -1032,7 +1000,8 @@ impl ManagedChannel {
         elapsed_seconds: f64,
         out: &mut Vec<Event>,
     ) {
-        match self.plan.follower.step(temperature, elapsed_seconds) {
+        let Some((_, follower)) = &mut self.plan.following else { return };
+        match follower.step(temperature, elapsed_seconds) {
             Ok(duty) => match self.io.set_duty(duty) {
                 Ok(()) => self.say(out, ChannelEvent::DutySet { duty }),
                 Err(error) if is_halted_bus_error(&error) => self.stop_after_halt(store, out),
@@ -1084,9 +1053,7 @@ impl ManagedChannel {
             Phase::Bios if self.halted => return,
             Phase::Bios | Phase::Manual | Phase::FailSafe => {}
         }
-        if !self.plan.following {
-            return;
-        }
+        let Some((source, follower)) = &mut self.plan.following else { return };
         // NaN is not a gap that can be trusted either.
         let reading = if elapsed_seconds.is_nan()
             || elapsed_seconds > policy.max_seconds_between_ticks
@@ -1096,7 +1063,7 @@ impl ManagedChannel {
                 policy.max_seconds_between_ticks
             ))
         } else {
-            self.plan.source.resolve(readings).map_err(|fault| fault.to_string())
+            source.resolve(readings).map_err(|fault| fault.to_string())
         };
         let temperature = match reading {
             Ok(temperature) => temperature,
@@ -1114,12 +1081,12 @@ impl ManagedChannel {
         match self.phase {
             Phase::Manual => self.follow_curve(store, temperature, elapsed_seconds, out),
             Phase::Bios if self.good_readings >= policy.good_readings_before_control => {
-                self.plan.follower.reset();
+                follower.reset();
                 self.take_control(store, temperature, out);
             }
             Phase::FailSafe if self.good_readings >= policy.good_readings_before_control => {
                 // Ramp down from where the fan is, at the channel's limit.
-                self.plan.follower.restart_from(MAX_DUTY);
+                follower.restart_from(MAX_DUTY);
                 self.phase = Phase::Manual;
                 self.follow_curve(store, temperature, elapsed_seconds, out);
             }
@@ -1166,7 +1133,7 @@ impl ManagedChannel {
 
     /// Raises a channel found in manual mode below its minimum duty to it.
     fn raise_to_minimum(&mut self, state: ChannelState, out: &mut Vec<Event>) {
-        let minimum = self.plan.minimum_duty();
+        let minimum = self.plan.min_duty;
         if state.duty_percent < minimum {
             match self.io.set_duty(minimum) {
                 Ok(()) => {
@@ -1271,15 +1238,12 @@ impl FanController {
         policy: FailSafePolicy,
         store: Box<dyn OriginalStore>,
         channels: Vec<(ChannelPlan, Box<dyn FanChannel>)>,
-    ) -> Result<Self, ControllerError> {
+    ) -> Result<Self, FanRuleError> {
         policy.validate()?;
         let mut seen = BTreeSet::new();
         for (plan, _) in &channels {
             if !seen.insert(plan.id.clone()) {
-                return Err(ControllerError {
-                    expected: "each channel listed once".into(),
-                    received: format!("`{}` twice", plan.id),
-                });
+                return Err(unusable("each channel listed once", format!("`{}` twice", plan.id)));
             }
         }
         let store = SharedStore(Arc::new(Mutex::new(store)));
@@ -1540,12 +1504,6 @@ impl FanController {
     pub fn stop_without_waiting(&mut self) -> Vec<Event> {
         self.mode = Mode::Stopped;
         self.release_all_once(ReleaseReason::Stop)
-    }
-
-    /// [`FanController::stop`] for a machine that is about to shut down.
-    pub fn prepare_shutdown(&mut self) -> Vec<Event> {
-        self.mode = Mode::Stopped;
-        self.release_all_with_retry(ReleaseReason::Shutdown)
     }
 
     /// Hands every channel back to the BIOS for a sleep. A channel whose
@@ -2489,7 +2447,7 @@ may-stop = true
         pwm: u8,
         source: TemperatureSource,
         tuning: Tuning,
-    ) -> Result<ChannelPlan, CurveError> {
+    ) -> Result<ChannelPlan, FanRuleError> {
         on_test_board_channel(pwm, |channel| ChannelPlan::new(channel, curve(), source, tuning))
     }
 
@@ -2777,24 +2735,18 @@ may-stop = true
     }
 
     #[test]
-    fn shutdown_and_suspend_restore_the_bios_registers() {
-        type Release = fn(&mut FanController) -> Vec<Event>;
-        let cases: [(Release, ReleaseReason); 2] = [
-            (FanController::prepare_shutdown, ReleaseReason::Shutdown),
-            (FanController::suspend, ReleaseReason::Suspend),
-        ];
-        for (release, reason) in cases {
-            let mut rig = controlled();
-            let events = release(&mut rig.controller);
-            assert!(all_bios(&rig), "{reason:?}");
-            assert_eq!(rig.store.record("pwm1"), None, "{reason:?}");
-            assert_eq!(
-                events,
-                ["pwm1", "pwm2", "pwm3"]
-                    .map(|channel| event(channel, ChannelEvent::Released { reason })),
-                "({reason:?} of three held channels): expected one release each, in order"
-            );
-        }
+    fn suspend_restores_the_bios_registers() {
+        let mut rig = controlled();
+        let events = rig.controller.suspend();
+        assert!(all_bios(&rig));
+        assert_eq!(rig.store.record("pwm1"), None);
+        let reason = ReleaseReason::Suspend;
+        assert_eq!(
+            events,
+            ["pwm1", "pwm2", "pwm3"]
+                .map(|channel| event(channel, ChannelEvent::Released { reason })),
+            "(suspend of three held channels): expected one release each, in order"
+        );
     }
 
     #[test]
@@ -2936,47 +2888,38 @@ may-stop = true
 
     #[test]
     fn a_stop_whose_first_restore_fails_retries_and_hands_the_channel_back() {
-        type Release = fn(&mut FanController) -> Vec<Event>;
-        let cases: [(Release, ReleaseReason); 2] = [
-            (FanController::stop, ReleaseReason::Stop),
-            (FanController::prepare_shutdown, ReleaseReason::Shutdown),
-        ];
-        for (release, reason) in cases {
-            let mut rig = controlled();
-            // Another tool holds the bus for the first attempt only.
-            rig.channels[0].make_fail_times(FanOperation::Restore, 1);
-            let events = release(&mut rig.controller);
+        let reason = ReleaseReason::Stop;
+        let mut rig = controlled();
+        // Another tool holds the bus for the first attempt only.
+        rig.channels[0].make_fail_times(FanOperation::Restore, 1);
+        let events = rig.controller.stop();
 
-            assert_eq!(
-                rig.controller.phase("pwm1"),
-                Some(Phase::Bios),
-                "({reason:?} with one failed restore): expected the channel handed back | \
+        assert_eq!(
+            rig.controller.phase("pwm1"),
+            Some(Phase::Bios),
+            "({reason:?} with one failed restore): expected the channel handed back | \
                  received: {:?}",
-                rig.controller.phase("pwm1")
-            );
-            assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY), "{reason:?}");
-            assert_eq!(rig.store.record("pwm1"), None, "{reason:?}");
-            // The failed attempt, the other two channels, then the retry.
-            let released = |channel, reason| event(channel, ChannelEvent::Released { reason });
-            assert_eq!(
-                events,
-                [
-                    event(
-                        "pwm1",
-                        ChannelEvent::Problem { problem: restore_failure_problem("pwm1") }
-                    ),
-                    released("pwm2", reason),
-                    released("pwm3", reason),
-                    released("pwm1", ReleaseReason::Retry),
-                ],
-                "({reason:?} with one failed restore): expected the failure, the other releases, then the retry"
-            );
-            assert_eq!(rig.clock.pause_count(), 1, "{reason:?}: one pause, then it worked");
-            assert!(
-                !rig.log.entries().iter().any(|entry| entry == "pwm1: set_duty(100)"),
-                "{reason:?}: a channel that came back is not held at full duty"
-            );
-        }
+            rig.controller.phase("pwm1")
+        );
+        assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY), "{reason:?}");
+        assert_eq!(rig.store.record("pwm1"), None, "{reason:?}");
+        // The failed attempt, the other two channels, then the retry.
+        let released = |channel, reason| event(channel, ChannelEvent::Released { reason });
+        assert_eq!(
+            events,
+            [
+                event("pwm1", ChannelEvent::Problem { problem: restore_failure_problem("pwm1") }),
+                released("pwm2", reason),
+                released("pwm3", reason),
+                released("pwm1", ReleaseReason::Retry),
+            ],
+            "({reason:?} with one failed restore): expected the failure, the other releases, then the retry"
+        );
+        assert_eq!(rig.clock.pause_count(), 1, "{reason:?}: one pause, then it worked");
+        assert!(
+            !rig.log.entries().iter().any(|entry| entry == "pwm1: set_duty(100)"),
+            "{reason:?}: a channel that came back is not held at full duty"
+        );
     }
 
     #[test]
@@ -3103,15 +3046,6 @@ may-stop = true
         assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "setup");
         assert_eq!(rig.channels[0].registers().1, 255, "setup: the stop holds the fan");
         assert_the_drop_leaves_pwm1_held_at_full_duty(rig, "after stop");
-    }
-
-    #[test]
-    fn the_drop_after_prepare_shutdown_holds_a_fan_whose_restore_half_fails() {
-        let mut rig = controlled_rig_whose_pwm1_restore_half_fails();
-        rig.controller.prepare_shutdown();
-        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "setup");
-        assert_eq!(rig.channels[0].registers().1, 255, "setup: the shutdown holds the fan");
-        assert_the_drop_leaves_pwm1_held_at_full_duty(rig, "after prepare_shutdown");
     }
 
     #[test]
@@ -3317,27 +3251,22 @@ may-stop = true
 
     #[test]
     fn a_final_stop_and_the_drop_after_it_never_end_later_than_before_the_drop_held() {
-        type Release = fn(&mut FanController) -> Vec<Event>;
-        let releases: [(&str, Release); 2] =
-            [("stop", FanController::stop), ("prepare_shutdown", FanController::prepare_shutdown)];
         let before = ENDS_OF_A_FINAL_STOP_AND_ITS_DROP_ON_A_HELD_BUS_BEFORE_THE_DROP_HELD;
-        for (name, release) in releases {
-            for (count, before) in (1..=7u8).zip(before) {
-                let (total, drop_writes) =
-                    a_final_release_and_its_drop_on_a_held_bus(count, release);
-                assert!(
-                    total <= before,
-                    "({name} and its drop, {count} channels on a held bus): expected both to end by \
-                     {before:?}, as they did before the drop held | received: {total:?}"
-                );
-                // Every attempt waited, so the restores used the whole time
-                // the stop set aside and the drop had none left to hold.
-                assert!(
-                    !drop_writes.iter().any(|entry| entry.ends_with("set_duty(100)")),
-                    "({name} and its drop, {count} channels on a held bus): expected no hold at the \
-                     end of the time | received: {drop_writes:?}"
-                );
-            }
+        for (count, before) in (1..=7u8).zip(before) {
+            let (total, drop_writes) =
+                a_final_release_and_its_drop_on_a_held_bus(count, FanController::stop);
+            assert!(
+                total <= before,
+                "(stop and its drop, {count} channels on a held bus): expected both to end by \
+                 {before:?}, as they did before the drop held | received: {total:?}"
+            );
+            // Every attempt waited, so the restores used the whole time
+            // the stop set aside and the drop had none left to hold.
+            assert!(
+                !drop_writes.iter().any(|entry| entry.ends_with("set_duty(100)")),
+                "(stop and its drop, {count} channels on a held bus): expected no hold at the \
+                 end of the time | received: {drop_writes:?}"
+            );
         }
     }
 
@@ -3346,26 +3275,20 @@ may-stop = true
         // The restore of every channel writes the saved duty and fails on the
         // mode write, which takes no bus wait: the stop leaves most of its
         // time unspent, for any number of channels a chip has.
-        type Release = fn(&mut FanController) -> Vec<Event>;
-        let releases: [(&str, Release); 2] =
-            [("stop", FanController::stop), ("prepare_shutdown", FanController::prepare_shutdown)];
-        for (name, release) in releases {
-            for count in 1..=7u8 {
-                let mut rig = controlled_outputs(count);
-                for channel in &rig.channels {
-                    channel.make_fail(FanOperation::RestoreModeWrite);
-                }
-                release(&mut rig.controller);
-                let Rig { controller, channels, .. } = rig;
-                drop(controller);
-                let duties: Vec<u8> =
-                    channels.iter().map(|channel| channel.registers().1).collect();
-                assert_eq!(
-                    duties,
-                    vec![255; usize::from(count)],
-                    "({name} and its drop, {count} channels whose restore half-fails): expected every channel held at 100 %, not at the saved {BIOS_DUTY:#04x}"
-                );
+        for count in 1..=7u8 {
+            let mut rig = controlled_outputs(count);
+            for channel in &rig.channels {
+                channel.make_fail(FanOperation::RestoreModeWrite);
             }
+            rig.controller.stop();
+            let Rig { controller, channels, .. } = rig;
+            drop(controller);
+            let duties: Vec<u8> = channels.iter().map(|channel| channel.registers().1).collect();
+            assert_eq!(
+                duties,
+                vec![255; usize::from(count)],
+                "(stop and its drop, {count} channels whose restore half-fails): expected every channel held at 100 %, not at the saved {BIOS_DUTY:#04x}"
+            );
         }
     }
 
@@ -4477,8 +4400,7 @@ may-stop = true
         channel: &FakeFanChannel,
         pwm: u8,
     ) -> FanController {
-        let plan =
-            on_test_board_channel(pwm, |channel| ChannelPlan::restore_only(channel).unwrap());
+        let plan = on_test_board_channel(pwm, ChannelPlan::restore_only);
         FanController::new(
             FailSafePolicy::default(),
             Box::new(store.clone()),
@@ -4787,7 +4709,7 @@ may-stop = true
     fn a_plan_takes_its_minimum_duty_and_id_from_the_board_channel() {
         let plan = plan_for(2, TemperatureSource::single("gpu"));
         assert_eq!(plan.id(), "pwm2");
-        assert_eq!(plan.minimum_duty(), 30.0);
+        assert_eq!(plan.min_duty, 30.0);
         let refused = plan_with_tuning(
             2,
             TemperatureSource::single("gpu"),

@@ -231,8 +231,8 @@ mod tests {
 
     use super::*;
     use crate::bus::replay::{
-        ReplaySuperIo, SuperIoWrite, superio_config_key, superio_hwm_key, superio_unlock_key,
-        unlock_code,
+        HwmAccess, HwmFault, ReplaySuperIo, SuperIoWrite, superio_config_key, superio_hwm_key,
+        superio_unlock_key, unlock_code,
     };
     use crate::bus::{FakeBusLocks, Fixture};
     use crate::chips::it87xx;
@@ -281,49 +281,8 @@ mod tests {
         }
     }
 
-    struct FaultableSuperIo {
-        inner: ReplaySuperIo,
-        fault: FaultSwitch,
-    }
-
     fn timeout() -> BusError {
         BusError::Driver(syspilot_pawnio::Error::Timeout { function: "ioctl_pio_inb".into() })
-    }
-
-    impl SuperIo for FaultableSuperIo {
-        fn select_slot(&mut self, slot: SuperIoSlot) -> Result<(), BusError> {
-            self.inner.select_slot(slot)
-        }
-        fn enter_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
-            self.inner.enter_config_mode(unlock)
-        }
-        fn exit_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
-            self.inner.exit_config_mode(unlock)
-        }
-        fn select_logical_device(&mut self, device: u8) -> Result<(), BusError> {
-            self.inner.select_logical_device(device)
-        }
-        fn config_read(&mut self, register: u8) -> Result<u8, BusError> {
-            self.inner.config_read(register)
-        }
-        fn discover_io_ranges(&mut self) -> Result<(), BusError> {
-            self.inner.discover_io_ranges()
-        }
-        fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
-            self.inner.hwm_set_index(base, index)
-        }
-        fn hwm_write_bank(&mut self, base: u16, bank: u8) -> Result<(), BusError> {
-            self.inner.hwm_write_bank(base, bank)
-        }
-        fn hwm_read_index(&mut self, base: u16) -> Result<u8, BusError> {
-            self.inner.hwm_read_index(base)
-        }
-        fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
-            if self.fault.0.load(Ordering::SeqCst) {
-                return Err(timeout());
-            }
-            self.inner.hwm_read_data(base)
-        }
     }
 
     struct Opened {
@@ -334,10 +293,14 @@ mod tests {
     }
 
     fn open_reference() -> Opened {
-        let inner = ReplaySuperIo::new(reference_fixture());
-        let log = inner.write_log();
         let fault = FaultSwitch::default();
-        let io = FaultableSuperIo { inner, fault: fault.clone() };
+        let switch = fault.clone();
+        let io = ReplaySuperIo::new(reference_fixture()).with_fault(move |access| {
+            let tripped = switch.0.load(Ordering::SeqCst);
+            (tripped && matches!(access, HwmAccess::ReadData { .. }))
+                .then(|| HwmFault::Fail(timeout()))
+        });
+        let log = io.write_log();
         let locks = Arc::new(FakeBusLocks::free());
         let provider = SuperIoProvider::open(&nct6779d(), Box::new(io), locks.clone())
             .unwrap_or_else(|error| panic!("open failed: {error}"));
