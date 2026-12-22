@@ -1290,7 +1290,7 @@ pub enum HistoryNote {
     /// setting them ([`crate::tuning::CONTESTED_TEXT`]).
     TuningContested,
     /// A device's values weren't set because Windows didn't shut down
-    /// normally after they were last set ([`crate::tuning::HELD_TEXT`]).
+    /// normally, or a graphics engine stopped responding, after they were ([`crate::tuning::HELD_TEXT`]).
     TuningHeld,
     /// A device's values weren't set because cards of its kind changed slots
     /// ([`crate::tuning::HELD_MOVED_TEXT`]).

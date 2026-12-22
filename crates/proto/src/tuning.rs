@@ -227,9 +227,9 @@ pub fn is_tuning_key(key: &str) -> bool {
 pub const CONTESTED_TEXT: &str = "Something else keeps changing these values, often the graphics driver's own app. SysPilot stopped setting them.";
 
 /// What the Tuning page and the history say of a device whose values are not
-/// set because the machine stopped abnormally after they were
-/// ([`TuningState::Held`]). The page adds what to do about it.
-pub const HELD_TEXT: &str = "Windows didn't shut down normally after these values were last set, so SysPilot hasn't set them again.";
+/// set because the machine stopped abnormally, or a graphics engine stopped
+/// responding, after they were ([`TuningState::Held`]). The page adds what to do about it.
+pub const HELD_TEXT: &str = "Windows didn't shut down normally, or a graphics engine stopped responding, after these values were last set, so SysPilot hasn't set them again.";
 
 /// What the Tuning page and the history say of a device whose values are not
 /// set because cards of its kind changed places ([`TuningState::HeldMoved`]).
@@ -265,7 +265,8 @@ pub enum TuningState {
     /// them until the next trigger: the settings change, it is asked again,
     /// or the service starts, the machine wakes or a user signs in.
     Contested,
-    /// Not applied on purpose: the machine stopped within a minute of the
+    /// Not applied on purpose: a graphics engine stopped responding and took
+    /// the values with it, or the machine stopped within a minute of the
     /// last time these values were applied, so they are held back until the
     /// user changes them or asks for them again.
     Held,

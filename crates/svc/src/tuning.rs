@@ -23,6 +23,11 @@
 //! knows no settings yet, and keeps the mark and the hold until the profile
 //! is read (decision 54): what it then asks for is held back too.
 //!
+//! The same goes for values a card lost because its graphics engine stopped
+//! responding: Windows writes a report when that happens
+//! ([`GRAPHICS_REPORTS`]), a watch on the folder has the devices looked at,
+//! and the settings are held back as after an abnormal stop (decision 105).
+//!
 //! Cards that share a PCI device ID differ only by bus in their key, and a
 //! renumbered bus can hand one the other's saved values. The keys last seen
 //! per kind of card are kept on disk ([`CARDS_FILE`]); a look that finds two
@@ -50,11 +55,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::os::windows::ffi::OsStrExt as _;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use syspilot_proto::frame::{read_frame, write_frame};
 use syspilot_proto::message::{HistoryCause, HistoryKind, HistoryNote, RefusalReason};
@@ -62,6 +68,12 @@ use syspilot_proto::tuning::{
     TUNER_EXECUTABLE, TuneJob, TuneReport, TunedDevice, TuningControl, TuningDevice, TuningSetting,
     TuningState, TuningStatus, card_kind, check_values,
 };
+
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_NOTIFY_CHANGE_FILE_NAME, FindFirstChangeNotificationW, FindNextChangeNotification,
+};
+use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 
 use crate::events::{Event, EventQueue};
 use crate::storage::replace_file;
@@ -93,6 +105,12 @@ const JOB_TIMEOUT_MS: u32 = 15_000;
 /// How long the tuner's pipes get to close once it has ended. They close
 /// with it unless a program it started holds them too.
 const PIPE_GRACE: Duration = Duration::from_secs(2);
+/// Where Windows keeps its reports of failures it recovered from, below the
+/// Windows folder.
+const LIVE_REPORTS: &str = "LiveKernelReports";
+/// The folder in [`LIVE_REPORTS`] with those of graphics engines that stopped
+/// responding.
+const GRAPHICS_REPORTS: &str = "WATCHDOG";
 /// Name of the mark file in the state directory.
 const APPLY_MARK_FILE: &str = "tuning-applying";
 /// Name of the file that keeps what was told, in the state directory.
@@ -143,6 +161,12 @@ pub trait Tuner {
     /// Starts `job` without waiting for it. When it ends, an
     /// [`Event::TuningFinished`] reaches the event loop.
     fn start(&mut self, job: TuneJob);
+
+    /// When Windows last reported that a graphics engine stopped responding,
+    /// if it ever did.
+    fn last_graphics_timeout(&self) -> Option<SystemTime> {
+        None
+    }
 }
 
 /// A setting as text, for telling one from another: whether it is on and each
@@ -307,13 +331,56 @@ impl ApplyMark for FileApplyMark {
 pub struct ProcessTuner {
     queue: Arc<EventQueue>,
     killed: Arc<LastKilled>,
+    /// [`LIVE_REPORTS`] of this machine.
+    reports: PathBuf,
 }
 
 impl ProcessTuner {
-    /// A tuner that reports to `queue`.
+    /// A tuner that reports to `queue`, which also gets an
+    /// [`Event::GraphicsReported`] when Windows adds a report.
     pub fn new(queue: Arc<EventQueue>) -> Self {
-        Self { queue, killed: Arc::default() }
+        let windows = std::env::var_os("SystemRoot").unwrap_or_default();
+        let reports = Path::new(&windows).join(LIVE_REPORTS);
+        watch_reports(&reports, queue.clone());
+        Self { queue, killed: Arc::default(), reports }
     }
+}
+
+/// When the newest file in `folder` was written. `None` without one, or when
+/// the folder can't be read.
+fn newest_file(folder: &Path) -> Option<SystemTime> {
+    let files = std::fs::read_dir(folder).ok()?.flatten();
+    files.filter_map(|file| file.metadata().ok()?.modified().ok()).max()
+}
+
+/// Queues an [`Event::GraphicsReported`] whenever a file comes or goes
+/// below `folder`, for as long as the process runs. A folder that can't be
+/// watched only loses the prompt look: a later one still sees the report.
+fn watch_reports(folder: &Path, queue: Arc<EventQueue>) {
+    let wide: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` is a null-terminated path that outlives the call.
+    let change =
+        unsafe { FindFirstChangeNotificationW(wide.as_ptr(), 1, FILE_NOTIFY_CHANGE_FILE_NAME) };
+    if change == INVALID_HANDLE_VALUE {
+        return;
+    }
+    // A handle is a number; the thread is the only one that uses it from
+    // here, and it is never closed.
+    let change = change as usize;
+    std::thread::spawn(move || {
+        let change = change as HANDLE;
+        loop {
+            // SAFETY: `change` stays open for as long as the thread runs.
+            if unsafe { WaitForSingleObject(change, INFINITE) } != WAIT_OBJECT_0 {
+                return;
+            }
+            queue.push(Event::GraphicsReported);
+            // SAFETY: as above.
+            if unsafe { FindNextChangeNotification(change) } == 0 {
+                return;
+            }
+        }
+    });
 }
 
 /// The tuner that was ended at its timeout, until it is seen to have ended.
@@ -449,6 +516,10 @@ impl Tuner for ProcessTuner {
             queue.push(Event::TuningFinished(run_tuner_process(job, &killed)));
         });
     }
+
+    fn last_graphics_timeout(&self) -> Option<SystemTime> {
+        newest_file(&self.reports.join(GRAPHICS_REPORTS))
+    }
 }
 
 /// The job that puts every device with a setting in effect back to its
@@ -582,6 +653,9 @@ struct Running {
     /// may have another cause by the time the job ends. A device that is not
     /// listed is not told, because the user asked for that apply.
     told: BTreeMap<String, HistoryNote>,
+    /// [`Tuner::last_graphics_timeout`] when the job started. A report that
+    /// comes later may be about a reset the job didn't see.
+    timeout: Option<SystemTime>,
 }
 
 /// When and whether tuning settings are applied.
@@ -607,16 +681,23 @@ pub struct Tuning {
     looks: BTreeSet<Instant>,
     /// Applies per device since the last trigger.
     applies: BTreeMap<String, u8>,
-    /// Looks scheduled since the last trigger because a reset failed, at most
+    /// Looks scheduled since the last trigger because a reset failed, or the
+    /// devices couldn't be read after a graphics timeout, at most
     /// [`RESET_RETRIES`]. Without them a reset that fails at each look of the
     /// round leaves the device with its values until the next trigger.
     reset_retries: u32,
     /// Devices whose values something keeps changing. Nothing is applied to
     /// them until the next trigger; the other devices are not affected.
     contested: BTreeSet<String>,
-    /// The mark was found at start; nothing is applied until the user
+    /// The mark was found at start, or a graphics engine that stopped
+    /// responding took the values with it; nothing is applied until the user
     /// changes the settings or asks for them again.
     held: bool,
+    /// [`Tuner::last_graphics_timeout`] when the last look that read the
+    /// devices began, or at start.
+    timeout_seen: Option<SystemTime>,
+    /// Devices that held their setting when they were last read.
+    in_place: BTreeSet<String>,
     /// When values were last applied, until a look ends [`SURVIVAL_PERIOD`]
     /// or more later.
     applied_at: Option<Instant>,
@@ -691,6 +772,8 @@ impl Tuning {
         now: Instant,
     ) -> Self {
         let mut tuning = Self {
+            timeout_seen: tuner.last_graphics_timeout(),
+            in_place: BTreeSet::new(),
             tuner,
             mark,
             settings_unread: settings.is_none(),
@@ -1133,6 +1216,52 @@ impl Tuning {
         self.trigger_if_wanted(now, Cause::Wake);
     }
 
+    /// Windows added or removed a report of a failure it recovered from. One of
+    /// a graphics engine means a card may have lost its values; the others
+    /// (the driver writes its own first) say nothing yet.
+    pub fn graphics_reported(&mut self, now: Instant) {
+        if self.anything_in_effect() && self.new_timeout() {
+            self.look_at(now);
+        }
+    }
+
+    /// Whether a graphics engine stopped responding since the devices were
+    /// last read.
+    fn new_timeout(&self) -> bool {
+        self.tuner.last_graphics_timeout() > self.timeout_seen
+    }
+
+    /// Holds the settings back when a graphics engine stopped responding and
+    /// a device lost values it had: they may be what stopped it. The mark
+    /// keeps the hold over a restart. A device that didn't hold its values
+    /// before says nothing, and those the user just asked for are set.
+    fn hold_after_timeout(&mut self, report: &TuneReport) {
+        let lost = |device: &TunedDevice| {
+            let key = &device.key;
+            self.in_place.contains(key)
+                && !self.asked_for.contains(key)
+                && !self.moved_hold(key)
+                && self.setting_in_effect(key).is_some_and(|setting| differs(device, setting))
+        };
+        if !self.held && self.new_timeout() && report.devices.iter().any(lost) {
+            self.held = true;
+            self.applied_at = None;
+            self.mark.set();
+        }
+    }
+
+    /// Keeps which devices hold their setting. One that `report` doesn't list
+    /// stays as it was.
+    fn note_in_place(&mut self, report: &TuneReport) {
+        for device in &report.devices {
+            if self.setting_in_effect(&device.key).is_some_and(|s| !differs(device, s)) {
+                self.in_place.insert(device.key.clone());
+            } else {
+                self.in_place.remove(&device.key);
+            }
+        }
+    }
+
     /// A user logged on: a vendor tool may be about to write its values.
     pub fn logged_on(&mut self, now: Instant) {
         self.trigger_if_wanted(now, Cause::Logon);
@@ -1178,7 +1307,8 @@ impl Tuning {
     fn start(&mut self, job: TuneJob, told: BTreeMap<String, HistoryNote>) {
         // Stamped as the job goes out: an apply decided by a look that ended
         // after a trigger belongs to the round that trigger began.
-        self.running = Some(Running { job: job.clone(), round: self.round, told });
+        let timeout = self.tuner.last_graphics_timeout();
+        self.running = Some(Running { job: job.clone(), round: self.round, told, timeout });
         self.tuner.start(job);
     }
 
@@ -1229,7 +1359,7 @@ impl Tuning {
     /// round may be over: a job that failed, or a report that lists no
     /// devices, says nothing of what the round found.
     fn take_outcome(&mut self, outcome: Outcome, now: Instant) -> bool {
-        let Running { job, round, told } = self.running.take().unwrap_or_default();
+        let Running { job, round, told, timeout } = self.running.take().unwrap_or_default();
         // A job from before the latest trigger still says what it did to the
         // devices, but its failure is not held against the round after it.
         let current = round == self.round;
@@ -1267,6 +1397,7 @@ impl Tuning {
                     self.look_again_for_reset(now);
                 }
                 self.problem = Some(reason);
+                self.look_again_after_timeout(&job, now);
                 return false;
             }
         };
@@ -1279,6 +1410,12 @@ impl Tuning {
             self.after_change(&job, &report, current, told, now);
         }
         let read = report.problem.is_none();
+        self.note_in_place(&report);
+        if !read {
+            self.look_again_after_timeout(&job, now);
+        } else if job.is_look() {
+            self.timeout_seen = timeout;
+        }
         self.report = Some((report, now));
         read
     }
@@ -1309,6 +1446,14 @@ impl Tuning {
             ..TuningEvent::about(device, HistoryKind::Failed, note)
         };
         self.events.push(event);
+    }
+
+    /// A look that couldn't read the devices while the driver recovers from a
+    /// timeout is made again, as after a reset that failed.
+    fn look_again_after_timeout(&mut self, job: &TuneJob, now: Instant) {
+        if job.is_look() && self.anything_in_effect() && self.new_timeout() {
+            self.look_again_for_reset(now);
+        }
     }
 
     /// Has the devices looked at again after a reset failed, a little later
@@ -1426,6 +1571,7 @@ impl Tuning {
     fn after_look(&mut self, report: &TuneReport) {
         // Before anything is decided: cards that changed slots get no apply.
         self.check_cards(report);
+        self.hold_after_timeout(report);
         let present = |key: &str| report.devices.iter().find(|device| device.key == key);
         let reset: Vec<String> = self
             .managed
@@ -1443,7 +1589,7 @@ impl Tuning {
             if !differs(device, setting) {
                 holding.push(key.clone());
             } else if self.held || self.moved_hold(key) {
-                // Nothing is written while a start's hold stands, nor to
+                // Nothing is written while a hold stands, nor to
                 // cards that changed slots until the user confirms them.
                 // That is news once: every look of the round finds the same.
                 if self.held_told.insert(key.clone()) {
@@ -1602,6 +1748,8 @@ mod fake {
         pub jobs: Vec<TuneJob>,
         /// When set, the next job fails with this instead of being run.
         pub failure: Option<String>,
+        /// When a graphics engine last stopped responding.
+        pub graphics_timeout: Option<SystemTime>,
         queue: Option<Arc<EventQueue>>,
     }
 
@@ -1654,6 +1802,10 @@ mod fake {
                 let outcome = Self::run(&mut state, &job);
                 queue.push(Event::TuningFinished(outcome));
             }
+        }
+
+        fn last_graphics_timeout(&self) -> Option<SystemTime> {
+            self.state().graphics_timeout
         }
     }
 
@@ -2693,6 +2845,171 @@ mod tests {
         fixture.pass(0);
         assert_eq!(fixture.current("core-p7-voltage"), 800, "(core-p7-voltage on the card)");
         assert_eq!(fixture.device().state, TuningState::Applied, "(state of the card)");
+    }
+
+    /// A card that holds its setting, some time after the round that set it.
+    fn settled() -> Fixture {
+        let mut fixture =
+            Fixture::new(vec![setting(&[("core-p7-voltage", 800), ("power-limit", -9)])]);
+        fixture.pass(0);
+        fixture.pass(60);
+        fixture.pass(180);
+        fixture.assert_state(&TuningState::Applied, "before the timeout");
+        fixture.assert_mark(false, "before the timeout");
+        fixture.tuning.take_events();
+        fixture
+    }
+
+    /// The graphics engine stops responding: Windows reports it and the card
+    /// is back at its default voltage, with its power limit still set.
+    fn time_out(fixture: &mut Fixture) {
+        fixture.tuner.state().graphics_timeout = Some(SystemTime::now());
+        fixture.overwrite("core-p7-voltage", 1050);
+        fixture.tuning.graphics_reported(fixture.now);
+        fixture.pass(0);
+    }
+
+    /// Regression test for #605: the values lost in a timeout were shown as
+    /// applied until a look, which then set them again.
+    #[test]
+    fn values_lost_when_the_graphics_engine_stopped_are_held_back() {
+        let mut fixture = settled();
+        time_out(&mut fixture);
+
+        fixture.assert_state(&TuningState::Held, "after the timeout");
+        assert_eq!(fixture.current("core-p7-voltage"), 1050, "(core-p7-voltage on the card)");
+        let told: Vec<_> = fixture.tuning.take_events().into_iter().map(|e| e.note).collect();
+        assert_eq!(told, [HistoryNote::TuningHeld], "(history after the timeout)");
+        fixture.tuning.logged_on(fixture.now);
+        fixture.pass(180);
+        assert_eq!(fixture.current("core-p7-voltage"), 1050, "(core-p7-voltage after a sign-in)");
+
+        // It outlives the service, and the user ends it.
+        fixture.tuning.stopping();
+        fixture.assert_mark(true, "after a stop under the hold");
+        fixture.tuning.apply_again(fixture.now);
+        fixture.pass(0);
+        fixture.assert_state(&TuningState::Applied, "after the user asked again");
+        assert_eq!(fixture.current("core-p7-voltage"), 800, "(core-p7-voltage on the card)");
+    }
+
+    #[test]
+    fn a_timeout_that_left_the_values_in_place_holds_nothing() {
+        let mut fixture = settled();
+        fixture.tuner.state().graphics_timeout = Some(SystemTime::now());
+        fixture.tuning.graphics_reported(fixture.now);
+        fixture.pass(0);
+        fixture.assert_state(&TuningState::Applied, "after a timeout that changed nothing");
+
+        // That report is old news when another tool changes a value later.
+        fixture.overwrite("core-p7-voltage", 1050);
+        fixture.tuning.logged_on(fixture.now);
+        fixture.pass(0);
+        fixture.assert_state(&TuningState::Applied, "after another tool changed a value");
+        assert_eq!(fixture.current("core-p7-voltage"), 800, "(core-p7-voltage on the card)");
+    }
+
+    /// The report came after the look had read the card, so the look must not
+    /// take it for one it has judged.
+    #[test]
+    fn a_reset_during_a_look_is_judged_by_the_next_one() {
+        let mut fixture = settled();
+        fixture.tuning.look_at(fixture.now);
+        fixture.tuning.run_due(fixture.now);
+        let read_before_the_reset = fixture.tuner.outcome_of_last();
+        fixture.tuner.state().graphics_timeout = Some(SystemTime::now());
+        fixture.overwrite("core-p7-voltage", 1050);
+        fixture.tuning.graphics_reported(fixture.now);
+        fixture.tuning.finished(read_before_the_reset, fixture.now);
+        fixture.pass(0);
+        fixture.assert_state(&TuningState::Held, "after a reset during a look");
+    }
+
+    /// The driver writes a report of its own before Windows does, and a look
+    /// then would set the values again.
+    #[test]
+    fn a_report_of_something_else_starts_no_look() {
+        let mut fixture = settled();
+        let looks = fixture.count_jobs("look");
+        fixture.overwrite("core-p7-voltage", 1050);
+        fixture.tuning.graphics_reported(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.count_jobs("look"), looks, "(looks after another kind of report)");
+    }
+
+    #[test]
+    fn a_look_that_fails_after_a_timeout_is_made_again() {
+        let mut fixture = settled();
+        fixture.tuner.state().failure = Some("the driver is starting".into());
+        time_out(&mut fixture);
+        assert_eq!(fixture.tuning.next_wake(fixture.now), Some(RESET_RETRY), "(next look)");
+        fixture.pass(RESET_RETRY.as_secs());
+        fixture.assert_state(&TuningState::Held, "after the look that worked");
+    }
+
+    /// Values that were not in place before the timeout were not lost in it.
+    #[test]
+    fn a_timeout_does_not_hold_a_card_that_refused_its_values() {
+        let mut fixture = Fixture::new(vec![setting(&[("core-p7-voltage", 800)])]);
+        fixture.refuse("no");
+        fixture.pass(0);
+        time_out(&mut fixture);
+        fixture.assert_state(&TuningState::Failed { reason: "no".into() }, "after the timeout");
+        assert!(!fixture.tuning.held, "(hold): expected none for a card that refused its values");
+    }
+
+    #[test]
+    fn a_hold_after_a_timeout_is_kept_by_the_next_start() {
+        let mut fixture = settled();
+        time_out(&mut fixture);
+        fixture.tuning.stopping();
+        let mut next = Fixture::with_mark(
+            vec![setting(&[("core-p7-voltage", 800), ("power-limit", -9)])],
+            fixture.mark.clone(),
+        );
+        assert!(next.tuning.first_look_pending(next.now), "(first look): expected pending");
+        next.pass(0);
+        next.assert_state(&TuningState::Held, "at the next start");
+        assert_eq!(next.current("core-p7-voltage"), 1050, "(core-p7-voltage on the card)");
+    }
+
+    #[test]
+    fn a_report_from_before_the_start_holds_nothing() {
+        let tuner = FakeTuner::default();
+        tuner.state().backend.devices = vec![card()];
+        tuner.state().graphics_timeout = Some(SystemTime::now());
+        let (mark, now) = (FakeApplyMark::default(), Instant::now());
+        let settings = Some(vec![setting(&[("core-p7-voltage", 800)])]);
+        let tuning = Tuning::new(Box::new(tuner.clone()), Box::new(mark.clone()), settings, now);
+        let mut fixture = Fixture { tuner, mark, tuning, now };
+        fixture.pass(0);
+        fixture.assert_state(&TuningState::Applied, "at a start with an old report");
+    }
+
+    #[test]
+    fn a_graphics_report_starts_no_look_when_nothing_is_in_effect() {
+        let mut fixture = Fixture::new(vec![setting_off(&[("core-p7-voltage", 800)])]);
+        fixture.tuning.graphics_reported(fixture.now);
+        assert_eq!(fixture.tuning.next_wake(fixture.now), None, "(next look): expected none");
+    }
+
+    #[test]
+    fn a_new_report_reaches_the_queue_and_is_the_newest_file() {
+        let folder = TempDir::created("tuning", "graphics-reports");
+        let reports = folder.path().join(GRAPHICS_REPORTS);
+        assert_eq!(newest_file(&reports), None, "(folder that isn't there)");
+        std::fs::create_dir(&reports).unwrap();
+        assert_eq!(newest_file(&reports), None, "(empty folder)");
+        let queue = EventQueue::new().unwrap();
+        watch_reports(folder.path(), queue.clone());
+
+        std::fs::write(reports.join("WATCHDOG-1.dmp"), b"report").unwrap();
+        let seen =
+            crate::testing::wait_for_event(&queue, crate::testing::EVENT_PATIENCE, |event| {
+                matches!(event, Event::GraphicsReported).then_some(())
+            });
+        assert_eq!(seen, Some(()), "(queue): expected the new report");
+        assert!(newest_file(&reports).is_some(), "(folder with a report): expected its time");
     }
 
     #[test]

@@ -69,6 +69,9 @@ pub enum Event {
     },
     /// The tuner ended a job: what it reported, or why it failed.
     TuningFinished(crate::tuning::Outcome),
+    /// Windows added or removed a report of a failure it recovered from, such
+    /// as a graphics engine that stopped responding.
+    GraphicsReported,
     /// A time and language job ended.
     RegionFinished(crate::region::RegionOutcome),
     /// An `MMAgent` job ended.

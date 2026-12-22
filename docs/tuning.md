@@ -70,7 +70,7 @@ Changing anything needs the app to run as administrator.
 | Applied | Tuning is on and the device has your values. |
 | Not applied yet | Tuning is on and the device has other values right now. SysPilot is setting yours. |
 | Keeps changing | Something else keeps changing the values. SysPilot set them three times and stopped. **Apply again** starts over. |
-| Held back | SysPilot hasn't set the values, and the note says why. Either Windows didn't shut down normally after they were last set: change them, or choose **Apply again** if they weren't the cause. Or cards of one kind changed slots: see [Identical cards](#identical-cards). A card that has your values anyway says **Applied**. |
+| Held back | SysPilot hasn't set the values, and the note says why. Either Windows didn't shut down normally, or a graphics engine stopped responding, after they were last set: change them, or choose **Apply again** if they weren't the cause. Or cards of one kind changed slots: see [Identical cards](#identical-cards). A card that has your values anyway says **Applied**. |
 | Failed | The values couldn't be set; the card says why. |
 | Not found | The profile has values for a device that isn't in this PC now. They are kept until you choose **Remove**. |
 
@@ -139,6 +139,9 @@ sets the values if they differ:
 - 45 seconds and three minutes after each of those, because the driver's own
   app may set its values shortly after sign-in;
 - one minute after every time it set values;
+- when Windows reports that a graphics engine stopped responding. Values that
+  are gone then are held back, not set
+  ([If Windows stops](#if-windows-stops));
 - one, two and four minutes after a reset that failed (the reset that puts a
   card's defaults back when its setting is turned off), at most three times
   in a round.
@@ -161,8 +164,8 @@ What SysPilot does to a card on its own is a line on the History page, titled
 - **Restored**: values set again after a restart, a wake or a sign-in, or
   because something else changed them. The line says how many.
 - **Keeps changing**: SysPilot stopped setting the values, because something else
-  keeps changing them, because Windows did not shut down normally after
-  they were last set, or because cards of one kind changed slots
+  keeps changing them, because Windows did not shut down normally or a
+  graphics engine stopped responding after they were last set, or because cards of one kind changed slots
   (**Held back**). A held-back card is listed when the app
   first asks about the cards: after a start like that the service looks at
   nothing by itself.
@@ -233,6 +236,10 @@ or stop Windows. For the cases where the machine has to be restarted:
   service stops normally.
 - A service that finds the mark when it starts sets nothing. The device runs
   on the driver's defaults and its card says **Held back**.
+- The same goes for a graphics engine that stops responding. Windows resets it
+  and carries on, and the card may be back at its default clocks and voltages.
+  SysPilot sees Windows' report, looks at the card and, if values are gone,
+  holds them back.
 - Saving other values, or **Apply again**, lifts the hold.
 - A start that can't read your saved profile keeps the hold too. Whatever the
   profile asks for once it can be read is held back as well.

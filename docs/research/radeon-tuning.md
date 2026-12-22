@@ -88,9 +88,7 @@ Verified here:
   the values back because of an unexpected shutdown. Three left no line in the
   history, and why isn't known.
 - That a reset of the graphics engine (`LiveKernelEvent 141`) clears the
-  processor and memory states and leaves the power limit. The service isn't
-  told, so until it next looks at the card it goes on reporting the values as
-  applied (#605).
+  processor and memory states and leaves the power limit.
 
 One trap of session 0: the "present" flag of every output is off there,
 because it says whether the output is part of the caller's desktop. The
@@ -101,6 +99,8 @@ Not verified:
 
 - That values are gone after a restart of the driver alone, as after a driver
   update, or after every restart of the machine.
+- That the service holds the values back after such a reset (decision 105). It
+  is built to, and tested with fakes.
 - Setting a memory clock.
 - Any card other than this one, and any card that offers fan values.
 

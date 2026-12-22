@@ -3993,3 +3993,31 @@ language, so someone who reads Windows in one language with another's formats
 gets the sentence in the second. Windows Installer has no property for the
 display language. The names in the version resources ("SysPilot service") stay
 as they are: they are names, and Task Manager shows them as such.
+
+## 105. Values lost when a graphics engine stops responding are held back
+
+**Decision.** When a graphics engine stops responding, Windows resets it and
+the card can lose its clocks and voltages. The service then holds the tuning
+settings back, as after an abnormal stop of the machine, until the user saves
+values or chooses Apply again. It knows from the reports Windows writes to
+`LiveKernelReports\WATCHDOG`: a change notification on the folder has the
+devices looked at, and a report newer than the last look, with a device that
+held its values at that look and doesn't now, starts the hold. A report of
+another kind starts no look: the driver writes its own first, and a look then
+would find the values gone and set them again.
+
+**Why.** An RX 550 was back at its default clocks a day after such a reset,
+with its setting still shown as applied. An earlier one had its values set
+again half a minute later (#605). Values that are too aggressive are a common
+cause, and setting them again invites the next reset.
+
+**Alternatives.** Display event 4101 isn't logged for these resets. Looking at
+the card on a timer would wake an idle PC. Setting the values again and saying
+so keeps the tuning on, at the price above.
+
+**Not covered.** Microsoft documents the reports but not the folder as an
+interface. If it moves, or reports are turned off, the service behaves as
+before. The report doesn't say which card it is about or whose fault it was, so
+one card's reset holds every setting. A look that comes between the reset and
+the report sets the values once more. The hold shares its sentence with the one
+after an abnormal stop, which saves a protocol version and room in the service.

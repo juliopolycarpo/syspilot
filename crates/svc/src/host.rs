@@ -357,6 +357,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
                 }
             }
             Event::PowerSourceChanged => self.power_trigger(PowerTrigger::SourceChanged),
+            Event::GraphicsReported => self.tuning.graphics_reported(Instant::now()),
             Event::TuningFinished(outcome) => {
                 self.tuning_step(|tuning| tuning.finished(outcome, Instant::now()));
                 // The end of the first look is what a parked status waits for.
