@@ -898,6 +898,16 @@ fn applies_in_the_request(command: &Command) -> bool {
     )
 }
 
+/// The entry `id` of the service's catalog with its English texts, which the
+/// service doesn't send (decision 100).
+fn described_tweak(mut catalog: Catalog, id: &str) -> Result<Tweak, String> {
+    catalog.take_texts(syspilot_text::catalog::english());
+    catalog
+        .get(id)
+        .cloned()
+        .ok_or_else(|| format!("There is no tweak with the ID {id}. See `list`."))
+}
+
 /// Runs a command that talks to the service and returns what to print.
 pub fn run_client_command(instance: &Instance, command: Command) -> Result<String, String> {
     if command == Command::Sensors {
@@ -922,13 +932,9 @@ pub fn run_client_command(instance: &Instance, command: Command) -> Result<Strin
             Ok(render_list(&catalog, &states, &custom_titles, enabled_only))
         }
         Command::Show { id } => {
-            let mut catalog = client.catalog().map_err(client_problem)?;
-            catalog.take_texts(syspilot_text::catalog::english());
-            let tweak = catalog
-                .get(&id)
-                .ok_or_else(|| format!("There is no tweak with the ID {id}. See `list`."))?;
+            let tweak = described_tweak(client.catalog().map_err(client_problem)?, &id)?;
             let states = client.states().map_err(client_problem)?;
-            Ok(render_tweak(tweak, states.iter().find(|status| status.id == id)))
+            Ok(render_tweak(&tweak, states.iter().find(|status| status.id == id)))
         }
         Command::History { limit } => {
             Ok(render_history(&client.history(limit).map_err(client_problem)?))
@@ -1780,6 +1786,35 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
             "n/a"
         );
         assert_eq!(state_label(&entry("x.y", false, ActionState::Compliant), true), "ok");
+    }
+
+    /// `show` gets the catalog as the service sends it: without its texts.
+    #[test]
+    fn show_fills_in_the_texts_the_service_does_not_send() {
+        let described = syspilot_text::catalog::english();
+        let sent = described.clone().without_texts();
+        let expected = described.get("updates.defer-feature").unwrap();
+        assert_eq!(
+            sent.get(&expected.id).map(|tweak| tweak.summary.as_str()),
+            Some(""),
+            "(catalog as sent): expected no summary"
+        );
+
+        let shown = render_tweak(&described_tweak(sent.clone(), &expected.id).unwrap(), None);
+        for (field, text) in [
+            ("summary", &expected.summary),
+            ("detail", &expected.detail),
+            ("source", &expected.source),
+        ] {
+            assert!(
+                shown.contains(text.as_str()),
+                "(show, {field}): expected {text:?} | received:\n{shown}"
+            );
+        }
+        assert_eq!(
+            described_tweak(sent, "no.such-tweak"),
+            Err("There is no tweak with the ID no.such-tweak. See `list`.".to_owned())
+        );
     }
 
     #[test]
