@@ -4030,3 +4030,24 @@ before. The report doesn't say which card it is about or whose fault it was, so
 one card's reset holds every setting. A look that comes between the reset and
 the report sets the values once more. The hold shares its sentence with the one
 after an abnormal stop, which saves a protocol version and room in the service.
+
+## 106. A sensor that stops reading is told as its feature
+
+**Decision.** After three reads in a row without a value, a provider's feature
+is unavailable as `Unreadable`, with the reason. One good read clears it. The
+sensor worker sends the whole feature list again, only when which features fail
+changes, and the service shows it in place of the probe's until the worker
+ends.
+
+**Why.** The values went blank while `status` said the feature worked. Skipped
+samples aren't reads, so with the pauses after a fault the third failure is the
+sixth sample. A held bus has no pause and counts each time.
+
+**Alternatives.** A frame of keys and reasons for the service to merge needs
+more code in the service, which has little size budget left. A field on every
+`Sample` would carry the same answer each second. Keeping the reason after the
+sensors are closed would show a fault nothing can clear.
+
+**Not covered.** A new reason for a feature already failing isn't sent. Intel
+processor and Windows sensors don't track failures. A read that never returns
+ends the worker, which is another path.

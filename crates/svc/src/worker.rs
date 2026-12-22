@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use syspilot_hw::{Provider, SensorSpec};
 use syspilot_proto::frame::{read_frame, write_frame};
-use syspilot_proto::message::{DriverState, FanRuntime, FanStatus, SystemInfo};
+use syspilot_proto::message::{DriverState, FanRuntime, FanStatus, Feature, SystemInfo};
 use syspilot_proto::sensor::SensorList;
 use syspilot_proto::win::OwnedHandle;
 use syspilot_proto::worker::{
@@ -293,10 +293,23 @@ struct FanLink {
     /// The controller's last report. Empty when no worker is live, which
     /// reads as "the BIOS holds every channel".
     runtime: Vec<FanRuntime>,
+    /// The live worker's features, once a sensor's reads kept failing. `None`
+    /// means the report's stand.
+    features: Option<Vec<Feature>>,
+    /// `features` changed since the service last asked.
+    features_changed: bool,
     /// The input of the worker that is sampling, so that a plan or a sleep
     /// reaches it at once and not with the next sample. Weak: the worker
     /// owns its input, and ending it must close the pipe.
     pipe: Weak<Mutex<WorkerPipe>>,
+}
+
+impl FanLink {
+    /// Drops what the live worker said: it failed or sampling stopped.
+    fn forget_worker(&mut self) {
+        self.runtime.clear();
+        self.features_changed |= self.features.take().is_some();
+    }
 }
 
 type SharedFans = Arc<Mutex<FanLink>>;
@@ -393,7 +406,7 @@ impl Worker {
     fn probed(&mut self) -> Result<Probed, String> {
         match self.frames.recv_timeout(PROBE_TIMEOUT) {
             Ok(WorkerFrame::Probed(probed)) => Ok(*probed),
-            Ok(WorkerFrame::Sample(_) | WorkerFrame::Fans(_)) => {
+            Ok(_) => {
                 Err("(sensor worker): expected its report first | received: another frame".into())
             }
             Err(RecvTimeoutError::Timeout) => Err(format!(
@@ -411,9 +424,7 @@ impl Worker {
     fn probed_by_now(&mut self) -> Option<Option<Probed>> {
         match self.frames.try_recv() {
             Ok(WorkerFrame::Probed(probed)) => Some(Some(*probed)),
-            Ok(WorkerFrame::Sample(_) | WorkerFrame::Fans(_)) | Err(TryRecvError::Disconnected) => {
-                Some(None)
-            }
+            Ok(_) | Err(TryRecvError::Disconnected) => Some(None),
             Err(TryRecvError::Empty) => None,
         }
     }
@@ -437,6 +448,11 @@ impl Worker {
             match self.frames.recv_timeout(wait) {
                 Ok(WorkerFrame::Sample(values)) => return Some(values),
                 Ok(WorkerFrame::Fans(runtime)) => fans_of(&self.fans).runtime = runtime,
+                Ok(WorkerFrame::Features(features)) => {
+                    let mut link = fans_of(&self.fans);
+                    link.features = Some(features);
+                    link.features_changed = true;
+                }
                 Ok(WorkerFrame::Probed(_)) | Err(_) => return None,
             }
         }
@@ -583,7 +599,7 @@ impl WorkerProvider {
             None => {
                 // The worker hands the fans back when it ends; what it
                 // last reported is no longer true.
-                fans_of(&self.fans).runtime.clear();
+                fans_of(&self.fans).forget_worker();
                 (Self::down(delay), None)
             }
         }
@@ -645,8 +661,9 @@ impl Provider for WorkerProvider {
 
 impl Drop for WorkerProvider {
     fn drop(&mut self) {
-        // Sampling stopped: the worker ends and with it the controller.
-        fans_of(&self.fans).runtime.clear();
+        // Sampling stopped: the worker ends and with it the controller, and
+        // nothing is left that could see a sensor read again.
+        fans_of(&self.fans).forget_worker();
     }
 }
 
@@ -837,7 +854,15 @@ impl WorkerHardware {
 impl Hardware for WorkerHardware {
     fn driver(&mut self) -> DriverReport {
         let report = self.report();
-        DriverReport { state: report.driver.clone(), features: report.features.clone() }
+        let (state, mut features) = (report.driver.clone(), report.features.clone());
+        if let Some(read) = &fans_of(&self.fans).features {
+            features.clone_from(read);
+        }
+        DriverReport { state, features }
+    }
+
+    fn take_features_changed(&mut self) -> bool {
+        std::mem::take(&mut fans_of(&self.fans).features_changed)
     }
 
     fn report_pending(&mut self) -> bool {
@@ -1133,6 +1158,31 @@ mod tests {
         }
     }
 
+    /// Says on the first request that the processor can't be read, answers
+    /// it, and ends at the next.
+    fn fake_unreadable_worker(mut requests: impl Read, mut frames: impl Write) {
+        let mut features = fake_report().features;
+        features[0].available = false;
+        let sent = [
+            WorkerFrame::Probed(Box::new(fake_report())),
+            WorkerFrame::Features(features),
+            WorkerFrame::Sample(FAKE_VALUES.to_vec()),
+        ];
+        let mut request = [0u8; 1];
+        for frame in sent {
+            if matches!(frame, WorkerFrame::Features(_))
+                && !matches!(requests.read(&mut request), Ok(1))
+            {
+                return;
+            }
+            if write_frame(&mut frames, &frame).is_err() {
+                return;
+            }
+        }
+        // Read so that the request is taken before the pipe closes.
+        let _ = requests.read(&mut request);
+    }
+
     /// How a [`FakeSpawner`]'s workers behave.
     #[derive(Clone, Copy, PartialEq)]
     enum Behaviour {
@@ -1150,6 +1200,8 @@ mod tests {
         EndsAtOnce,
         /// Starts and never reports or ends.
         NeverReports,
+        /// See [`fake_unreadable_worker`].
+        CannotRead,
     }
 
     /// Starts fake workers over in-memory pipes.
@@ -1194,6 +1246,7 @@ mod tests {
                 | Behaviour::FailsToStart
                 | Behaviour::EndsAtOnce
                 | Behaviour::NeverReports => false,
+                Behaviour::CannotRead => false,
             };
             if self.behaviour == Behaviour::EndsAtOnce {
                 // Both far ends close: the reader finds the end of the stream.
@@ -1202,6 +1255,8 @@ mod tests {
                 let mut held = self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 held.push(Box::new(request_reader));
                 held.push(Box::new(frame_writer));
+            } else if self.behaviour == Behaviour::CannotRead {
+                std::thread::spawn(move || fake_unreadable_worker(request_reader, frame_writer));
             } else if works {
                 let ended = self.ended.clone();
                 std::thread::spawn(move || {
@@ -1275,6 +1330,33 @@ mod tests {
         assert_eq!(hardware.system_info().summary.computer, "FAKE-PC");
         assert_eq!(hardware.driver().features.len(), 1);
         assert_eq!(started.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn features_the_worker_cannot_read_stand_until_it_ends() {
+        let available = |hardware: &mut WorkerHardware| hardware.driver().features[0].available;
+        for dropped in [false, true] {
+            let (mut hardware, _started) = hardware(Behaviour::CannotRead);
+            let mut providers = hardware.providers();
+            assert!(!hardware.take_features_changed(), "(before a sample): expected no change");
+
+            providers[0].sample(&mut Vec::new());
+            assert!(
+                !available(&mut hardware),
+                "(unreadable): expected unavailable | received: available"
+            );
+            assert!(hardware.take_features_changed(), "(unreadable): expected a change");
+            assert!(!hardware.take_features_changed(), "(asked again): expected no change");
+
+            if dropped {
+                providers.clear();
+            } else {
+                providers[0].sample(&mut Vec::new());
+            }
+            let ended = if dropped { "sampling stopped" } else { "the worker failed" };
+            assert!(available(&mut hardware), "({ended}): expected the report's features");
+            assert!(hardware.take_features_changed(), "({ended}): expected a change");
+        }
     }
 
     #[test]

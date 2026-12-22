@@ -22,7 +22,9 @@ use std::fmt;
 
 use syspilot_proto::sensor::{DeviceClass, SensorKind};
 
+use crate::backoff::LASTING_FAILED_READS;
 use crate::bus::{BusError, PchReading, PchRoute, PchThermal};
+use crate::driver::CHIPSET_SENSORS;
 use crate::hub::{Provider, SensorSpec};
 
 /// Seconds between reads. The chipset warms and cools over minutes.
@@ -136,6 +138,8 @@ pub struct PchThermalProvider {
     summary: String,
     sensor: Box<dyn PchThermal>,
     last_problem: Option<PchProbeError>,
+    /// Reads in a row without a value.
+    failed_reads: u32,
 }
 
 impl PchThermalProvider {
@@ -154,6 +158,7 @@ impl PchThermalProvider {
             summary: format!("{description}, reads {celsius:.1} °C"),
             sensor,
             last_problem: None,
+            failed_reads: 0,
         })
     }
 
@@ -186,6 +191,7 @@ impl Provider for PchThermalProvider {
                 None
             }
         };
+        self.failed_reads = if value.is_some() { 0 } else { self.failed_reads.saturating_add(1) };
         out.push(value);
     }
 
@@ -199,6 +205,10 @@ impl Provider for PchThermalProvider {
 
     fn last_problem(&self) -> Option<String> {
         self.last_problem.as_ref().map(ToString::to_string)
+    }
+
+    fn failing_feature(&self) -> Option<&'static str> {
+        (self.failed_reads >= LASTING_FAILED_READS).then_some(CHIPSET_SENSORS)
     }
 }
 
@@ -321,6 +331,27 @@ mod tests {
         provider.sample(&mut values);
         assert_eq!(values, [Some(50.0), Some(50.0)], "the probe consumed the first reply");
         assert_eq!(provider.last_problem(), None);
+    }
+
+    #[test]
+    fn the_chipset_is_failing_after_three_reads_without_a_value() {
+        let timeout = BusError::from(DriverError::Timeout { function: "ioctl_read_raw".into() });
+        let mut replies = vec![Ok(0x00C8)];
+        replies.extend([Err(timeout.clone()), Err(timeout.clone()), Err(timeout), Ok(0x00CA)]);
+        let mut provider = provider(PchRoute::PciBar0, replies);
+        let mut values = Vec::new();
+        let failing: Vec<_> = (0..4)
+            .map(|_| {
+                provider.sample(&mut values);
+                provider.failing_feature()
+            })
+            .collect();
+        assert_eq!(
+            failing,
+            [None, None, Some(CHIPSET_SENSORS), None],
+            "(chipset after three timeouts and a reading): expected failing at the third only | \
+             received: {failing:?}"
+        );
     }
 
     #[test]

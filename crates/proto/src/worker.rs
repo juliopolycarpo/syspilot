@@ -85,6 +85,10 @@ pub enum WorkerFrame {
     /// What the fan controller does with each channel. Sent when something
     /// in it changed, never more than once per control step.
     Fans(Vec<FanRuntime>),
+    /// Every feature of the report again, those whose sensors keep failing to
+    /// read marked unavailable. Sent before a [`WorkerFrame::Sample`], only
+    /// when which features fail changed.
+    Features(Vec<Feature>),
 }
 
 #[cfg(test)]
@@ -108,8 +112,18 @@ mod tests {
             }],
         };
         let probed = Probed { sensors, ..Probed::nothing(DriverState::Missing) };
-        let sent =
-            [WorkerFrame::Probed(Box::new(probed)), WorkerFrame::Sample(vec![Some(12.5), None])];
+        let feature = Feature {
+            key: "board-sensors".into(),
+            title: "Motherboard fans and temperatures".into(),
+            available: false,
+            detail: "the bus is held".into(),
+            problem: Some(crate::message::FeatureProblem::Unreadable),
+        };
+        let sent = [
+            WorkerFrame::Probed(Box::new(probed)),
+            WorkerFrame::Sample(vec![Some(12.5), None]),
+            WorkerFrame::Features(vec![feature]),
+        ];
         let mut wire = Vec::new();
         for frame in &sent {
             write_frame(&mut wire, frame).unwrap();

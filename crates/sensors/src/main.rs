@@ -15,6 +15,7 @@
 #[cfg(all(test, feature = "fan-control"))]
 mod fan_fakes;
 mod fans;
+mod health;
 mod machine;
 mod worker;
 
