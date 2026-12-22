@@ -37,6 +37,7 @@
            UpgradeCode="$(UpgradeCode)"
            Scope="perMachine"
            InstallerVersion="500"
+           Codepage="1252"
            Compressed="yes">
     <SummaryInformation Description="Keeps this PC the way you set it up" />
 
@@ -45,7 +46,28 @@
          removal is early so that no file of the old version survives into
          the new one. An older package is refused. -->
     <MajorUpgrade Schedule="afterInstallInitialize"
-                  DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+                  DowngradeErrorMessage="[DOWNGRADEREFUSAL]" />
+
+    <!-- The one sentence of the package's own that a person reads, in the
+         languages the app speaks. A package has one language, and a transform
+         per language would be a lot of machinery for a sentence, so a property
+         holds the text. UserLanguageID is Windows Installer's: the language
+         of the user's regional format, not of the display. Its low ten bits
+         are the language and the rest the country. A condition can't mask
+         them, but "&gt;&lt;" says whether two numbers have a bit in common:
+         Spanish is 10 (8 and 2, none of the other 1013) and French 12 (8 and
+         4, none of the other 1011), whatever the country. -->
+    <SetProperty Action="DowngradeRefusalInEnglish" Id="DOWNGRADEREFUSAL" Before="LaunchConditions" Sequence="both"
+                 Value="A newer version of [ProductName] is already installed." />
+    <SetProperty Action="DowngradeRefusalInPortuguese" Id="DOWNGRADEREFUSAL" After="DowngradeRefusalInEnglish" Sequence="both"
+                 Value="Uma versão mais recente do [ProductName] já está instalada."
+                 Condition="UserLanguageID = 1046" />
+    <SetProperty Action="DowngradeRefusalInSpanish" Id="DOWNGRADEREFUSAL" After="DowngradeRefusalInPortuguese" Sequence="both"
+                 Value="Ya hay instalada una versión más reciente de [ProductName]."
+                 Condition="UserLanguageID &gt;&lt; 8 AND UserLanguageID &gt;&lt; 2 AND NOT (UserLanguageID &gt;&lt; 1013)" />
+    <SetProperty Action="DowngradeRefusalInFrench" Id="DOWNGRADEREFUSAL" After="DowngradeRefusalInSpanish" Sequence="both"
+                 Value="Une version plus récente de [ProductName] est déjà installée."
+                 Condition="UserLanguageID &gt;&lt; 8 AND UserLanguageID &gt;&lt; 4 AND NOT (UserLanguageID &gt;&lt; 1011)" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Icon Id="ProductIcon" SourceFile="$(Stage)\syspilot.ico" />

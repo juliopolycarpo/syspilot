@@ -170,6 +170,38 @@ function New-TestPackage([string] $version) {
     $package
 }
 
+# The sentence `$package` refuses an older version with, for a user whose
+# regional format has the language `$language` (an LCID). Windows Installer
+# opens the package without looking at what is installed (the 1), and runs the
+# actions that pick the sentence as its sequence would.
+function Get-DowngradeRefusal([string] $package, [int] $language) {
+    $call = { param($on, $name, $kind, $with) $on.GetType().InvokeMember($name, $kind, $null, $on, $with) }
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $installer.UILevel = 2
+    $session = & $call $installer 'OpenPackage' 'InvokeMethod' @($package, 1)
+    $view = $null
+    try {
+        & $call $session 'Property' 'SetProperty' @('UserLanguageID', "$language") | Out-Null
+        $database = & $call $session 'Database' 'GetProperty' @()
+        $view = & $call $database 'OpenView' 'InvokeMethod' @(
+            'SELECT `Action`, `Condition` FROM `InstallExecuteSequence` WHERE `Sequence` < 100 AND `Sequence` > 0 ORDER BY `Sequence`')
+        & $call $view 'Execute' 'InvokeMethod' @() | Out-Null
+        while ($record = & $call $view 'Fetch' 'InvokeMethod' @()) {
+            $action = & $call $record 'StringData' 'GetProperty' @(1)
+            $condition = & $call $record 'StringData' 'GetProperty' @(2)
+            # 0 is a condition that is false; 1 is true, and 2 is none.
+            if ($action -like 'DowngradeRefusal*' -and (& $call $session 'EvaluateCondition' 'InvokeMethod' @($condition)) -ne 0) {
+                & $call $session 'DoAction' 'InvokeMethod' @($action) | Out-Null
+            }
+        }
+        & $call $session 'Property' 'GetProperty' @('DOWNGRADEREFUSAL')
+    } finally {
+        foreach ($object in $view, $database, $session, $installer) {
+            if ($object) { [Runtime.InteropServices.Marshal]::ReleaseComObject($object) | Out-Null }
+        }
+    }
+}
+
 # The entries of the test instance in Installed apps.
 function Get-InstalledEntries {
     $roots = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -206,6 +238,20 @@ $app = $null
 $passed = $false
 
 try {
+    # What the package says to a user of each language when a newer version is
+    # there. The accents are spelled as codes: Windows PowerShell 5.1 reads
+    # this file in the PC's code page.
+    $portuguese = "Uma vers$([char] 0xE3)o mais recente do $instance j$([char] 0xE1) est$([char] 0xE1) instalada."
+    $spanish = "Ya hay instalada una versi$([char] 0xF3)n m$([char] 0xE1)s reciente de $instance."
+    $french = "Une version plus r$([char] 0xE9)cente de $instance est d$([char] 0xE9)j$([char] 0xE0) install$([char] 0xE9)e."
+    $english = "A newer version of $instance is already installed."
+    foreach ($case in @(
+            @(1033, $english), @(1046, $portuguese), @(2070, $english), @(1031, $english),
+            @(1034, $spanish), @(3082, $spanish), @(2058, $spanish),
+            @(1036, $french), @(3084, $french))) {
+        Assert-Same "refusal of an older package for language $($case[0])" $case[1] (Get-DowngradeRefusal $first $case[0])
+    }
+
     # 1. What the script installer of 0.1 left: its two scripts, its own
     # Installed apps entry, and files Windows Installer has no record of.
     New-Item -ItemType Directory -Force $folder | Out-Null
@@ -270,6 +316,10 @@ action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', n
     # 1603: a fatal error, which is how the package refuses to replace a
     # newer one.
     Invoke-Installer 'older-package' @('/i', "`"$first`"") 1603
+    # Whichever language this PC has, the refusal is one of the sentences and
+    # not the name of the property that holds it.
+    $said = Select-String -LiteralPath (Join-Path $logs 'older-package.log') -SimpleMatch $english, $portuguese, $spanish, $french -Quiet
+    Assert-Same 'older package refused with its sentence' $true ([bool] $said)
 
     # 3. Removal, again with the app open.
     $app = Start-Process (Join-Path $folder 'syspilot.exe') -ArgumentList '--instance', $instance -PassThru
