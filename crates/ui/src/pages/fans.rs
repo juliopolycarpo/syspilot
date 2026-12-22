@@ -10,6 +10,7 @@ use windows_reactor::*;
 
 use crate::app::{App, Page, Press};
 use crate::model::{self, Tone, Trends};
+use crate::pages::get_pawnio;
 use crate::pages::tweaks;
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT, TEXT_SUBTITLE};
 
@@ -214,17 +215,8 @@ fn channel_card(app: &App, channel: &FanChannelStatus, trends: &Trends) -> View 
 /// there is one.
 fn gate(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Option<View> {
     let gate = model::fan_gate(status, app.language)?;
-    let action: Option<View> = gate.needs_driver.then(|| {
-        Button::new()
-            .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
-            .content(app.language.pick(Text {
-                en: "Get PawnIO",
-                pt_br: "Obter o PawnIO",
-                es: "Obtener PawnIO",
-                fr: "Obtenir PawnIO",
-            }))
-            .tooltip(status.driver_url.clone())
-    });
+    let action: Option<View> =
+        gate.needs_driver.then(|| get_pawnio(app, &status.driver_url, context));
     Some(widgets::banner(gate.tone, app.palette, gate.text, action))
 }
 
@@ -253,12 +245,7 @@ fn follow_curves(app: &App, status: &ServiceStatus, context: &ViewContext<App>) 
             fr: "Ce bouton bascule montre ce que fait SysPilot. Il ne peut pas encore être modifié depuis l'application.",
         })),
         widgets::link(
-            app.language.pick(Text {
-                en: "Read the documentation",
-                pt_br: "Ler a documentação",
-                es: "Leer la documentación",
-                fr: "Lire la documentation",
-            }),
+            model::read_documentation(app.language),
             DOCS_LINK,
             app.press(Press::OpenLink(DOCS_LINK.to_owned()), context),
         ),
@@ -271,26 +258,9 @@ fn follow_curves(app: &App, status: &ServiceStatus, context: &ViewContext<App>) 
 
 /// The fans page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
-    let title = app.language.pick(Text {
-        en: "Fans",
-        pt_br: "Ventoinhas",
-        es: "Ventiladores",
-        fr: "Ventilateurs",
-    });
+    let title = Page::Fans.label(app.language);
     let Some(status) = &app.snapshot.status else {
-        return widgets::page(
-            title,
-            &model::fan_page_subtitle("", app.language),
-            [KeyedView::new(
-                "empty",
-                widgets::dim(app.language.pick(Text {
-                    en: "The service reports nothing about fans.",
-                    pt_br: "O serviço não relata nada sobre ventoinhas.",
-                    es: "El servicio no informa de nada sobre los ventiladores.",
-                    fr: "Le service ne signale rien sur les ventilateurs.",
-                })),
-            )],
-        );
+        return crate::pages::offline::loading_hardware(app.language);
     };
     let subtitle = model::fan_page_subtitle(&status.fans.board, app.language);
     let mut content = Vec::new();

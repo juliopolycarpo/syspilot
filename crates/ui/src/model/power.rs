@@ -639,23 +639,11 @@ fn power_problem_text(problem: &PowerProblem, language: Language) -> String {
             with_reason(lead, error)
         }
         PowerProblem::SwitchNotPutBack { part, error } => {
-            let part = part_name(*part, language);
-            let lead = match language {
-                Language::English => format!("SysPilot couldn't put back {part}."),
-                Language::PortugueseBrazil => format!("O SysPilot não conseguiu restaurar {part}."),
-                Language::Spanish => format!("SysPilot no pudo restaurar {part}."),
-                Language::French => format!("SysPilot n'a pas pu rétablir {part}."),
-            };
+            let lead = super::couldnt_put_back(part_name(*part, language), language);
             with_reason(lead, error)
         }
         PowerProblem::Unread { part, error } => {
-            let part = part_name(*part, language);
-            let lead = match language {
-                Language::English => format!("SysPilot couldn't read {part}."),
-                Language::PortugueseBrazil => format!("O SysPilot não conseguiu ler {part}."),
-                Language::Spanish => format!("SysPilot no pudo leer {part}."),
-                Language::French => format!("SysPilot n'a pas pu lire {part}."),
-            };
+            let lead = super::couldnt_read(part_name(*part, language), language);
             with_reason(lead, error)
         }
         PowerProblem::SettingUnread { setting, plan, error } => {

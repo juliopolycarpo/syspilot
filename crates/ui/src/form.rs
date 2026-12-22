@@ -201,100 +201,71 @@ fn slug(title: &str) -> String {
 /// `registry.key` and `received: …` for logs and tests; the user sees
 /// "Key", "Value name" and a sentence that says what to type instead.
 fn refusal(invalid: &InvalidField, language: Language) -> String {
-    match (invalid.field.as_str(), language) {
-        ("registry.key", Language::English) if invalid.expected.starts_with("no hive prefix") => {
-            "Key starts with a hive such as HKEY_LOCAL_MACHINE. Leave it out and choose the hive under Where.".to_owned()
+    let text = match invalid.field.as_str() {
+        "registry.key" if invalid.expected.starts_with("no hive prefix") => Text {
+            en: "Key starts with a hive such as HKEY_LOCAL_MACHINE. Leave it out and choose the hive under Where.",
+            pt_br: "A chave começa com um hive como HKEY_LOCAL_MACHINE. Remova-o e escolha o hive em Onde.",
+            es: "La clave empieza por un subárbol como HKEY_LOCAL_MACHINE. Quítalo y elige el subárbol en Dónde.",
+            fr: "La clé commence par une ruche comme HKEY_LOCAL_MACHINE. Retirez-la et choisissez la ruche sous Emplacement.",
+        },
+        "registry.key" => Text {
+            en: r"Key needs a path below the hive, like SOFTWARE\Vendor\Key, with no empty parts, no part longer than 255 characters and no NUL character.",
+            pt_br: r"A chave precisa de um caminho abaixo do hive, como SOFTWARE\Fabricante\Chave, sem partes vazias, sem parte com mais de 255 caracteres e sem caractere NUL.",
+            es: r"La clave necesita una ruta bajo el subárbol, como SOFTWARE\Fabricante\Clave, sin partes vacías, sin partes de más de 255 caracteres y sin el carácter NUL.",
+            fr: r"La clé doit avoir un chemin sous la ruche, comme SOFTWARE\Éditeur\Clé, sans partie vide, sans partie de plus de 255 caractères et sans caractère NUL.",
+        },
+        "registry.name" => Text {
+            en: "Value name can't contain a NUL character or be longer than 16383 characters.",
+            pt_br: "O nome do valor não pode conter caractere NUL nem ter mais de 16383 caracteres.",
+            es: "El nombre del valor no puede contener el carácter NUL ni tener más de 16383 caracteres.",
+            fr: "Le nom de la valeur ne peut pas contenir de caractère NUL ni dépasser 16383 caractères.",
+        },
+        "registry.data" => Text {
+            en: "Data can't contain a NUL character.",
+            pt_br: "Os dados não podem conter caractere NUL.",
+            es: "Los datos no pueden contener el carácter NUL.",
+            fr: "Les données ne peuvent pas contenir de caractère NUL.",
+        },
+        "service.service" => Text {
+            en: "Service name needs the service's key name, such as Spooler, not its display name. It can't be longer than 256 characters or contain a slash or backslash.",
+            pt_br: "O nome do serviço precisa ser o nome de chave do serviço, como Spooler, não o nome de exibição. Não pode ter mais de 256 caracteres nem conter barra ou barra invertida.",
+            es: "El nombre del servicio debe ser su nombre de clave, como Spooler, no su nombre para mostrar. No puede tener más de 256 caracteres ni contener una barra o una barra invertida.",
+            fr: "Le nom du service doit être son nom de clé, comme Spooler, et non son nom complet. Il ne peut pas dépasser 256 caractères ni contenir de barre oblique ou de barre oblique inverse.",
+        },
+        "command.apply.program" if invalid.expected.starts_with("arguments") => Text {
+            en: "Arguments can't contain a NUL character.",
+            pt_br: "Os argumentos não podem conter caractere NUL.",
+            es: "Los argumentos no pueden contener el carácter NUL.",
+            fr: "Les arguments ne peuvent pas contenir de caractère NUL.",
+        },
+        // Validation takes a drive or a variable as the root, and refuses
+        // network (\\server\share) paths, which are full paths too.
+        "command.apply.program" => Text {
+            en: r"Program needs a path that starts with a drive or a variable, such as C:\Windows\System32\ipconfig.exe or %SystemRoot%\System32\ipconfig.exe, with no quotation marks inside it.",
+            pt_br: r"O programa precisa de um caminho que comece com uma unidade ou variável, como C:\Windows\System32\ipconfig.exe ou %SystemRoot%\System32\ipconfig.exe, sem aspas no interior.",
+            es: r"El programa necesita una ruta que empiece por una unidad o una variable, como C:\Windows\System32\ipconfig.exe o %SystemRoot%\System32\ipconfig.exe, sin comillas dentro.",
+            fr: r"Le programme doit avoir un chemin qui commence par un lecteur ou une variable, comme C:\Windows\System32\ipconfig.exe ou %SystemRoot%\System32\ipconfig.exe, sans guillemets à l'intérieur.",
+        },
+        _ => {
+            return match language {
+                Language::English => {
+                    format!("A value in the form isn't valid: expected {}.", invalid.expected)
+                }
+                Language::PortugueseBrazil => {
+                    format!("Um valor no formulário não é válido: esperado {}.", invalid.expected)
+                }
+                Language::Spanish => format!(
+                    "Un valor del formulario no es válido: se esperaba {}.",
+                    invalid.expected
+                ),
+                Language::French => format!(
+                    "Une valeur du formulaire n'est pas valide. Attendu\u{a0}: {}.",
+                    invalid.expected
+                ),
+            };
         }
-        ("registry.key", Language::PortugueseBrazil)
-            if invalid.expected.starts_with("no hive prefix") =>
-        {
-            "A chave começa com um hive como HKEY_LOCAL_MACHINE. Remova-o e escolha o hive em Onde.".to_owned()
-        }
-        ("registry.key", Language::English) => {
-            r"Key needs a path below the hive, like SOFTWARE\Vendor\Key, with no empty parts, no part longer than 255 characters and no NUL character.".to_owned()
-        }
-        ("registry.key", Language::PortugueseBrazil) => {
-            r"A chave precisa de um caminho abaixo do hive, como SOFTWARE\Fabricante\Chave, sem partes vazias, sem parte com mais de 255 caracteres e sem caractere NUL.".to_owned()
-        }
-        ("registry.name", Language::English) => {
-            "Value name can't contain a NUL character or be longer than 16383 characters."
-                .to_owned()
-        }
-        ("registry.name", Language::PortugueseBrazil) => {
-            "O nome do valor não pode conter caractere NUL nem ter mais de 16383 caracteres."
-                .to_owned()
-        }
-        ("registry.data", Language::English) => "Data can't contain a NUL character.".to_owned(),
-        ("registry.data", Language::PortugueseBrazil) => {
-            "Os dados não podem conter caractere NUL.".to_owned()
-        }
-        ("service.service", Language::English) => "Service name needs the service's key name, such as Spooler, not its display name. It can't be longer than 256 characters or contain a slash or backslash.".to_owned(),
-        ("service.service", Language::PortugueseBrazil) => "O nome do serviço precisa ser o nome de chave do serviço, como Spooler, não o nome de exibição. Não pode ter mais de 256 caracteres nem conter barra ou barra invertida.".to_owned(),
-        ("command.apply.program", Language::English)
-            if invalid.expected.starts_with("arguments") =>
-        {
-            "Arguments can't contain a NUL character.".to_owned()
-        }
-        ("command.apply.program", Language::PortugueseBrazil)
-            if invalid.expected.starts_with("arguments") =>
-        {
-            "Os argumentos não podem conter caractere NUL.".to_owned()
-        }
-        ("command.apply.program", Language::English) => {
-            // Validation takes a drive or a variable as the root, and refuses
-            // network (\\server\share) paths, which are full paths too.
-            r"Program needs a path that starts with a drive or a variable, such as C:\Windows\System32\ipconfig.exe or %SystemRoot%\System32\ipconfig.exe, with no quotation marks inside it.".to_owned()
-        }
-        ("command.apply.program", Language::PortugueseBrazil) => {
-            r"O programa precisa de um caminho que comece com uma unidade ou variável, como C:\Windows\System32\ipconfig.exe ou %SystemRoot%\System32\ipconfig.exe, sem aspas no interior.".to_owned()
-        }
-        (_, Language::English) => {
-            format!("A value in the form isn't valid: expected {}.", invalid.expected)
-        }
-        (_, Language::PortugueseBrazil) => {
-            format!("Um valor no formulário não é válido: esperado {}.", invalid.expected)
-        }
-        ("registry.key", Language::Spanish) if invalid.expected.starts_with("no hive prefix") => {
-            "La clave empieza por un subárbol como HKEY_LOCAL_MACHINE. Quítalo y elige el subárbol en Dónde.".to_owned()
-        }
-        ("registry.key", Language::French) if invalid.expected.starts_with("no hive prefix") => {
-            "La clé commence par une ruche comme HKEY_LOCAL_MACHINE. Retirez-la et choisissez la ruche sous Emplacement.".to_owned()
-        }
-        ("registry.key", Language::Spanish) => {
-            r"La clave necesita una ruta bajo el subárbol, como SOFTWARE\Fabricante\Clave, sin partes vacías, sin partes de más de 255 caracteres y sin el carácter NUL.".to_owned()
-        }
-        ("registry.key", Language::French) => {
-            r"La clé doit avoir un chemin sous la ruche, comme SOFTWARE\Éditeur\Clé, sans partie vide, sans partie de plus de 255 caractères et sans caractère NUL.".to_owned()
-        }
-        ("registry.name", Language::Spanish) => {
-            "El nombre del valor no puede contener el carácter NUL ni tener más de 16383 caracteres.".to_owned()
-        }
-        ("registry.name", Language::French) => {
-            "Le nom de la valeur ne peut pas contenir de caractère NUL ni dépasser 16383 caractères.".to_owned()
-        }
-        ("registry.data", Language::Spanish) => "Los datos no pueden contener el carácter NUL.".to_owned(),
-        ("registry.data", Language::French) => "Les données ne peuvent pas contenir de caractère NUL.".to_owned(),
-        ("service.service", Language::Spanish) => "El nombre del servicio debe ser su nombre de clave, como Spooler, no su nombre para mostrar. No puede tener más de 256 caracteres ni contener una barra o una barra invertida.".to_owned(),
-        ("service.service", Language::French) => "Le nom du service doit être son nom de clé, comme Spooler, et non son nom complet. Il ne peut pas dépasser 256 caractères ni contenir de barre oblique ou de barre oblique inverse.".to_owned(),
-        ("command.apply.program", Language::Spanish) if invalid.expected.starts_with("arguments") => {
-            "Los argumentos no pueden contener el carácter NUL.".to_owned()
-        }
-        ("command.apply.program", Language::French) if invalid.expected.starts_with("arguments") => {
-            "Les arguments ne peuvent pas contenir de caractère NUL.".to_owned()
-        }
-        ("command.apply.program", Language::Spanish) => {
-            r"El programa necesita una ruta que empiece por una unidad o una variable, como C:\Windows\System32\ipconfig.exe o %SystemRoot%\System32\ipconfig.exe, sin comillas dentro.".to_owned()
-        }
-        ("command.apply.program", Language::French) => {
-            r"Le programme doit avoir un chemin qui commence par un lecteur ou une variable, comme C:\Windows\System32\ipconfig.exe ou %SystemRoot%\System32\ipconfig.exe, sans guillemets à l'intérieur.".to_owned()
-        }
-        (_, Language::Spanish) => {
-            format!("Un valor del formulario no es válido: se esperaba {}.", invalid.expected)
-        }
-        (_, Language::French) => {
-            format!("Une valeur du formulaire n'est pas valide. Attendu\u{a0}: {}.", invalid.expected)
-        }
-    }
+    };
+    language.pick(text).to_owned()
 }
 
 /// Parses `42` or `0x2A`.

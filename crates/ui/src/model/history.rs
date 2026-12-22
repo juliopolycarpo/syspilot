@@ -16,7 +16,7 @@ use super::region::{
 };
 use super::{
     failure_text, sentence, system_error_text, tuning_contested_text, tuning_held_moved_text,
-    tuning_held_text,
+    tuning_held_text, with_detail,
 };
 
 /// What the History page says under a line's title and badge.
@@ -393,13 +393,6 @@ fn switch_text(switch: SwitchState, language: Language) -> &'static str {
             fr: "la veille prolongée désactivée",
         },
     })
-}
-
-/// `lead`, then the technical `detail` as a sentence of its own when there
-/// is one.
-fn with_detail(lead: impl Into<String>, detail: &str) -> String {
-    let lead = lead.into();
-    if detail.is_empty() { lead } else { format!("{lead} {}", sentence(detail)) }
 }
 
 #[cfg(test)]

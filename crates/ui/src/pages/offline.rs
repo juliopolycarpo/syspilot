@@ -38,49 +38,51 @@ fn title(text: &str) -> TextBlock {
         .automation_heading_level(AutomationHeadingLevel::Level1)
 }
 
-/// The first load is under way.
-pub fn connecting(language: Language) -> View {
+/// A ring that screen readers call `ring`, over the line that says what is
+/// waited for.
+fn loading(ring: &str, line: &str) -> View {
     centred(vec![
         ProgressRing::new()
             .is_active(true)
             .width(LOADING_RING)
             .height(LOADING_RING)
             .horizontal_alignment(HorizontalAlignment::Left)
-            .automation_name(language.pick(Text {
-                en: "Connecting",
-                pt_br: "Conectando",
-                es: "Conectando",
-                fr: "Connexion",
-            }))
+            .automation_name(ring)
             .into(),
-        widgets::dim(language.pick(Text {
+        widgets::dim(line).into(),
+    ])
+}
+
+/// The first load is under way.
+pub fn connecting(language: Language) -> View {
+    loading(
+        language.pick(Text {
+            en: "Connecting",
+            pt_br: "Conectando",
+            es: "Conectando",
+            fr: "Connexion",
+        }),
+        language.pick(Text {
             en: "Connecting to the SysPilot service…",
             pt_br: "Conectando ao serviço do SysPilot…",
             es: "Conectando con el servicio de SysPilot…",
             fr: "Connexion au service SysPilot…",
-        }))
-        .into(),
-    ])
+        }),
+    )
 }
 
 /// A page that has nothing to show before the service's sensor worker has
 /// looked at the machine (decision 69). The rest of the app is shown already.
 pub fn loading_hardware(language: Language) -> View {
-    centred(vec![
-        ProgressRing::new()
-            .is_active(true)
-            .width(LOADING_RING)
-            .height(LOADING_RING)
-            .horizontal_alignment(HorizontalAlignment::Left)
-            .automation_name(language.pick(Text {
-                en: "Loading",
-                pt_br: "Carregando",
-                es: "Cargando",
-                fr: "Chargement",
-            }))
-            .into(),
-        widgets::dim(crate::model::hardware_loading(language)).into(),
-    ])
+    loading(
+        language.pick(Text {
+            en: "Loading",
+            pt_br: "Carregando",
+            es: "Cargando",
+            fr: "Chargement",
+        }),
+        crate::model::hardware_loading(language),
+    )
 }
 
 fn notice(app: &App) -> Option<View> {
@@ -163,4 +165,20 @@ pub fn failed(app: &App, failure: &Failure) -> View {
     ];
     children.extend(notice(app));
     centred(children)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loading_view_names_its_ring_and_says_what_is_waited_for() {
+        let received = loading_hardware(Language::English);
+        let expected = loading("Loading", crate::model::HARDWARE_LOADING);
+        assert!(received == expected, "(hardware loading): expected its ring and line");
+        assert!(
+            received != connecting(Language::English),
+            "(hardware loading): expected another view than the connecting one"
+        );
+    }
 }

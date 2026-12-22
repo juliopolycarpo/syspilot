@@ -93,7 +93,7 @@ pub fn question(change: &Change, l: Language) -> (String, String, &'static str) 
                 es: "¿Quitar la regla y restaurar los ajustes originales?",
                 fr: "Supprimer la règle et restaurer les paramètres initiaux ?",
             }),
-            l.pick(Text { en: "Remove", pt_br: "Remover", es: "Quitar", fr: "Supprimer" }),
+            model::remove(l),
         ),
     };
     let body = if matches!(change, Change::Remove { .. } | Change::RetryRestore { .. }) {
@@ -220,12 +220,7 @@ fn editor(app: &App, row: &ProcessRow, context: &ViewContext<App>) -> View {
                 .is_enabled(can_save)
                 .on_click(context.message(Message::SubmitProcess(keep))),
             Button::new()
-                .content(l.pick(Text {
-                    en: "Cancel",
-                    pt_br: "Cancelar",
-                    es: "Cancelar",
-                    fr: "Annuler",
-                }))
+                .content(model::cancel(l))
                 .on_click(context.message(Message::EditProcess(None))),
         ));
     items.push(KeyedView::new("scope",widgets::caption(l.pick(Text{

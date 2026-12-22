@@ -166,25 +166,11 @@ pub fn problems_text(problems: &[RegionProblem], language: UiLanguage) -> Option
 fn problem_text(problem: &RegionProblem, language: UiLanguage) -> String {
     match problem {
         RegionProblem::TimeUnread { part, error } => {
-            let part = time_part_name(*part, language);
-            let lead = match language {
-                UiLanguage::English => format!("SysPilot couldn't read {part}."),
-                UiLanguage::PortugueseBrazil => format!("O SysPilot não conseguiu ler {part}."),
-                UiLanguage::Spanish => format!("SysPilot no pudo leer {part}."),
-                UiLanguage::French => format!("SysPilot n'a pas pu lire {part}."),
-            };
+            let lead = model::couldnt_read(time_part_name(*part, language), language);
             format!("{lead} {}", model::system_error_text(error, language))
         }
         RegionProblem::TimeNotPutBack { part, error } => {
-            let part = time_part_name(*part, language);
-            let lead = match language {
-                UiLanguage::English => format!("SysPilot couldn't put back {part}."),
-                UiLanguage::PortugueseBrazil => {
-                    format!("O SysPilot não conseguiu restaurar {part}.")
-                }
-                UiLanguage::Spanish => format!("SysPilot no pudo restaurar {part}."),
-                UiLanguage::French => format!("SysPilot n'a pas pu rétablir {part}."),
-            };
+            let lead = model::couldnt_put_back(time_part_name(*part, language), language);
             format!("{lead} {}", model::system_error_text(error, language))
         }
         RegionProblem::UserUnread(error) => {
@@ -763,38 +749,13 @@ pub fn clock_text(clock: &ClockStatus, now_unix: u64, language: UiLanguage) -> S
     }
     match clock.synced_unix {
         Some(synced) => {
-            let ago = now_unix.saturating_sub(synced);
+            let ago =
+                syspilot_text::format::ago_in_sentence(language, now_unix.saturating_sub(synced));
             match language {
-                UiLanguage::English if ago < 60 => "Synced with the internet just now.".to_owned(),
-                UiLanguage::English => {
-                    format!(
-                        "Synced with the internet {} ago.",
-                        syspilot_text::format::duration(language, ago)
-                    )
-                }
-                UiLanguage::PortugueseBrazil if ago < 60 => {
-                    "Sincronizado com a internet agora mesmo.".to_owned()
-                }
-                UiLanguage::PortugueseBrazil => {
-                    format!(
-                        "Sincronizado com a internet há {}.",
-                        syspilot_text::format::duration(language, ago)
-                    )
-                }
-                UiLanguage::Spanish if ago < 60 => {
-                    "Sincronizado con internet ahora mismo.".to_owned()
-                }
-                UiLanguage::Spanish => format!(
-                    "Sincronizado con internet hace {}.",
-                    syspilot_text::format::duration(language, ago)
-                ),
-                UiLanguage::French if ago < 60 => {
-                    "Synchronisé avec Internet à l'instant.".to_owned()
-                }
-                UiLanguage::French => format!(
-                    "Synchronisé avec Internet il y a {}.",
-                    syspilot_text::format::duration(language, ago)
-                ),
+                UiLanguage::English => format!("Synced with the internet {ago}."),
+                UiLanguage::PortugueseBrazil => format!("Sincronizado com a internet {ago}."),
+                UiLanguage::Spanish => format!("Sincronizado con internet {ago}."),
+                UiLanguage::French => format!("Synchronisé avec Internet {ago}."),
             }
         }
         None => language

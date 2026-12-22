@@ -166,12 +166,7 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
                 .is_enabled(app.can_start(&Action::Reapply(row.id.clone())))
                 .on_click(app.press(Press::Reapply(row.id.clone()), context))
                 .automation_name(model::tweak_apply_again_name(&row.title, language))
-                .content(language.pick(Text {
-                    en: "Apply again",
-                    pt_br: "Aplicar novamente",
-                    es: "Volver a aplicar",
-                    fr: "Appliquer à nouveau",
-                })),
+                .content(model::apply_again(language)),
         ));
     }
     lines.push(KeyedView::new(

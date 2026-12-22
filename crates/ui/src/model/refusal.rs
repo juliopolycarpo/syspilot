@@ -8,6 +8,7 @@ use syspilot_text::format::quoted;
 use syspilot_text::{Language, Text};
 
 use crate::backend::{ConnectionProblem, Failure};
+use crate::model;
 
 /// Why a request didn't go through, as sentences in `language`.
 pub fn request_failure_text(failure: &Failure, language: Language) -> String {
@@ -337,15 +338,7 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
             },
         ),
         RefusalReason::TooManyUsers { max } => {
-            let keep = quoted(
-                language,
-                language.pick(Text {
-                    en: "Keep these settings",
-                    pt_br: "Manter estas configurações",
-                    es: "Mantener esta configuración",
-                    fr: "Conserver ces paramètres",
-                }),
-            );
+            let keep = quoted(language, model::keep_these_settings(language));
             match language {
                 Language::English => format!(
                     "SysPilot keeps the language settings of up to {max} accounts, and that many are kept already. Unchecking {keep} and checking it again starts over, but it forgets what's kept for every account."
