@@ -110,12 +110,12 @@ mod real {
     use syspilot_hw::chips::Detected;
     use syspilot_hw::driver::{Platform, SystemPlatform};
     use syspilot_hw::fan::board::BoardCatalog;
-    use syspilot_hw::fan::failsafe::OriginalStore;
-    use syspilot_hw::fan::session::FanSession;
+    use syspilot_hw::fan::layout::channel_key;
+    use syspilot_hw::fan::session::{FanSession, recorded_channel_keys};
     use syspilot_hw::fan::store::FileOriginalStore;
     use syspilot_proto::profile::FanCurve;
 
-    use crate::fans::FanAccess;
+    use crate::fans::{FanAccess, OpenError};
 
     /// Opens a fan session on the real machine. Every call asks the shipped
     /// catalog for a grant again, so nothing here can write on a board the
@@ -132,27 +132,36 @@ mod real {
             &mut self,
             curves: &[FanCurve],
             store_directory: &Path,
-        ) -> Result<Option<FanSession>, String> {
+        ) -> Result<Option<FanSession>, OpenError> {
             let catalog = BoardCatalog::shipped().map_err(|error| error.to_string())?;
             let Detected::Nuvoton { chip, .. } = &self.chip else {
                 return Err(format!(
                     "(fan control): expected a Nuvoton chip | received: {}",
                     self.chip.describe()
-                ));
+                )
+                .into());
             };
             let grant = catalog
                 .offer(&self.manufacturer, &self.product, *chip)
                 .map_err(|reason| reason.to_string())?;
+            // A store that can't be read can't say which channels wait, so
+            // every channel of the board is reported.
+            let board = || {
+                grant.board().channels().iter().map(|channel| channel_key(channel.pwm)).collect()
+            };
             let mut store = FileOriginalStore::in_directory(store_directory)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| OpenError::from_store(&error, board()))?;
+            let recorded = recorded_channel_keys(&mut store)
+                .map_err(|error| OpenError::from_store(&error, board()))?;
             // An empty plan with nothing to hand back never touches the
             // driver: no handle is opened for it.
-            if curves.iter().all(|curve| !curve.enabled)
-                && store.channels().map_err(|error| error.to_string())?.is_empty()
-            {
+            if recorded.is_empty() && curves.iter().all(|curve| !curve.enabled) {
                 return Ok(None);
             }
-            let io = self.platform.super_io().map_err(|error| error.plain())?;
+            let io = self
+                .platform
+                .super_io()
+                .map_err(|error| OpenError::from_module(&error, recorded.clone()))?;
             FanSession::start(
                 &grant,
                 &self.chip,
@@ -161,7 +170,7 @@ mod real {
                 self.platform.locks(),
                 Box::new(store),
             )
-            .map_err(|error| error.to_string())
+            .map_err(|error| OpenError::from_session(&error, recorded))
         }
     }
 }

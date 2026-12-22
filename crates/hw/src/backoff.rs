@@ -58,8 +58,9 @@ impl Backoff {
     }
 
     /// Records a failed sample: the next 1, 2, 4, ... samples are skipped,
-    /// never more than the cap.
-    fn record_failure(&mut self) {
+    /// never more than the cap. For a caller whose failure isn't a
+    /// [`BusError`]; see [`Backoff::record`] for one that is.
+    pub fn record_failure(&mut self) {
         self.failures = self.failures.saturating_add(1);
         let doubling = 1u32.checked_shl(self.failures - 1).unwrap_or(u32::MAX);
         self.skip = doubling.min(self.cap_samples);

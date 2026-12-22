@@ -2,6 +2,7 @@
 //! is replayed from a fixture, and nothing that touches a real driver.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -9,12 +10,13 @@ use syspilot_hw::bus::replay::{ReplaySuperIo, SuperIoWrite, superio_hwm_key};
 use syspilot_hw::bus::{BusKind, FakeBusLocks, Fixture, SuperIoSlot};
 use syspilot_hw::chips::Detected;
 use syspilot_hw::chips::nct67xx::Chip;
+use syspilot_hw::driver::ModuleError;
 use syspilot_hw::fan::board::BoardCatalog;
 use syspilot_hw::fan::failsafe::{ControlSnapshot, OriginalStore, StoreError};
-use syspilot_hw::fan::session::FanSession;
+use syspilot_hw::fan::session::{FanSession, recorded_channel_keys};
 use syspilot_proto::profile::{CurvePoint, FanCurve};
 
-use crate::fans::{Access, FanAccess};
+use crate::fans::{Access, FanAccess, OpenError};
 
 /// The BIOS' mode register on the replayed chip: SmartFan IV.
 pub const BIOS_MODE: u8 = 0x45;
@@ -77,6 +79,12 @@ pub struct ReplayHandles {
     directories: Arc<Mutex<Vec<String>>>,
     records: Records,
     buses: Arc<Mutex<Vec<Weak<FakeBusLocks>>>>,
+    /// Another tool holds the ISA bus: buses opened from now on start held.
+    isa_held: Arc<AtomicBool>,
+    /// The store can't be read.
+    store_unreadable: Arc<AtomicBool>,
+    /// What loading the driver module fails with, while set.
+    module_failure: Arc<Mutex<Option<ModuleError>>>,
 }
 
 impl ReplayHandles {
@@ -87,8 +95,10 @@ impl ReplayHandles {
     }
 
     /// Another monitoring tool takes the ISA bus mutex (`true`) or lets go
-    /// of it, on every bus a session opened and still holds.
+    /// of it, on every bus a session opened and still holds, and on the ones
+    /// opened from now on.
     pub fn hold_isa_bus_elsewhere(&self, held: bool) {
+        self.isa_held.store(held, Ordering::Relaxed);
         let buses: &[BusKind] = if held { &[BusKind::Isa] } else { &[] };
         for bus in locked(&self.buses).iter().filter_map(Weak::upgrade) {
             bus.set_held_by_another_program(buses);
@@ -102,6 +112,17 @@ impl ReplayHandles {
         for bus in locked(&self.buses).iter().filter_map(Weak::upgrade) {
             bus.wait_when_contended(wait);
         }
+    }
+
+    /// From now on, an open fails to load the driver module with `failure`;
+    /// `None` loads it again.
+    pub fn fail_module_load(&self, failure: Option<ModuleError>) {
+        *locked(&self.module_failure) = failure;
+    }
+
+    /// From now on, an open can't read the store (`true`) or can again.
+    pub fn fail_store(&self, unreadable: bool) {
+        self.store_unreadable.store(unreadable, Ordering::Relaxed);
     }
 
     /// The channels the store holds a saved original for.
@@ -159,10 +180,19 @@ impl FanAccess for ReplayAccess {
         &mut self,
         curves: &[FanCurve],
         store_directory: &Path,
-    ) -> Result<Option<FanSession>, String> {
+    ) -> Result<Option<FanSession>, OpenError> {
         locked(&self.handles.directories).push(store_directory.display().to_string());
         if let Some(refusal) = &self.refuse {
-            return Err(refusal.clone());
+            return Err(refusal.clone().into());
+        }
+        if self.handles.store_unreadable.load(Ordering::Relaxed) {
+            let error = StoreError("an injected read failure".into());
+            return Err(OpenError::from_store(&error, vec!["board.pwm1".into()]));
+        }
+        let recorded = recorded_channel_keys(&mut SharedStore(self.handles.records.clone()))
+            .map_err(|error| error.to_string())?;
+        if let Some(failure) = locked(&self.handles.module_failure).as_ref() {
+            return Err(OpenError::from_module(failure, recorded));
         }
         let mut fixture = Fixture::new();
         for (address, value) in [(0x102u16, self.mode), (0x109, BIOS_DUTY), (0x001, BIOS_DUTY)] {
@@ -175,7 +205,11 @@ impl FanAccess for ReplayAccess {
         locked(&self.handles.logs).push(io.write_log());
         // The bus lock stands for the open driver handle: the session's bus
         // holds it, so it lives exactly as long as something holds the bus.
-        let locks = Arc::new(FakeBusLocks::free());
+        let locks = Arc::new(if self.handles.isa_held.load(Ordering::Relaxed) {
+            FakeBusLocks::held_by_another_program(&[BusKind::Isa])
+        } else {
+            FakeBusLocks::free()
+        });
         locked(&self.handles.buses).push(Arc::downgrade(&locks));
         let catalog = BoardCatalog::parse("test", BOARD).map_err(|error| error.to_string())?;
         let grant = catalog
@@ -196,7 +230,7 @@ impl FanAccess for ReplayAccess {
             locks,
             Box::new(SharedStore(self.handles.records.clone())),
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| OpenError::from_session(&error, recorded))
     }
 }
 

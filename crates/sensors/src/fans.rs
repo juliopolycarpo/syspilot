@@ -17,7 +17,7 @@ use syspilot_proto::message::FanRuntime;
 use syspilot_proto::worker::FanPlan;
 
 #[cfg(feature = "fan-control")]
-pub use active::{Access, FanAccess, Fans};
+pub use active::{Access, FanAccess, Fans, OpenError};
 #[cfg(not(feature = "fan-control"))]
 pub use inert::{Access, Fans};
 
@@ -86,12 +86,57 @@ mod active {
     use std::collections::BTreeMap;
     use std::path::Path;
 
+    use syspilot_hw::backoff::Backoff;
+    use syspilot_hw::driver::ModuleError;
     use syspilot_hw::fan::curve::Readings;
-    use syspilot_hw::fan::session::FanSession;
+    use syspilot_hw::fan::failsafe::StoreError;
+    use syspilot_hw::fan::session::{FanSession, SessionError};
     use syspilot_proto::message::{FanPhase, FanProblem};
     use syspilot_proto::profile::FanCurve;
 
     use super::{FanPlan, FanRuntime, Instant, Sample};
+
+    /// The most control steps skipped between two tries to open a session
+    /// that failed for a reason that can pass. Every try loads a driver
+    /// module.
+    const MAXIMUM_OPEN_BACKOFF_STEPS: u32 = 32;
+
+    /// Why a session could not be opened.
+    #[derive(Debug)]
+    pub struct OpenError {
+        /// What failed, for the channels' status.
+        pub reason: String,
+        /// The channels with a stored original, which wait to be handed back:
+        /// every channel of the board when the store could not say which.
+        pub recorded_channels: Vec<String>,
+        /// The cause can go away by itself: the open is tried again.
+        pub retry: bool,
+    }
+
+    impl OpenError {
+        /// The driver module could not be loaded.
+        pub fn from_module(error: &ModuleError, recorded_channels: Vec<String>) -> Self {
+            Self { reason: error.plain(), recorded_channels, retry: error.can_pass() }
+        }
+
+        /// The store could not be read, so any of the board's channels may
+        /// be waiting.
+        pub fn from_store(error: &StoreError, board_channels: Vec<String>) -> Self {
+            Self { reason: error.to_string(), recorded_channels: board_channels, retry: true }
+        }
+
+        /// The session could not start.
+        pub fn from_session(error: &SessionError, recorded_channels: Vec<String>) -> Self {
+            Self { reason: error.to_string(), recorded_channels, retry: error.can_pass() }
+        }
+    }
+
+    /// A failure with nothing recorded known and nothing to try again.
+    impl From<String> for OpenError {
+        fn from(reason: String) -> Self {
+            Self { reason, recorded_channels: Vec::new(), retry: false }
+        }
+    }
 
     /// How a session is opened. The real one asks the shipped board catalog
     /// for a grant first; tests open one over the replay bus.
@@ -105,7 +150,7 @@ mod active {
             &mut self,
             curves: &[FanCurve],
             store_directory: &Path,
-        ) -> Result<Option<FanSession>, String>;
+        ) -> Result<Option<FanSession>, OpenError>;
     }
 
     /// What opens a session.
@@ -124,9 +169,12 @@ mod active {
         changed: bool,
         suspended: bool,
         last_step: Option<Instant>,
-        /// The newest plan that arrived while `session` was still handing
-        /// its channels back; it is opened once they are back with the BIOS.
+        /// The newest plan that isn't open yet: it waits for `session` to
+        /// hand its channels back or, with no session, for a failed open to
+        /// be tried again.
         deferred_plan: Option<FanPlan>,
+        /// Spaces the tries to open a session that failed.
+        open_backoff: Backoff,
     }
 
     /// The sensors a session's curves read: the map its controller wants and
@@ -177,6 +225,7 @@ mod active {
                 suspended: false,
                 last_step: None,
                 deferred_plan: None,
+                open_backoff: Backoff::new(MAXIMUM_OPEN_BACKOFF_STEPS),
             }
         }
 
@@ -204,6 +253,10 @@ mod active {
         /// plan right before a sample request and gives up on the worker if
         /// the sample takes longer than a fraction of a second, so this thread
         /// makes one attempt and leaves the retrying to the steps.
+        ///
+        /// A plan whose open fails for a reason that can pass (another program
+        /// holds the bus, say) waits too, and [`Fans::tick`] opens it later. A
+        /// newer plan replaces it.
         pub fn set_plan(&mut self, plan: FanPlan) {
             if let Some(old) = self.session.as_mut() {
                 let runtime = old.stop_without_waiting();
@@ -214,6 +267,13 @@ mod active {
                 }
             }
             self.session = None;
+            self.open_backoff = Backoff::new(MAXIMUM_OPEN_BACKOFF_STEPS);
+            self.open(plan);
+        }
+
+        /// Opens the session of `plan`, or keeps the plan for a later step
+        /// when the cause of a failure can pass.
+        fn open(&mut self, plan: FanPlan) {
             self.deferred_plan = None;
             self.last_step = None;
             let enabled: Vec<&FanCurve> =
@@ -243,30 +303,63 @@ mod active {
                     }
                     self.report(runtime);
                 }
-                Err(problem) => {
-                    let runtime = enabled
-                        .iter()
-                        .map(|curve| FanRuntime {
-                            channel: curve.channel.clone(),
-                            phase: FanPhase::Bios,
+                Err(OpenError { reason, recorded_channels, retry }) => {
+                    // The curves that would run and, with a curve or not, the
+                    // channels that wait to be handed back.
+                    let mut channels = recorded_channels.clone();
+                    channels.extend(
+                        enabled
+                            .iter()
+                            .map(|curve| curve.channel.clone())
+                            .filter(|channel| !recorded_channels.contains(channel)),
+                    );
+                    let runtime = channels
+                        .into_iter()
+                        .map(|channel| FanRuntime {
+                            // A crashed worker may have left a recorded channel
+                            // in manual mode, until a retry hands it back.
+                            phase: if retry && recorded_channels.contains(&channel) {
+                                FanPhase::ReleasePending
+                            } else {
+                                FanPhase::Bios
+                            },
+                            channel,
                             target_duty_pct: None,
-                            problem: Some(FanProblem::Technical(problem.clone())),
+                            problem: Some(FanProblem::Technical(reason.clone())),
                         })
                         .collect();
                     self.report(runtime);
+                    if retry {
+                        self.open_backoff.record_failure();
+                        self.deferred_plan = Some(plan);
+                    }
                 }
             }
         }
 
+        /// One step of a plan that waits to be opened. Nothing is opened while
+        /// suspended: opening a session hands recorded channels back.
+        fn retry_open(&mut self) {
+            if self.suspended || self.open_backoff.skip_this_sample() {
+                return;
+            }
+            if let Some(plan) = self.deferred_plan.take() {
+                self.open(plan);
+            }
+        }
+
         /// Whether the worker should step on its own timer when the service
-        /// is slow: yes while a session holds fans.
+        /// is slow: yes while a session holds fans or a plan waits to be opened.
         pub fn needs_steps(&self) -> bool {
-            self.session.is_some()
+            self.session.is_some() || self.deferred_plan.is_some()
         }
 
         /// One control step from `sample`.
         pub fn tick(&mut self, sample: &Sample<'_>) {
-            let Some(session) = self.session.as_mut() else { return };
+            let Some(session) = self.session.as_mut() else {
+                self.retry_open();
+                return;
+            };
             let elapsed = self.last_step.map_or(0.0, |previous| {
                 sample.at.saturating_duration_since(previous).as_secs_f64()
             });
@@ -298,6 +391,8 @@ mod active {
         pub fn resume(&mut self) {
             self.suspended = false;
             self.last_step = None;
+            // A plan that waits is tried at the first step.
+            self.open_backoff = Backoff::new(MAXIMUM_OPEN_BACKOFF_STEPS);
             if let Some(session) = self.session.as_mut() {
                 session.resume();
             }
@@ -329,6 +424,7 @@ mod active {
             BIOS_MODE, CPU, ReplayHandles, crashed_replay_access, curve, refusing_access,
             replay_access,
         };
+        use syspilot_hw::driver::Module;
 
         const DIRECTORY: &str = r"C:\data\SysPilot";
 
@@ -726,6 +822,188 @@ mod active {
                 "(refused session): expected no register written | received: {:?}",
                 handles.fan_writes()
             );
+        }
+
+        /// Steps until a `count`th open was tried, and returns how many
+        /// steps that took.
+        fn steps_until_opens(fans: &mut Fans, handles: &ReplayHandles, count: usize) -> usize {
+            for steps in 1..=100 {
+                step(fans, Some(45.0), 1);
+                if handles.directories().len() == count {
+                    return steps;
+                }
+            }
+            panic!("(open {count}): expected a try within 100 steps | received: none");
+        }
+
+        #[test]
+        fn an_open_on_a_busy_bus_is_tried_again_with_a_growing_delay_until_it_opens() {
+            let (mut fans, handles) = fans_on_replay();
+            handles.hold_isa_bus_elsewhere(true);
+            fans.set_plan(plan(vec![curve(true)]));
+            let runtime = fans.take_changes().unwrap();
+            assert_eq!(
+                (runtime[0].channel.as_str(), runtime[0].phase),
+                ("board.pwm1", FanPhase::Bios)
+            );
+            let problem = runtime[0].problem.as_ref().map(ToString::to_string);
+            assert!(
+                problem.as_deref().is_some_and(|text| text.contains("held by another program")),
+                "(busy open): expected the reason reported | received: {problem:?}"
+            );
+            assert!(fans.needs_steps(), "(busy open): expected the plan to keep stepping");
+
+            // 1, 2 and 4 steps are skipped between the tries.
+            let gaps: Vec<usize> =
+                (2..=4).map(|open| steps_until_opens(&mut fans, &handles, open)).collect();
+            assert_eq!(gaps, [2, 3, 5], "(retry delay): expected it to double");
+            assert!(fans.take_changes().is_none(), "the same failure is not reported again");
+            assert!(handles.fan_writes().is_empty(), "nothing is written while the bus is held");
+
+            handles.hold_isa_bus_elsewhere(false);
+            steps_until_opens(&mut fans, &handles, 5);
+            step(&mut fans, Some(45.0), 3);
+            let runtime = fans.take_changes().unwrap();
+            assert_eq!(
+                (runtime[0].phase, runtime[0].problem.clone()),
+                (FanPhase::Manual, None),
+                "(bus free again): expected the curve followed | received: {runtime:?}"
+            );
+        }
+
+        #[test]
+        fn a_busy_bus_is_reported_and_retried_with_no_curve_enabled() {
+            for curves in [Vec::new(), vec![curve(false)]] {
+                let (mut fans, handles) = crashed_fans();
+                handles.hold_isa_bus_elsewhere(true);
+                fans.set_plan(plan(curves));
+                let runtime = fans.take_changes().unwrap_or_default();
+                assert!(
+                    runtime.len() == 1
+                        && runtime[0].channel == "board.pwm1"
+                        && runtime[0].problem.is_some(),
+                    "(busy open with no curve): expected pwm1 reported with the reason | \
+                     received: {runtime:?}"
+                );
+                assert!(fans.needs_steps());
+
+                handles.hold_isa_bus_elsewhere(false);
+                step(&mut fans, None, 2);
+                assert_eq!(
+                    handles.fan_writes().last(),
+                    Some(&(0x102, BIOS_MODE)),
+                    "(retry with no curve): expected the channel handed back | received: {:?}",
+                    handles.fan_writes()
+                );
+                assert_eq!(fans.take_changes(), Some(pwm1_in(FanPhase::Bios)));
+                assert!(!fans.needs_steps(), "nothing is left to step");
+            }
+        }
+
+        #[test]
+        fn a_module_that_cannot_be_loaded_reports_the_recorded_channel_with_no_curve() {
+            let module = Module::LpcIo;
+            for (failure, retried) in [
+                (ModuleError::Failed { module, reason: "the driver is stopping".into() }, true),
+                (ModuleError::FileMissing { module }, false),
+            ] {
+                for curves in [Vec::new(), vec![curve(true)]] {
+                    let (mut fans, handles) = crashed_fans();
+                    handles.fail_module_load(Some(failure.clone()));
+                    fans.set_plan(plan(curves));
+                    let runtime = fans.take_changes().unwrap_or_default();
+                    let phase = if retried { FanPhase::ReleasePending } else { FanPhase::Bios };
+                    assert_eq!(
+                        runtime.first().map(|entry| entry.phase),
+                        Some(phase),
+                        "({failure:?}): expected the phase of a recorded channel"
+                    );
+                    assert!(
+                        runtime.len() == 1
+                            && runtime[0].channel == "board.pwm1"
+                            && runtime[0].problem.as_ref().map(ToString::to_string)
+                                == Some(failure.plain()),
+                        "({failure:?}): expected pwm1 reported once with the reason | received: \
+                         {runtime:?}"
+                    );
+                    assert_eq!(fans.needs_steps(), retried, "({failure:?}): retried?");
+
+                    handles.fail_module_load(None);
+                    step(&mut fans, None, 2);
+                    assert_eq!(
+                        handles.stored_channels().is_empty(),
+                        retried,
+                        "({failure:?}): expected the channel handed back only after a retry"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn an_unreadable_store_is_reported_with_no_curve_and_tried_again() {
+            let (mut fans, handles) = crashed_fans();
+            handles.fail_store(true);
+            fans.set_plan(plan(Vec::new()));
+            let runtime = fans.take_changes().unwrap_or_default();
+            assert!(
+                runtime.len() == 1
+                    && runtime[0].phase == FanPhase::ReleasePending
+                    && runtime[0].problem.is_some(),
+                "(unreadable store): expected the board's channel reported as waiting | received: \
+                 {runtime:?}"
+            );
+            assert!(fans.needs_steps(), "(unreadable store): expected a retry");
+
+            handles.fail_store(false);
+            step(&mut fans, None, 2);
+            assert!(
+                handles.stored_channels().is_empty(),
+                "(store readable again): expected the channel handed back"
+            );
+        }
+
+        #[test]
+        fn a_newer_plan_replaces_the_one_that_waits_and_is_tried_at_once() {
+            let (mut fans, handles) = fans_on_replay();
+            handles.hold_isa_bus_elsewhere(true);
+            fans.set_plan(plan(vec![curve(true)]));
+            step(&mut fans, Some(45.0), 6);
+            let tries = handles.directories().len();
+            fans.set_plan(plan(Vec::new()));
+            assert_eq!(handles.directories().len(), tries + 1, "the new plan was tried at once");
+            assert!(!fans.needs_steps(), "(plan with nothing to do): expected the old one gone");
+            assert_eq!(fans.take_changes(), Some(Vec::new()));
+        }
+
+        #[test]
+        fn nothing_is_opened_while_suspended_and_a_resume_tries_at_the_first_step() {
+            let (mut fans, handles) = crashed_fans();
+            handles.hold_isa_bus_elsewhere(true);
+            fans.set_plan(plan(vec![curve(true)]));
+            step(&mut fans, Some(45.0), 6);
+            fans.suspend();
+            handles.hold_isa_bus_elsewhere(false);
+            let tries = handles.directories().len();
+            step(&mut fans, Some(45.0), 40);
+            assert_eq!(handles.directories().len(), tries, "(suspended): expected no open");
+            assert!(handles.fan_writes().is_empty(), "(suspended): expected nothing written");
+
+            fans.resume();
+            step(&mut fans, Some(45.0), 1);
+            assert_eq!(handles.directories().len(), tries + 1, "(resume): expected a try at once");
+            assert!(fans.needs_steps());
+        }
+
+        #[test]
+        fn a_stop_drops_a_plan_that_waits_for_the_bus() {
+            let (mut fans, handles) = fans_on_replay();
+            handles.hold_isa_bus_elsewhere(true);
+            fans.set_plan(plan(vec![curve(true)]));
+            fans.stop();
+            assert!(!fans.needs_steps());
+            handles.hold_isa_bus_elsewhere(false);
+            step(&mut fans, Some(45.0), 3);
+            assert_eq!(handles.directories().len(), 1, "(stopped): expected no further open");
         }
 
         #[test]
