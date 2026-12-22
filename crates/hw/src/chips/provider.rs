@@ -95,10 +95,10 @@ impl SuperIoProvider {
             Detected::Nuvoton { slot, chip, base, .. } => {
                 (*slot, Unlock::WinbondNuvoton, Box::new(Nct67xx::new(*chip, *base)))
             }
-            Detected::Ite { slot, chip, version, base, avcc_on_vin3 } => (
+            Detected::Ite { slot, chip, version, base, avcc_routed } => (
                 *slot,
                 Unlock::Ite,
-                Box::new(It87xx::new(*chip, *version, *base).with_avcc_on_vin3(*avcc_on_vin3)),
+                Box::new(It87xx::new(*chip, *version, *base).with_avcc_routed(*avcc_routed)),
             ),
             Detected::Unsupported { .. } => {
                 return Err(ProviderError::Unsupported { description: detected.describe() });
@@ -603,7 +603,7 @@ mod tests {
             chip: it87xx::Chip::It8686E,
             version: 5,
             base: 0x0290,
-            avcc_on_vin3: false,
+            avcc_routed: false,
         };
         let io = ReplaySuperIo::new(fixture);
         let log = io.write_log();
