@@ -5,8 +5,9 @@
 #
 # The policy pages' field "Applies to a profile that is signed in with a
 # Microsoft account" isn't repeated here: on Edge 158, on a PC that isn't
-# managed, every policy below showed OK on edge://policy in a profile signed in
-# with a Microsoft account, including those whose page says no.
+# managed, every policy that was an entry on 2026-11-29 showed OK on
+# edge://policy in a profile signed in with a Microsoft account, including
+# those whose page says no. The ones added since weren't checked that way.
 
 # --- Sync and sign-in -------------------------------------------------------
 
@@ -107,6 +108,156 @@ source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/configu
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "ConfigureDoNotTrack", data = { dword = 1 } }
 
+[[tweak]]
+id = "edge.third-party-cookies"
+title = "Block third-party cookies in Edge"
+summary = "Sites you visit can't let other companies store cookies in Edge to recognize you elsewhere."
+detail = '''Sets the BlockThirdPartyCookies policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\BlockThirdPartyCookies (REG_DWORD), to 1: page elements from another domain than the one in the address bar can't set cookies. Not configured, they can, and the user can change it. The policy doesn't apply in InPrivate, where they are blocked by default. Edge 77 and later, applied without a restart.'''
+level = "advanced"
+category = "edge"
+section = "Tracking prevention"
+side-effects = "Some sites can't sign you in through another site, or show parts that come from one."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/blockthirdpartycookies"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "BlockThirdPartyCookies", data = { dword = 1 } }
+
+# --- Connections and protection ---------------------------------------------
+
+[[tweak]]
+id = "edge.enhanced-security"
+title = "Enhanced security in Edge"
+summary = "Decides on which sites Edge uses extra protection against attacks that exploit the browser."
+detail = '''Sets the EnhanceSecurityMode policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\EnhanceSecurityMode (REG_DWORD), to 1 (balanced mode) or 2 (strict mode). 0 is standard mode, and 3, basic mode, no longer works since Edge 116. Not configured, the user decides. Sites that use WebAssembly aren't supported on 32-bit systems with this on. Edge 98 and later, applied without a restart.'''
+level = "advanced"
+category = "edge"
+section = "Connections and protection"
+direction = "hardens"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/enhancesecuritymode"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "EnhanceSecurityMode", data = { dword = 1 } }
+
+[[tweak.choice]]
+key = "balanced"
+label = "Balanced"
+effect = "Edge adds the protection on sites you don't visit often. A few of them might not work."
+values = [1]
+
+[[tweak.choice]]
+key = "strict"
+label = "Strict"
+effect = "Edge adds the protection on all sites. Parts of some sites might not work."
+values = [2]
+
+[[tweak]]
+id = "edge.https-only"
+title = "Always use secure connections in Edge"
+summary = "Edge tries to open every site over HTTPS, so others on the network can't read or change what you see."
+detail = '''Sets the HttpsOnlyMode policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\HttpsOnlyMode (REG_SZ), to force_balanced_enabled: HTTPS-Only Mode is on in balanced mode. force_enabled turns it on in strict mode, disallowed turns it off and allowed leaves it to the user, as does a value that the version of Edge doesn't know. Edge 140 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Connections and protection"
+direction = "hardens"
+side-effects = "Edge may ask before it opens a site that has no secure connection. If you chose strict mode in Edge, this replaces it with balanced mode."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/httpsonlymode"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "HttpsOnlyMode", data = { sz = "force_balanced_enabled" } }
+
+[[tweak]]
+id = "edge.secure-dns"
+title = "Use secure DNS in Edge when it's available"
+summary = "Edge encrypts its lookups of site addresses if your DNS provider supports it, and falls back to normal ones if not."
+detail = '''Sets the DnsOverHttpsMode policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\DnsOverHttpsMode (REG_SZ), to automatic: DNS-over-HTTPS queries go first if a server for them is available, and Edge falls back to insecure ones on error. off turns it off, and secure fails instead of falling back, which can leave a PC without any site. Microsoft states that on managed devices without this policy, no DNS-over-HTTPS queries are sent. Edge 83 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Connections and protection"
+side-effects = "If you set Edge to use only secure DNS, it can now fall back to normal lookups."
+direction = "hardens"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/dnsoverhttpsmode"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "DnsOverHttpsMode", data = { sz = "automatic" } }
+
+# --- Site permissions -------------------------------------------------------
+
+[[tweak]]
+id = "edge.site-notifications"
+title = "Site notifications in Edge"
+summary = "Decides whether sites can show notifications on your desktop."
+detail = '''Sets the DefaultNotificationsSetting policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\DefaultNotificationsSetting (REG_DWORD), to 2 (no site can show desktop notifications) or 3 (ask every time a site wants to). 1 allows them for all sites. Not configured, the user can change it. Edge 77 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Site permissions"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/defaultnotificationssetting"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "DefaultNotificationsSetting", data = { dword = 2 } }
+
+[[tweak.choice]]
+key = "block"
+label = "Blocked"
+effect = "No site can show notifications or ask to."
+values = [2]
+
+[[tweak.choice]]
+key = "ask"
+label = "Ask each time"
+effect = "Each site has to ask you first."
+values = [3]
+
+[[tweak]]
+id = "edge.site-location"
+title = "Location access for sites in Edge"
+summary = "Decides whether sites can find out where you are."
+detail = '''Sets the DefaultGeolocationSetting policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\DefaultGeolocationSetting (REG_DWORD), to 2 (no site can track the physical location) or 3 (ask whenever a site wants to). 1 allows all sites. Not configured, Edge asks and the user can change it. Edge 77 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Site permissions"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/defaultgeolocationsetting"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "DefaultGeolocationSetting", data = { dword = 2 } }
+
+[[tweak.choice]]
+key = "block"
+label = "Blocked"
+effect = "No site can get your location, so maps and store finders can't center on you."
+values = [2]
+
+[[tweak.choice]]
+key = "ask"
+label = "Ask each time"
+effect = "Each site has to ask you first."
+values = [3]
+
+[[tweak]]
+id = "edge.media-autoplay"
+title = "Videos that play by themselves in Edge"
+summary = "Decides whether video and sound on sites can start without a click."
+detail = '''Sets the AutoplayAllowed policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\AutoplayAllowed (REG_DWORD), to 0 (limit) or 1 (allow). With 0, media plays by itself only on pages where you often play media or that have an active call; in Edge 146 and 147 it was blocked everywhere. With 1, all sites can play media by themselves. Either way the user can't change it. Edge 78 and later, applied without a restart, to tabs opened afterwards.'''
+level = "simple"
+category = "edge"
+section = "Site permissions"
+side-effects = "Tabs that are already open change only after you close and reopen them."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/autoplayallowed"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "AutoplayAllowed", data = { dword = 0 } }
+
+[[tweak.choice]]
+key = "limit"
+label = "Limited"
+effect = "Media starts by itself only on sites where you often play it."
+values = [0]
+
+[[tweak.choice]]
+key = "allow"
+label = "Allowed"
+effect = "Media can start by itself on every site."
+values = [1]
+
 # --- Copilot and sidebar ----------------------------------------------------
 
 [[tweak]]
@@ -159,6 +310,101 @@ source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/copilot
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "CopilotCoworkToolActionsEnabled", data = { dword = 0 } }
+
+# --- AI features ------------------------------------------------------------
+
+[[tweak]]
+id = "edge.local-ai-model"
+title = "Stop Edge from downloading its AI model"
+summary = "Edge doesn't keep an AI model on your disk, and deletes the one it already downloaded."
+detail = '''Sets the GenAILocalFoundationalModelSettings policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\GenAILocalFoundationalModelSettings (REG_DWORD), to 1: Edge doesn't download its foundational AI model for use on the PC, and deletes the one it has. 0 or not configured, it downloads it. Edge 132 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "AI features"
+side-effects = "Features of Edge and of sites that use the model on your PC stop working."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/genailocalfoundationalmodelsettings"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "GenAILocalFoundationalModelSettings", data = { dword = 1 } }
+
+[[tweak]]
+id = "edge.built-in-ai-apis"
+title = "Stop sites from using the AI built into Edge"
+summary = "Sites can't use Edge's AI, for example to write or summarize text."
+detail = '''Sets the BuiltInAIAPIsEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\BuiltInAIAPIsEnabled (REG_DWORD), to 0: pages can't use the AI APIs built into Edge, which then return an error. Not configured, they can. Edge 138 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "AI features"
+side-effects = "Features of sites that need this AI stop working."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/builtinaiapisenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "BuiltInAIAPIsEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.ai-history-search"
+title = "Turn off AI search in Edge's history"
+summary = "Searching your history finds only the exact words you type."
+detail = '''Sets the EdgeHistoryAISearchEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\EdgeHistoryAISearchEnabled (REG_DWORD), to 0: a search of the browsing history finds exact matches only. Not configured, it also finds synonyms, phrases and small spelling errors. Edge 138 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "AI features"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/edgehistoryaisearchenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "EdgeHistoryAISearchEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.tab-organization"
+title = "Stop Edge from sending your tabs to name tab groups"
+summary = "Edge no longer sends the addresses and titles of your tabs to Microsoft to suggest groups and their names."
+detail = '''Sets the TabServicesEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\TabServicesEnabled (REG_DWORD), to 0: no data goes to the tab organization service. Not configured, Edge sends it the addresses, titles and groups of tabs when you create a group or use Group Similar Tabs. Edge 113 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "AI features"
+side-effects = "Edge no longer suggests names for tab groups, and some options for grouping similar tabs are gone."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/tabservicesenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "TabServicesEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.ai-themes"
+title = "Turn off AI-generated themes in Edge"
+summary = "Edge no longer offers to make themes with AI."
+detail = '''Sets the AIGenThemesEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\AIGenThemesEnabled (REG_DWORD), to 0: themes generated with DALL-E are off. Not configured, they are on. Edge 122 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "AI features"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/aigenthemesenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "AIGenThemesEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.remix"
+title = "Remix in Edge"
+summary = "Decides whether Edge has Remix and its toolbar button."
+detail = '''Sets the RemixAvailability policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\RemixAvailability (REG_DWORD), to 0 (Remix is unavailable) or 1 (Remix is available and pinned to the toolbar, and users can't remove it). Not configured, users choose whether it's pinned. Edge 158 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "AI features"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/remixavailability"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "RemixAvailability", data = { dword = 0 } }
+
+[[tweak.choice]]
+key = "off"
+label = "Off"
+effect = "Remix is gone from the toolbar and can't be opened."
+values = [0]
+
+[[tweak.choice]]
+key = "pinned"
+label = "Pinned to the toolbar"
+effect = "Remix is always in the toolbar."
+values = [1]
 
 # --- Bars and new tab page --------------------------------------------------
 
@@ -240,6 +486,74 @@ source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/newtabp
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "NewTabPageQuickLinksEnabled", data = { dword = 0 } }
 
+# --- Prompts and menus ------------------------------------------------------
+
+[[tweak]]
+id = "edge.default-browser-prompts"
+title = "Stop Edge from asking to be the default browser"
+summary = "Edge no longer asks you to make it your default browser, or Bing your search engine."
+detail = '''Sets the DefaultBrowserSettingsCampaignEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\DefaultBrowserSettingsCampaignEnabled (REG_DWORD), to 0: Edge doesn't prompt to become the default browser or to make Bing the default search engine. Not configured, it does when they aren't. Edge 113 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Prompts and menus"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/defaultbrowsersettingscampaignenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "DefaultBrowserSettingsCampaignEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.pdf-prompts"
+title = "Stop Edge from asking to open your PDF files"
+summary = "Edge no longer suggests itself as the default app for PDF files."
+detail = '''Sets the ShowPDFDefaultRecommendationsEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\ShowPDFDefaultRecommendationsEnabled (REG_DWORD), to 0: Edge doesn't recommend itself as the default PDF reader. Not configured, it does. Edge 93 and later, applied when Edge is opened again.'''
+level = "simple"
+category = "edge"
+section = "Prompts and menus"
+side-effects = "Takes effect when Edge is opened again."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/showpdfdefaultrecommendationsenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "ShowPDFDefaultRecommendationsEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.acrobat-button"
+title = "Hide the Acrobat button in Edge's PDF reader"
+summary = "The PDF reader no longer has a button that offers an Adobe subscription."
+detail = '''Sets the ShowAcrobatSubscriptionButton policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\ShowAcrobatSubscriptionButton (REG_DWORD), to 0: the PDF viewer shows no button that offers a paid Adobe subscription. Not configured, it does. Edge 111 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Prompts and menus"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/showacrobatsubscriptionbutton"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "ShowAcrobatSubscriptionButton", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.selection-menu"
+title = "Turn off the menu on selected text in Edge"
+summary = "Selecting text on a page no longer opens a small menu. Right-click still works."
+detail = '''Sets the QuickSearchShowMiniMenu policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\QuickSearchShowMiniMenu (REG_DWORD), to 0: no mini menu appears when text on a site or in a PDF is selected. Not configured, it does. Edge 104 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Prompts and menus"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/quicksearchshowminimenu"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "QuickSearchShowMiniMenu", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.ask-before-close"
+title = "Ask before closing several tabs in Edge"
+summary = "Edge asks you to confirm before it closes a window with more than one tab."
+detail = '''Sets the AskBeforeCloseEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\AskBeforeCloseEnabled (REG_DWORD), to 1: Edge asks for confirmation before it closes a window with several tabs. 0 or not configured, the window closes at once. Edge 104 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Prompts and menus"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/askbeforecloseenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "AskBeforeCloseEnabled", data = { dword = 1 } }
+
 # --- Search -----------------------------------------------------------------
 #
 # The policies that pick the default search engine (DefaultSearchProvider*)
@@ -258,6 +572,20 @@ source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/searchs
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "SearchSuggestEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.trending-suggestions"
+title = "Turn off trending searches in Edge's address bar"
+summary = "Edge no longer lists what's trending on Bing when you select the address bar."
+detail = '''Sets the AddressBarTrendingSuggestEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\AddressBarTrendingSuggestEnabled (REG_DWORD), to 0: no Bing trending suggestions appear when you select the address bar on a new tab page. Not configured, they do. Edge 135 and later, applied when Edge is opened again.'''
+level = "simple"
+category = "edge"
+section = "Search"
+side-effects = "Takes effect when Edge is opened again."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/addressbartrendingsuggestenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "AddressBarTrendingSuggestEnabled", data = { dword = 0 } }
 
 [[tweak]]
 id = "edge.error-page-suggestions"
@@ -300,6 +628,19 @@ source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/persona
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "PersonalizationReportingEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.windows-search-sharing"
+title = "Keep Edge's browsing data out of Windows Search"
+summary = "Windows Search no longer finds pages from Edge's history and favorites."
+detail = '''Sets the LocalBrowserDataShareEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\LocalBrowserDataShareEnabled (REG_DWORD), to 0: Edge shares no browsing data with the Windows Indexer and removes what it shared. Not configured, it shares it. Edge 93 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Privacy"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/localbrowserdatashareenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "LocalBrowserDataShareEnabled", data = { dword = 0 } }
 
 [[tweak]]
 id = "edge.feedback"
@@ -432,6 +773,32 @@ label = "Closes fully"
 effect = "Extensions and apps stop when you close the last window. Edge itself may start again in the background if startup boost is on."
 values = [0]
 
+[[tweak]]
+id = "edge.open-at-startup"
+title = "Open Edge when Windows starts"
+summary = "Decides whether an Edge window opens by itself when Windows starts."
+detail = '''Sets the LaunchEdgeOnWindowsStartupEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\LaunchEdgeOnWindowsStartupEnabled (REG_DWORD), to 0 (Edge never opens by itself when Windows starts) or 1 (it opens). Not configured, it doesn't open by default, but a banner now and then offers to turn it on. Edge 153 and later, applied when Edge is opened again.'''
+level = "simple"
+category = "edge"
+section = "System"
+side-effects = "Takes effect when Edge is opened again."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/launchedgeonwindowsstartupenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "LaunchEdgeOnWindowsStartupEnabled", data = { dword = 0 } }
+
+[[tweak.choice]]
+key = "off"
+label = "Never"
+effect = "Edge doesn't open by itself and doesn't offer to."
+values = [0]
+
+[[tweak.choice]]
+key = "on"
+label = "Always"
+effect = "Edge opens its window each time Windows starts."
+values = [1]
+
 # --- Performance ------------------------------------------------------------
 
 [[tweak]]
@@ -458,6 +825,88 @@ key = "off"
 label = "Off"
 effect = "Tabs stay awake. Edge may still put some to sleep when the PC runs low on memory."
 values = [0]
+
+[[tweak]]
+id = "edge.sleeping-tabs-timeout"
+title = "When Edge puts tabs to sleep"
+summary = "Decides how long a tab in the background is unused before Edge puts it to sleep."
+detail = '''Sets the SleepingTabsTimeout policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\SleepingTabsTimeout (REG_DWORD), to the seconds a background tab is inactive before it's put to sleep: 300, 900 (Edge's default), 1800, 3600 or 10800. The page also lists 30, 7200, 21600 and 43200. Energy saver can put tabs to sleep sooner. The policy works only while sleeping tabs are on. Not configured, the user can choose. Edge 88 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Performance"
+side-effects = "No effect while sleeping tabs are off. While Edge's energy saver is active, tabs can sleep sooner."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/sleepingtabstimeout"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "SleepingTabsTimeout", data = { dword = 900 } }
+
+[[tweak.choice]]
+key = "5-minutes"
+label = "After 5 minutes"
+effect = "Tabs sleep after 5 minutes without use."
+values = [300]
+
+[[tweak.choice]]
+key = "15-minutes"
+label = "After 15 minutes"
+effect = "Tabs sleep after 15 minutes without use."
+values = [900]
+
+[[tweak.choice]]
+key = "30-minutes"
+label = "After 30 minutes"
+effect = "Tabs sleep after 30 minutes without use."
+values = [1800]
+
+[[tweak.choice]]
+key = "1-hour"
+label = "After 1 hour"
+effect = "Tabs sleep after 1 hour without use."
+values = [3600]
+
+[[tweak.choice]]
+key = "3-hours"
+label = "After 3 hours"
+effect = "Tabs sleep after 3 hours without use."
+values = [10800]
+
+[[tweak]]
+id = "edge.memory-limit"
+title = "Memory limit for Edge"
+summary = "Decides how much memory Edge aims to stay under by unloading tabs you aren't using."
+detail = '''Sets the TotalMemoryLimitMb policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\TotalMemoryLimitMb (REG_DWORD), to the memory in MB that one Edge instance can use before it starts to discard tabs: 2048, 4096, 8192 or 16384. Microsoft states that Edge isn't guaranteed to stay under the limit and that anything below 1024 counts as 1024. Not configured, Edge saves memory only when the PC runs low on it. Edge 80 and later, applied without a restart.'''
+level = "advanced"
+category = "edge"
+section = "Performance"
+side-effects = "Edge can still go over the limit. A tab it unloaded loads again when you go back to it."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/totalmemorylimitmb"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "TotalMemoryLimitMb", data = { dword = 4096 } }
+
+[[tweak.choice]]
+key = "2-gb"
+label = "2 GB"
+effect = "Edge starts to unload tabs when it uses more than 2 GB."
+values = [2048]
+
+[[tweak.choice]]
+key = "4-gb"
+label = "4 GB"
+effect = "Edge starts to unload tabs when it uses more than 4 GB."
+values = [4096]
+
+[[tweak.choice]]
+key = "8-gb"
+label = "8 GB"
+effect = "Edge starts to unload tabs when it uses more than 8 GB."
+values = [8192]
+
+[[tweak.choice]]
+key = "16-gb"
+label = "16 GB"
+effect = "Edge starts to unload tabs when it uses more than 16 GB."
+values = [16384]
 
 [[tweak]]
 id = "edge.efficiency-mode"
