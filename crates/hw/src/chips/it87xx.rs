@@ -2015,4 +2015,95 @@ mod tests {
     fn the_chip_names_itself() {
         assert_eq!(It87xx::new(Chip::It87952E, 0, BASE).name(), "IT87952E");
     }
+
+    /// The registers `chip` selects, in order, during discovery and during
+    /// one later pass. A monitor write other than an index fails the test.
+    fn register_sequences(mut chip: It87xx, overrides: &[(u8, u8)]) -> (Vec<u8>, Vec<u8>) {
+        let mut io = replay(&registers(overrides));
+        let log = io.write_log();
+        let indices = || {
+            log.lock()
+                .unwrap()
+                .drain(..)
+                .map(|write| match write {
+                    SuperIoWrite::HwmIndex { index, .. } => index,
+                    other => panic!("(it87xx pass): expected an index write | received: {other:?}"),
+                })
+                .collect::<Vec<u8>>()
+        };
+        log.lock().unwrap().clear();
+        chip.discover(&mut io).unwrap();
+        let discovery = indices();
+        chip.read(&mut io).unwrap();
+        (discovery, indices())
+    }
+
+    #[test]
+    fn a_chip_with_shared_inputs_is_read_in_this_register_order() {
+        let (discovery, pass) = register_sequences(
+            It87xx::new(Chip::It8686E, 0, BASE),
+            &[
+                // 0x2C is a temperature, 0x2D a voltage, 0x2E nothing.
+                (SHARED_INPUT_SELECT, 0b00_01_10),
+                // Fans 4 and 5 count with 16 bits, fan 6 does not.
+                (0x0C, 0b0011_0000),
+                (0x29, 40),
+                (0x2C, 50),
+                (0x21, 80),
+                (0x2D, 90),
+                (0x0D, 0x58),
+                (0x18, 0x02),
+                (0x80, 0x58),
+                (0x81, 0x02),
+                // Control 2 is in automatic mode.
+                (0x16, 0x80),
+            ],
+        );
+        assert_eq!(
+            discovery,
+            [
+                0x0C, 0x77, // fan enables, shared select
+                0x29, 0x2A, 0x2B, 0x2C, // temperatures
+                0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, // voltages
+                0x0D, 0x18, 0x0E, 0x19, 0x0F, 0x1A, 0x80, 0x81, 0x82, 0x83, // fans
+                0x15, 0x63, 0x16, 0x17, 0x73, 0x7F, 0x7B, 0xA7, 0xA3, // duty
+            ]
+        );
+        assert_eq!(
+            pass,
+            [
+                0x29, 0x2C, 0x21, 0x2D, 0x0D, 0x18, 0x80, 0x81, 0x15, 0x63, 0x17, 0x73, 0x7F, 0x7B,
+                0xA7, 0xA3
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chip_with_8_bit_fans_is_read_in_this_register_order() {
+        // Fan 1 has no tachometer, so a later pass reads the divisor register
+        // right after the count of fan 2.
+        let (discovery, pass) = register_sequences(
+            It87xx::new(Chip::It8705F, 2, BASE),
+            &[
+                (0x29, 40),
+                (0x2B, 45),
+                (0x20, 100),
+                (0x22, 100),
+                (0x0E, 100),
+                (0x0F, 100),
+                (0x15, 0x80),
+                (0x16, 0x40),
+            ],
+        );
+        assert_eq!(
+            discovery,
+            [
+                0x29, 0x2A, 0x2B, // temperatures
+                0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, // voltages
+                0x0D, 0x0B, 0x0E, 0x0F, // fans, with the divisor register
+                0x15, 0x16, 0x17, // duty
+            ]
+        );
+        assert_eq!(pass, [0x29, 0x2B, 0x20, 0x22, 0x0E, 0x0B, 0x0F, 0x16, 0x17]);
+    }
 }

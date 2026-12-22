@@ -1878,6 +1878,69 @@ mod tests {
         assert_eq!(Nct67xx::voltage_label(14), "VIN14");
     }
 
+    /// The writes of a pass as each bank it selects and the registers it
+    /// reads there, in order. A bank selected with nothing after it is the
+    /// restore.
+    fn by_bank(writes: &[SuperIoWrite]) -> Vec<(u8, Vec<u8>)> {
+        let mut banks: Vec<(u8, Vec<u8>)> = Vec::new();
+        let mut writes = writes.iter();
+        while let Some(&write) = writes.next() {
+            match write {
+                SuperIoWrite::HwmIndex { index: 0x4E, .. } => match writes.next() {
+                    Some(&SuperIoWrite::HwmBank { bank, .. }) => banks.push((bank, Vec::new())),
+                    other => panic!("(bank select): expected a bank write | received: {other:?}"),
+                },
+                SuperIoWrite::HwmIndex { index, .. } => {
+                    banks.last_mut().expect("a bank before the first read").1.push(index);
+                }
+                other => panic!("(nct67xx pass): expected an index write | received: {other:?}"),
+            }
+        }
+        banks
+    }
+
+    #[test]
+    fn the_reference_machine_is_read_in_this_register_order() {
+        let mut io = replay(&reference_registers());
+        let log = io.write_log();
+        let mut chip = Nct67xx::new(Chip::Nct6779D, BASE);
+        log.lock().unwrap().clear();
+        chip.discover(&mut io).unwrap();
+        let discovery = by_bank(&std::mem::take(&mut *log.lock().unwrap()));
+        chip.read(&mut io).unwrap();
+        let pass = by_bank(&log.lock().unwrap());
+
+        let selects: [(u8, Vec<u8>); 6] = [
+            (1, vec![0x00]),
+            (2, vec![0x00]),
+            (3, vec![0x00]),
+            (6, vec![0x21, 0x22]),
+            (8, vec![0x00]),
+            (9, vec![0x00]),
+        ];
+        let duty = (0, vec![0x01, 0x03, 0x11, 0x13, 0x15]);
+
+        let mut expected = selects.to_vec();
+        // Battery monitor, then the slot values.
+        expected.push((0, vec![0x5D, 0x27, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x7B, 0x7C]));
+        // Alternates, voltages, fans.
+        let mut bank_four = vec![0x91, 0x92, 0x93, 0x94, 0x95];
+        bank_four.extend(0x80..=0x8F);
+        bank_four.extend(0xB0..=0xB9);
+        expected.push((4, bank_four));
+        expected.push(duty.clone());
+        assert_eq!(discovery, expected, "(discovery of the reference machine)");
+
+        let mut expected = selects.to_vec();
+        expected.push((0, vec![0x5D, 0x27, 0x75, 0x76]));
+        let mut bank_four = vec![0x93, 0x94, 0x95];
+        bank_four.extend([0x80, 0x82, 0x83, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8B, 0x8D, 0x8E]);
+        bank_four.extend(0xB0..=0xB9);
+        expected.push((4, bank_four));
+        expected.push(duty);
+        assert_eq!(pass, expected, "(steady-state pass of the reference machine)");
+    }
+
     #[test]
     fn the_chip_names_itself() {
         assert_eq!(Nct67xx::new(Chip::Nct6779D, BASE).name(), "NCT6779D");
