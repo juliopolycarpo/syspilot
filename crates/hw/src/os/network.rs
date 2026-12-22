@@ -20,6 +20,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 };
 use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, MediaConnectStateConnected};
 
+use super::boxed;
 use super::rate::RateTracker;
 use super::text::{clean_utf16, number_repeated_names};
 use crate::hub::{Provider, SensorSpec};
@@ -214,11 +215,8 @@ impl Provider for NetworkProvider {
 }
 
 /// The network provider, if the machine has a connected physical adapter.
-pub fn probe() -> Vec<Box<dyn Provider>> {
-    match NetworkProvider::from_source(Box::new(WindowsInterfaces)) {
-        Some(provider) => vec![Box::new(provider)],
-        None => Vec::new(),
-    }
+pub fn probe() -> Option<Box<dyn Provider>> {
+    NetworkProvider::from_source(Box::new(WindowsInterfaces)).map(boxed)
 }
 
 #[cfg(test)]

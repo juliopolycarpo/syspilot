@@ -10,6 +10,7 @@ use windows_sys::Win32::System::Power::{
     SystemBatteryState,
 };
 
+use super::boxed;
 use crate::hub::{Provider, SensorSpec};
 
 /// What the kernel reports about the batteries.
@@ -141,11 +142,8 @@ impl Provider for BatteryProvider {
 }
 
 /// The battery provider, if the machine has a battery.
-pub fn probe() -> Vec<Box<dyn Provider>> {
-    match BatteryProvider::from_source(Box::new(KernelBattery)) {
-        Some(provider) => vec![Box::new(provider)],
-        None => Vec::new(),
-    }
+pub fn probe() -> Option<Box<dyn Provider>> {
+    BatteryProvider::from_source(Box::new(KernelBattery)).map(boxed)
 }
 
 #[cfg(test)]
@@ -338,6 +336,6 @@ mod tests {
         // The kernel call is the same one the provider makes, so the two
         // must agree on whether a battery exists.
         let reported = KernelBattery.read().and_then(|state| charge_percent(&state));
-        assert_eq!(probe().len(), usize::from(reported.is_some()));
+        assert_eq!(probe().is_some(), reported.is_some());
     }
 }

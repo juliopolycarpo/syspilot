@@ -32,6 +32,8 @@ use std::fmt;
 use std::mem::{offset_of, size_of};
 use std::ptr;
 
+use super::bytes::{read_i64, read_u32, read_u64};
+
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_DATA, ERROR_MORE_DATA, ERROR_NOT_ENOUGH_MEMORY, ERROR_SUCCESS, HANDLE,
 };
@@ -168,18 +170,6 @@ fn bytes_at(bytes: &[u8], at: usize, length: usize) -> Option<&[u8]> {
     bytes.get(at..at.checked_add(length)?)
 }
 
-fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes_at(bytes, at, 4)?.try_into().ok()?))
-}
-
-fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(bytes_at(bytes, at, 8)?.try_into().ok()?))
-}
-
-fn i64_at(bytes: &[u8], at: usize) -> Option<i64> {
-    Some(i64::from_le_bytes(bytes_at(bytes, at, 8)?.try_into().ok()?))
-}
-
 /// A name as the data holds it: UTF-16 units, cut at the first NUL. It borrows
 /// the bytes of the answer, so reading one copies nothing; a collection of 500
 /// instances would otherwise make a string for each, every time.
@@ -227,15 +217,15 @@ fn utf16_text(bytes: &[u8]) -> String {
 /// counter that holds the offset of its name. A counter with no name has an
 /// offset outside the answer and is left out.
 fn parse_counter_names(bytes: &[u8]) -> Vec<(u32, String)> {
-    let Some(count) = u32_at(bytes, offset_of!(PERF_STRING_BUFFER_HEADER, dwCounters)) else {
+    let Some(count) = read_u32(bytes, offset_of!(PERF_STRING_BUFFER_HEADER, dwCounters)) else {
         return Vec::new();
     };
     let mut names = Vec::new();
     for index in 0..count as usize {
         let at = size_of::<PERF_STRING_BUFFER_HEADER>()
             + index * size_of::<PERF_STRING_COUNTER_HEADER>();
-        let id = u32_at(bytes, at + offset_of!(PERF_STRING_COUNTER_HEADER, dwCounterId));
-        let offset = u32_at(bytes, at + offset_of!(PERF_STRING_COUNTER_HEADER, dwOffset));
+        let id = read_u32(bytes, at + offset_of!(PERF_STRING_COUNTER_HEADER, dwCounterId));
+        let offset = read_u32(bytes, at + offset_of!(PERF_STRING_COUNTER_HEADER, dwOffset));
         let (Some(id), Some(offset)) = (id, offset) else { break };
         if let Some(text) = bytes.get(offset as usize..) {
             names.push((id, utf16_text(text)));
@@ -246,13 +236,13 @@ fn parse_counter_names(bytes: &[u8]) -> Vec<(u32, String)> {
 
 /// What a `PERF_REG_COUNTER_STRUCT` answer says about the counter.
 fn parse_counter_info(bytes: &[u8]) -> Option<CounterInfo> {
-    let counter = |at: usize| u32_at(bytes, at).map(|id| (id != NO_COUNTER).then_some(id));
+    let counter = |at: usize| read_u32(bytes, at).map(|id| (id != NO_COUNTER).then_some(id));
     Some(CounterInfo {
-        counter_type: u32_at(bytes, offset_of!(PERF_COUNTER_REG_INFO, Type))?,
+        counter_type: read_u32(bytes, offset_of!(PERF_COUNTER_REG_INFO, Type))?,
         base: counter(offset_of!(PERF_COUNTER_REG_INFO, BaseCounterId))?,
         time_id: counter(offset_of!(PERF_COUNTER_REG_INFO, PerfTimeId))?,
         frequency_id: counter(offset_of!(PERF_COUNTER_REG_INFO, PerfFreqId))?,
-        scale: u32_at(bytes, offset_of!(PERF_COUNTER_REG_INFO, DefaultScale))? as i32,
+        scale: read_u32(bytes, offset_of!(PERF_COUNTER_REG_INFO, DefaultScale))? as i32,
     })
 }
 
@@ -300,12 +290,12 @@ struct Sample<'a> {
 
 /// A `PERF_COUNTER_DATA` block at `at`: the raw value, and the block's size.
 fn counter_data_at(bytes: &[u8], at: usize) -> Option<(Raw, usize)> {
-    let data_size = u32_at(bytes, at + offset_of!(PERF_COUNTER_DATA, dwDataSize))?;
-    let block_size = u32_at(bytes, at + offset_of!(PERF_COUNTER_DATA, dwSize))? as usize;
+    let data_size = read_u32(bytes, at + offset_of!(PERF_COUNTER_DATA, dwDataSize))?;
+    let block_size = read_u32(bytes, at + offset_of!(PERF_COUNTER_DATA, dwSize))? as usize;
     let data_at = at + size_of::<PERF_COUNTER_DATA>();
     let raw = match data_size {
-        4 => Raw { value: u64::from(u32_at(bytes, data_at)?), wide: false },
-        8 => Raw { value: u64_at(bytes, data_at)?, wide: true },
+        4 => Raw { value: u64::from(read_u32(bytes, data_at)?), wide: false },
+        8 => Raw { value: read_u64(bytes, data_at)?, wide: true },
         _ => return None,
     };
     (block_size >= size_of::<PERF_COUNTER_DATA>() + data_size as usize).then_some((raw, block_size))
@@ -315,13 +305,13 @@ fn counter_data_at(bytes: &[u8], at: usize) -> Option<(Raw, usize)> {
 /// `PERF_INSTANCE_HEADER` that ends with the instance's name, then a
 /// `PERF_COUNTER_DATA` block.
 fn instances_at(bytes: &[u8], at: usize) -> Option<Vec<(Name<'_>, Raw)>> {
-    let count = u32_at(bytes, at + offset_of!(PERF_MULTI_INSTANCES, dwInstances))? as usize;
+    let count = read_u32(bytes, at + offset_of!(PERF_MULTI_INSTANCES, dwInstances))? as usize;
     // The count is the provider's word; a block holds no more than its bytes allow.
     let smallest = size_of::<PERF_INSTANCE_HEADER>() + size_of::<PERF_COUNTER_DATA>() + 4;
     let mut instances = Vec::with_capacity(count.min(bytes.len() / smallest));
     let mut at = at + size_of::<PERF_MULTI_INSTANCES>();
     for _ in 0..count {
-        let header_size = u32_at(bytes, at + offset_of!(PERF_INSTANCE_HEADER, Size))? as usize;
+        let header_size = read_u32(bytes, at + offset_of!(PERF_INSTANCE_HEADER, Size))? as usize;
         let name_at = at + size_of::<PERF_INSTANCE_HEADER>();
         let name =
             bytes_at(bytes, name_at, header_size.checked_sub(size_of::<PERF_INSTANCE_HEADER>())?)?;
@@ -336,8 +326,8 @@ fn instances_at(bytes: &[u8], at: usize) -> Option<Vec<(Name<'_>, Raw)>> {
 /// One counter's `PERF_COUNTER_HEADER` block: a status and a type, then the
 /// data that the type says.
 fn reading_of(block: &[u8]) -> Option<Reading<'_>> {
-    let status = u32_at(block, offset_of!(PERF_COUNTER_HEADER, dwStatus))?;
-    let kind = u32_at(block, offset_of!(PERF_COUNTER_HEADER, dwType))? as i32;
+    let status = read_u32(block, offset_of!(PERF_COUNTER_HEADER, dwStatus))?;
+    let kind = read_u32(block, offset_of!(PERF_COUNTER_HEADER, dwType))? as i32;
     let body = size_of::<PERF_COUNTER_HEADER>();
     Some(match kind {
         PERF_ERROR_RETURN => Reading::Failed(status),
@@ -353,15 +343,15 @@ fn reading_of(block: &[u8]) -> Option<Reading<'_>> {
 /// A `PERF_DATA_HEADER` and the counter blocks after it. `None` for an answer
 /// whose sizes don't fit its bytes.
 fn parse_sample(bytes: &[u8]) -> Option<Sample<'_>> {
-    let total = u32_at(bytes, offset_of!(PERF_DATA_HEADER, dwTotalSize))? as usize;
-    let count = u32_at(bytes, offset_of!(PERF_DATA_HEADER, dwNumCounters))?;
-    let time_100ns = i64_at(bytes, offset_of!(PERF_DATA_HEADER, PerfTime100NSec))?;
+    let total = read_u32(bytes, offset_of!(PERF_DATA_HEADER, dwTotalSize))? as usize;
+    let count = read_u32(bytes, offset_of!(PERF_DATA_HEADER, dwNumCounters))?;
+    let time_100ns = read_i64(bytes, offset_of!(PERF_DATA_HEADER, PerfTime100NSec))?;
     // Nothing past the size the header gives is read.
     let bytes = bytes.get(..total)?;
     let mut at = size_of::<PERF_DATA_HEADER>();
     let mut readings = Vec::new();
     for _ in 0..count {
-        let size = u32_at(bytes, at + offset_of!(PERF_COUNTER_HEADER, dwSize))? as usize;
+        let size = read_u32(bytes, at + offset_of!(PERF_COUNTER_HEADER, dwSize))? as usize;
         if size < size_of::<PERF_COUNTER_HEADER>() {
             return None;
         }
@@ -402,11 +392,11 @@ fn block_fields(blocks: &[u8], field_at: usize) -> Option<Vec<u32>> {
     let mut at = 0;
     let mut fields = Vec::new();
     while at < blocks.len() {
-        let size = u32_at(blocks, at + offset_of!(PERF_COUNTER_IDENTIFIER, Size))? as usize;
+        let size = read_u32(blocks, at + offset_of!(PERF_COUNTER_IDENTIFIER, Size))? as usize;
         if size < size_of::<PERF_COUNTER_IDENTIFIER>() {
             return None;
         }
-        fields.push(u32_at(blocks, at + field_at)?);
+        fields.push(read_u32(blocks, at + field_at)?);
         at += size;
     }
     Some(fields)
@@ -1536,17 +1526,17 @@ mod tests {
         for (block, counter) in
             blocks.chunks_exact(blocks.len() / 2).zip([PERFORMANCE, PERFORMANCE_BASE])
         {
-            assert_eq!(u32_at(block, offset_of!(PERF_COUNTER_IDENTIFIER, Size)), Some(56));
+            assert_eq!(read_u32(block, offset_of!(PERF_COUNTER_IDENTIFIER, Size)), Some(56));
             assert_eq!(
-                u32_at(block, offset_of!(PERF_COUNTER_IDENTIFIER, CounterId)),
+                read_u32(block, offset_of!(PERF_COUNTER_IDENTIFIER, CounterId)),
                 Some(counter)
             );
             assert_eq!(
-                u32_at(block, offset_of!(PERF_COUNTER_IDENTIFIER, InstanceId)),
+                read_u32(block, offset_of!(PERF_COUNTER_IDENTIFIER, InstanceId)),
                 Some(u32::MAX)
             );
             assert_eq!(utf16_text(&block[size_of::<PERF_COUNTER_IDENTIFIER>()..]), "_Total");
-            let guid = u32_at(block, offset_of!(PERF_COUNTER_IDENTIFIER, CounterSetGuid));
+            let guid = read_u32(block, offset_of!(PERF_COUNTER_IDENTIFIER, CounterSetGuid));
             assert_eq!(guid, Some(PROCESSOR_SET.guid().data1), "(first word of the set's GUID)");
         }
     }

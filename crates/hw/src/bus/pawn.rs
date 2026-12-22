@@ -1783,7 +1783,10 @@ mod tests {
             .reply_err(DriverError::Timeout { function: "ioctl_pio_outb".into() });
         let mut io = PawnSuperIo::new(module);
         let error = io.hwm_write_fan_register(0x0A20, 0x0109, 0x80).unwrap_err();
-        assert!(error.is_bus_fault(), "{error}");
+        assert_eq!(
+            error,
+            BusError::Driver(DriverError::Timeout { function: "ioctl_pio_outb".into() })
+        );
         let calls = scripted.calls();
         assert_eq!(calls.len(), 5, "the data write is skipped, the bank reset is attempted");
         assert_eq!(calls[3], call("ioctl_pio_outb", &[0x0A25, 0x4E], 0));

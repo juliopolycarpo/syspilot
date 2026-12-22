@@ -209,7 +209,6 @@ pub struct AmdCpuProvider {
     ccd_readings: Vec<Option<f64>>,
     power: Option<EnergyMeter>,
     backoff: Backoff,
-    last_problem: Option<BusError>,
     summary: String,
 }
 
@@ -341,7 +340,6 @@ impl AmdCpuProvider {
             ccds,
             power,
             backoff: Backoff::new(MAXIMUM_BACKOFF_SAMPLES),
-            last_problem: None,
             summary,
         })
     }
@@ -414,29 +412,21 @@ impl Provider for AmdCpuProvider {
 
     fn sample(&mut self, out: &mut Vec<Option<f64>>) {
         let temperature_values = 1 + usize::from(self.declares_tctl()) + self.ccds.len();
-        if self.backoff.skip_this_sample() {
-            out.extend(std::iter::repeat_n(None, temperature_values));
+        let tctl = if self.backoff.skip_this_sample() {
+            None
         } else {
-            match self.read_temperatures() {
-                Ok(tctl) => {
-                    self.backoff.record_success();
-                    self.last_problem = None;
-                    out.push(tctl.and_then(|tctl| self.tdie(tctl)));
-                    if self.declares_tctl() {
-                        out.push(tctl);
-                    }
-                    out.extend_from_slice(&self.ccd_readings);
+            let read = self.read_temperatures();
+            self.backoff.record(read)
+        };
+        match tctl {
+            Some(tctl) => {
+                out.push(tctl.and_then(|tctl| self.tdie(tctl)));
+                if self.declares_tctl() {
+                    out.push(tctl);
                 }
-                Err(error) => {
-                    // Another program holding the bus is routine and says
-                    // nothing about the processor; anything else backs off.
-                    if !error.is_contended() {
-                        self.backoff.record_failure();
-                    }
-                    self.last_problem = Some(error);
-                    out.extend(std::iter::repeat_n(None, temperature_values));
-                }
+                out.extend_from_slice(&self.ccd_readings);
             }
+            None => out.extend(std::iter::repeat_n(None, temperature_values)),
         }
 
         // Power comes from an MSR, which needs no bus mutex and no backoff.
@@ -461,7 +451,7 @@ impl Provider for AmdCpuProvider {
 
     /// Why the most recent temperature read had no values, if it had none.
     fn last_problem(&self) -> Option<String> {
-        self.last_problem.as_ref().map(ToString::to_string)
+        self.backoff.last_problem()
     }
 }
 

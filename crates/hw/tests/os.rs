@@ -55,7 +55,7 @@ fn probe_everything() -> Vec<Probed> {
     let mut probed = Vec::new();
     // By module name, so a failure says which provider broke.
     for &(name, probe) in os::PROBES {
-        for provider in probe() {
+        if let Some(provider) = probe() {
             let specs = provider.sensors();
             probed.push(Probed { name, provider, specs });
         }
