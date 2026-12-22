@@ -44,30 +44,16 @@ use syspilot_proto::message::FanReadOnly;
 
 use crate::chips::nct67xx::Chip;
 
+use super::FanRuleError;
+
 /// The chips that have a fan-control write path. A board entry may only be
 /// validated for one of them.
 pub const FAN_CONTROL_CHIPS: [Chip; 2] = [Chip::Nct6776F, Chip::Nct6779D];
 
 /// A catalog that breaks the format or a rule, with the offending value.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CatalogError {
-    expected: String,
-    received: String,
+fn broken(expected: impl Into<String>, received: impl Into<String>) -> FanRuleError {
+    FanRuleError::new("board catalog", expected, received)
 }
-
-impl CatalogError {
-    fn new(expected: impl Into<String>, received: impl Into<String>) -> Self {
-        Self { expected: expected.into(), received: received.into() }
-    }
-}
-
-impl fmt::Display for CatalogError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "(board catalog): expected {} | received: {}", self.expected, self.received)
-    }
-}
-
-impl std::error::Error for CatalogError {}
 
 // ---------------------------------------------------------------------------
 // File format
@@ -204,27 +190,24 @@ fn describe_board(manufacturer: &str, product: &str) -> String {
     format!("board `{manufacturer} {product}`")
 }
 
-fn validate_board(source: &str, raw: RawBoard) -> Result<Board, CatalogError> {
+fn validate_board(source: &str, raw: RawBoard) -> Result<Board, FanRuleError> {
     let name = describe_board(&raw.manufacturer, &raw.product);
     let at = |detail: String| format!("{detail} for {name} in {source}");
     if raw.manufacturer.trim().is_empty() || raw.product.trim().is_empty() {
-        return Err(CatalogError::new(
+        return Err(broken(
             format!("a non-empty manufacturer and product in {source}"),
             format!("manufacturer `{}`, product `{}`", raw.manufacturer, raw.product),
         ));
     }
     let chip = Chip::from_name(&raw.chip).ok_or_else(|| {
         let names: Vec<_> = Chip::ALL.iter().map(|chip| chip.name()).collect();
-        CatalogError::new(
-            at(format!("`chip` to be one of {}", names.join(", "))),
-            format!("`{}`", raw.chip),
-        )
+        broken(at(format!("`chip` to be one of {}", names.join(", "))), format!("`{}`", raw.chip))
     })?;
     let validation = validation_of(&raw, &at)?;
     if matches!(validation, Validation::Validated { .. }) {
         if !FAN_CONTROL_CHIPS.contains(&chip) {
             let names: Vec<_> = FAN_CONTROL_CHIPS.iter().map(|chip| chip.name()).collect();
-            return Err(CatalogError::new(
+            return Err(broken(
                 at(format!(
                     "`validated = true` only for a chip with a fan-control write path ({})",
                     names.join(", ")
@@ -233,7 +216,7 @@ fn validate_board(source: &str, raw: RawBoard) -> Result<Board, CatalogError> {
             ));
         }
         if raw.channel.is_empty() {
-            return Err(CatalogError::new(
+            return Err(broken(
                 at("`validated = true` with at least one `[[board.channel]]`".to_owned()),
                 "no channels".to_owned(),
             ));
@@ -243,13 +226,13 @@ fn validate_board(source: &str, raw: RawBoard) -> Result<Board, CatalogError> {
     for channel in raw.channel {
         let channel = validate_channel(&at, chip, channel)?;
         if let Some(earlier) = channels.iter().find(|earlier| earlier.pwm == channel.pwm) {
-            return Err(CatalogError::new(
+            return Err(broken(
                 at(format!("each `pwm` used once (`{}` has pwm {})", earlier.label, earlier.pwm)),
                 format!("pwm {} again, for `{}`", channel.pwm, channel.label),
             ));
         }
         if let Some(earlier) = channels.iter().find(|earlier| earlier.label == channel.label) {
-            return Err(CatalogError::new(
+            return Err(broken(
                 at("each channel label used once".to_owned()),
                 format!("`{}` for pwm {} and pwm {}", channel.label, earlier.pwm, channel.pwm),
             ));
@@ -258,7 +241,7 @@ fn validate_board(source: &str, raw: RawBoard) -> Result<Board, CatalogError> {
             channel.tach,
             channels.iter().find(|earlier| earlier.tach.is_some() && earlier.tach == channel.tach),
         ) {
-            return Err(CatalogError::new(
+            return Err(broken(
                 at("each `tach` used once".to_owned()),
                 format!("tach {tach} for pwm {} and pwm {}", earlier.pwm, channel.pwm),
             ));
@@ -278,19 +261,19 @@ fn validate_board(source: &str, raw: RawBoard) -> Result<Board, CatalogError> {
 fn validation_of(
     raw: &RawBoard,
     at: &impl Fn(String) -> String,
-) -> Result<Validation, CatalogError> {
+) -> Result<Validation, FanRuleError> {
     let present = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
     match (raw.validated, &raw.validated_by, &raw.validated_on) {
         (true, by, on) if present(by) && present(on) => Ok(Validation::Validated {
             by: by.clone().unwrap_or_default().trim().to_owned(),
             on: on.clone().unwrap_or_default().trim().to_owned(),
         }),
-        (true, by, on) => Err(CatalogError::new(
+        (true, by, on) => Err(broken(
             at("`validated = true` with a non-empty `validated-by` and `validated-on`".to_owned()),
             format!("validated-by {by:?}, validated-on {on:?}"),
         )),
         (false, None, None) => Ok(Validation::Unvalidated),
-        (false, by, on) => Err(CatalogError::new(
+        (false, by, on) => Err(broken(
             at("`validated-by` and `validated-on` only with `validated = true`".to_owned()),
             format!("validated = false with validated-by {by:?}, validated-on {on:?}"),
         )),
@@ -301,10 +284,10 @@ fn validate_channel(
     at: &impl Fn(String) -> String,
     chip: Chip,
     raw: RawChannel,
-) -> Result<BoardChannel, CatalogError> {
+) -> Result<BoardChannel, FanRuleError> {
     let outputs = chip.pwm_channels();
     if raw.pwm == 0 || usize::from(raw.pwm) > outputs {
-        return Err(CatalogError::new(
+        return Err(broken(
             at(format!("`pwm` within 1..={outputs} ({} has {outputs} outputs)", chip.name())),
             format!("pwm {}", raw.pwm),
         ));
@@ -312,33 +295,33 @@ fn validate_channel(
     if let Some(tach) = raw.tach {
         let inputs = chip.fan_tachometers();
         if tach == 0 || usize::from(tach) > inputs {
-            return Err(CatalogError::new(
+            return Err(broken(
                 at(format!("`tach` within 1..={inputs} ({} has {inputs} inputs)", chip.name())),
                 format!("tach {tach} on pwm {}", raw.pwm),
             ));
         }
     }
     if raw.label.trim().is_empty() {
-        return Err(CatalogError::new(
+        return Err(broken(
             at("a non-empty `label`".to_owned()),
             format!("an empty label on pwm {}", raw.pwm),
         ));
     }
     if raw.min_duty > 100 {
-        return Err(CatalogError::new(
+        return Err(broken(
             at("`min-duty` within 0..=100".to_owned()),
             format!("min-duty {} on pwm {}", raw.min_duty, raw.pwm),
         ));
     }
     match (raw.may_stop, raw.min_duty) {
         (false, 0) => {
-            return Err(CatalogError::new(
+            return Err(broken(
                 at("`min-duty` of 1 or more when `may-stop = false`".to_owned()),
                 format!("min-duty 0, may-stop false on pwm {}", raw.pwm),
             ));
         }
         (true, minimum) if minimum > 0 => {
-            return Err(CatalogError::new(
+            return Err(broken(
                 at("`min-duty = 0` when `may-stop = true`".to_owned()),
                 format!("min-duty {minimum}, may-stop true on pwm {}", raw.pwm),
             ));
@@ -446,9 +429,9 @@ impl BoardCatalog {
     }
 
     /// Parses one catalog file; `source` names it in errors.
-    pub fn parse(source: &str, text: &str) -> Result<Self, CatalogError> {
+    pub fn parse(source: &str, text: &str) -> Result<Self, FanRuleError> {
         let file: RawFile = toml::from_str(text).map_err(|error| {
-            CatalogError::new(
+            broken(
                 format!("{source} to be a board catalog in the documented format"),
                 error.to_string().trim().to_owned(),
             )
@@ -464,7 +447,7 @@ impl BoardCatalog {
     /// as they were at build time, like the tweak catalog (decision 5). What
     /// the program may control is fixed by the binary, not by a file an
     /// administrator-owned directory could change.
-    pub fn shipped() -> Result<Self, CatalogError> {
+    pub fn shipped() -> Result<Self, FanRuleError> {
         let mut catalog = Self::empty();
         for (source, text) in SHIPPED_FILES {
             for board in Self::parse(source, text)?.boards {
@@ -478,12 +461,9 @@ impl BoardCatalog {
     /// order. Only the tests read a directory: the program uses the compiled-in
     /// [`BoardCatalog::shipped`] (decision 5).
     #[cfg(test)]
-    fn load_directory(directory: &Path) -> Result<Self, CatalogError> {
+    fn load_directory(directory: &Path) -> Result<Self, FanRuleError> {
         let unreadable = |what: &str, error: std::io::Error| {
-            CatalogError::new(
-                format!("a readable {what} {}", directory.display()),
-                error.to_string(),
-            )
+            broken(format!("a readable {what} {}", directory.display()), error.to_string())
         };
         let mut files = Vec::new();
         for entry in std::fs::read_dir(directory).map_err(|error| unreadable("directory", error))? {
@@ -507,9 +487,9 @@ impl BoardCatalog {
         Ok(catalog)
     }
 
-    fn add(&mut self, source: &str, board: Board) -> Result<(), CatalogError> {
+    fn add(&mut self, source: &str, board: Board) -> Result<(), FanRuleError> {
         if self.boards.iter().any(|known| known.matches(&board.manufacturer, &board.product)) {
-            return Err(CatalogError::new(
+            return Err(broken(
                 format!("each board listed once ({source})"),
                 format!("{} twice", describe_board(&board.manufacturer, &board.product)),
             ));
@@ -577,7 +557,7 @@ min-duty = 0
 may-stop = true
 "#;
 
-    fn parse(text: &str) -> Result<BoardCatalog, CatalogError> {
+    fn parse(text: &str) -> Result<BoardCatalog, FanRuleError> {
         BoardCatalog::parse("test.toml", text)
     }
 

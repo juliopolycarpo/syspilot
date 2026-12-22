@@ -662,8 +662,8 @@ impl FanChannel for Nct677xChannel {
 #[cfg(test)]
 mod tests {
     use std::mem::ManuallyDrop;
+    use std::sync::PoisonError;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{MutexGuard, PoisonError};
 
     use super::*;
     use crate::bus::FakeBusLocks;
@@ -674,12 +674,11 @@ mod tests {
     use crate::fan::curve::{Curve, CurvePoint, Readings, TemperatureSource};
     use crate::fan::failsafe::{
         ChannelEvent, ChannelPlan, FailSafePolicy, FanController, OriginalStore, PanicRelease,
-        Phase, StoreError, Tuning, install_panic_release, remove_panic_release,
-        serialize_panic_hook_tests, spawn_with_panic_hook,
+        Phase, Tuning, install_panic_release, remove_panic_release, serialize_panic_hook_tests,
+        spawn_with_panic_hook,
     };
+    use crate::fan::fake::{FAKE_HWM_BASE, MemoryOriginalStore, nuvoton_detected};
     use syspilot_proto::message::FanProblem;
-
-    const BASE: u16 = 0x0A20;
 
     const BOARD: &str = r#"
 [[board]]
@@ -706,16 +705,6 @@ may-stop = false
     /// What the BIOS left: SmartFan IV with tolerance bits set, duty 0x66.
     const BIOS_MODE: u8 = 0x45;
     const BIOS_DUTY: u8 = 0x66;
-
-    fn detected(chip: Chip) -> Detected {
-        Detected::Nuvoton {
-            slot: SuperIoSlot::Primary,
-            chip,
-            id_and_revision: 0xC562,
-            base: BASE,
-            lock_register: 0,
-        }
-    }
 
     /// The registers of outputs 1 and 3 of an NCT6779D under BIOS control,
     /// plus registers a fan write must never touch.
@@ -761,8 +750,8 @@ may-stop = false
         let catalog = BoardCatalog::parse("test", BOARD).unwrap();
         let locks = Arc::new(FakeBusLocks::free());
         let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
-        let bus =
-            Nct677xFanBus::open(&detected(Chip::Nct6779D), &grant, io, locks.clone()).unwrap();
+        let bus = Nct677xFanBus::open(&nuvoton_detected(Chip::Nct6779D), &grant, io, locks.clone())
+            .unwrap();
         let clock = ManualClock::new();
         bus.lock().unwrap().clock = Box::new(clock.clone());
         Rig { bus, locks, writes, grant_board: catalog, clock }
@@ -837,7 +826,7 @@ may-stop = false
         let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
         let io = Box::new(ReplaySuperIo::new(chip_fixture()));
         let error = Nct677xFanBus::open(
-            &detected(Chip::Nct6776F),
+            &nuvoton_detected(Chip::Nct6776F),
             &grant,
             io,
             Arc::new(FakeBusLocks::free()),
@@ -878,9 +867,10 @@ may-stop = false
         let io = ReplaySuperIo::new(chip_fixture());
         let writes = io.write_log();
         let locks = Arc::new(FakeBusLocks::held_by_another_program(&[BusKind::Isa]));
-        let error = Nct677xFanBus::open(&detected(Chip::Nct6779D), &grant, Box::new(io), locks)
-            .err()
-            .expect("a held bus should be reported");
+        let error =
+            Nct677xFanBus::open(&nuvoton_detected(Chip::Nct6779D), &grant, Box::new(io), locks)
+                .err()
+                .expect("a held bus should be reported");
         assert!(error.is_contended());
         assert!(writes.lock().unwrap().is_empty(), "nothing touched the chip");
     }
@@ -1991,22 +1981,17 @@ may-stop = false
 
     #[test]
     fn a_bus_held_by_another_program_stops_the_operation_before_any_write() {
-        // A bus opened, then held elsewhere: the channel reports contention
-        // and writes nothing, so the controller retries on the next tick.
+        // A bus whose lock is held from the start: the channel reports
+        // contention and writes nothing, so the controller retries on the next
+        // tick.
         let catalog = BoardCatalog::parse("test", BOARD).unwrap();
         let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
         let io = ReplaySuperIo::new(chip_fixture());
         let writes = io.write_log();
-        let bus = {
-            // Open with a free lock, then swap nothing: contention is modelled
-            // by a second bus whose lock is held from the start.
-            let locks = Arc::new(FakeBusLocks::free());
-            Nct677xFanBus::open(&detected(Chip::Nct6779D), &grant, Box::new(io), locks).unwrap()
-        };
         let held = Arc::new(Mutex::new(Nct677xFanBus {
-            io: Box::new(ReplaySuperIo::new(chip_fixture())),
+            io: Box::new(io),
             locks: Arc::new(FakeBusLocks::held_by_another_program(&[BusKind::Isa])),
-            base: BASE,
+            base: FAKE_HWM_BASE,
             chip: Chip::Nct6779D,
             clock: Box::new(SystemClock),
             contention: None,
@@ -2026,43 +2011,9 @@ may-stop = false
         assert!(channel.read_original().unwrap_err().is_contended());
         assert!(channel.read_state().unwrap_err().is_contended());
         assert_eq!(writes.lock().unwrap().len(), before, "no write reached the chip");
-        drop(bus);
     }
 
     // -- With the controller, on the replay bus ----------------------------
-
-    /// An in-memory original store, shared by clones.
-    #[derive(Clone, Default)]
-    struct MemoryOriginalStore(Arc<Mutex<Vec<(String, ControlSnapshot)>>>);
-
-    impl MemoryOriginalStore {
-        /// The records, also after a test thread panicked while holding them,
-        /// so that a store method never panics inside its `Result`.
-        fn records(&self) -> MutexGuard<'_, Vec<(String, ControlSnapshot)>> {
-            self.0.lock().unwrap_or_else(PoisonError::into_inner)
-        }
-    }
-
-    impl OriginalStore for MemoryOriginalStore {
-        fn load(&mut self, channel: &str) -> Result<Option<ControlSnapshot>, StoreError> {
-            let records = self.records();
-            Ok(records.iter().find(|(id, _)| id == channel).map(|(_, record)| record.clone()))
-        }
-
-        fn save(&mut self, channel: &str, original: &ControlSnapshot) -> Result<(), StoreError> {
-            self.records().push((channel.to_owned(), original.clone()));
-            Ok(())
-        }
-
-        fn clear(&mut self, channel: &str) -> Result<(), StoreError> {
-            self.records().retain(|(id, _)| id != channel);
-            Ok(())
-        }
-
-        fn channels(&mut self) -> Result<Vec<String>, StoreError> {
-            Ok(self.records().iter().map(|(id, _)| id.clone()).collect())
-        }
-    }
 
     fn readings(cpu: Option<f64>) -> Readings {
         [("cpu".to_owned(), cpu)].into_iter().collect()
@@ -2104,7 +2055,7 @@ may-stop = false
         );
         assert_eq!(rig.register(0x102), 0x05);
         assert_eq!(rig.register(0x109), 102);
-        assert_eq!(store.0.lock().unwrap().len(), 1, "the original is stored");
+        assert_eq!(store.records().len(), 1, "the original is stored");
 
         // The sensor fails: 100 %.
         controller.tick(&readings(None), 1.0);
@@ -2114,7 +2065,7 @@ may-stop = false
         controller.stop();
         assert_eq!(rig.register(0x102), BIOS_MODE);
         assert_eq!(rig.register(0x109), BIOS_DUTY);
-        assert!(store.0.lock().unwrap().is_empty());
+        assert!(store.records().is_empty());
         assert_eq!(rig.locks.live_guards(), 0);
     }
 

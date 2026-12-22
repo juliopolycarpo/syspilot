@@ -93,7 +93,7 @@ leaves bank 0 selected, also when a step fails.
 - **A channel in an automatic mode is not restored.** A restore reads the mode
   first, in the same bus transaction, and writes nothing to a channel that
   reads the same automatic mode (1 to 4) twice (decision 48).
-- Stop, pre-shutdown, suspend, drop and a panic path restore the originals.
+- Stop, suspend, drop and a panic path restore the originals.
   The drop that ends a process also holds a channel whose last restore
   half-fails, with the time a final stop leaves it (decision 47).
   The release profile has `panic = "abort"`, so `Drop` does not run on a

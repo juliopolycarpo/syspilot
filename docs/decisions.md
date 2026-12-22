@@ -903,7 +903,7 @@ not the content, and one of a UTF-16 file holds its lossy text.
 its saved record, and a stopped or suspended controller retries it on every
 tick; its drop tries once more, and holds a channel that is still pending when
 the stop left time for it (decision 47). There are two kinds of stop. The
-worker's last stop (`FanController::stop`, `prepare_shutdown`) retries within a
+worker's last stop (`FanController::stop`) retries within a
 budget taken from the two seconds the service gives a leaving worker: a round
 starts only if its own worst case (the 50 ms pause plus 100 ms of bus wait per
 pending channel), the try at full duty and the drop's attempt would all end
