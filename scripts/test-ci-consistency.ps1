@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-    Checks that CI runs every script test and that the PR title check accepts
-    the commit types cliff.toml groups.
+    Checks that CI runs every script test, that the PR title check accepts
+    the commit types cliff.toml groups and that the workflows pin each action
+    to one commit.
 
 .DESCRIPTION
-    Two lists in the workflows are typed by hand next to the files they
-    mirror, and a new entry on one side that nobody adds to the other fails
-    silently:
+    Some things in the workflows are typed by hand next to what they mirror,
+    and a change on one side that nobody makes on the other fails silently:
 
     - ci.yml runs the script tests from a list of names. A new
       scripts/test-*.ps1 that is not in it never runs in CI. Two tests are
@@ -17,6 +17,9 @@
       cliff.toml groups the types it puts in the changelog. A type on one side
       only either rejects a title git-cliff would accept or lets in one that
       fails the next release.
+    - Actions are pinned to a commit in each `uses:` line. An update that
+      reaches one workflow and not another leaves two versions of an action
+      in use.
 
     Each check runs on made-up text first, and reads the repository's files
     after. Needs nothing else, so CI runs it, in PowerShell 7 and in Windows
@@ -114,6 +117,29 @@ function Get-PrTitleTypeFailure([string] $WorkflowText, [string] $CliffText) {
     $failures
 }
 
+# Every action the workflows in `$Workflows` (file name to text) pin to more
+# than one commit. An action in a folder of a repository, as in
+# `actions/cache/restore`, counts as that repository's.
+function Get-ActionPinFailure($Workflows) {
+    $pins = @{}
+    foreach ($file in $Workflows.Keys | Sort-Object) {
+        foreach ($match in [regex]::Matches($Workflows[$file], '(?m)^\s*(?:- )?uses:\s*([^./\s][^/\s]*/[^/@\s]+)[^@\s]*@(\S+)')) {
+            $action = $match.Groups[1].Value
+            if (-not $pins.ContainsKey($action)) { $pins[$action] = [ordered]@{} }
+            $pins[$action][$match.Groups[2].Value] = $file
+        }
+    }
+    if ($pins.Count -eq 0) {
+        return '(action pins): expected uses: owner/name@commit lines in the workflows | received: none'
+    }
+    foreach ($action in $pins.Keys | Sort-Object) {
+        if ($pins[$action].Count -gt 1) {
+            $received = ($pins[$action].Keys | ForEach-Object { "$_ in $($pins[$action][$_])" }) -join ', '
+            "(action pins): expected one commit for $action | received: $received"
+        }
+    }
+}
+
 function Join-Failure($Failures) { (@($Failures) | Where-Object { $_ }) -join "`n" }
 
 # --- The script test list, on made-up text -----------------------------------
@@ -182,6 +208,26 @@ Assert-Equal 'no pattern line' "(PR title types): expected a pattern='^(type|typ
 Assert-Equal 'no commit parsers' "(PR title types): expected commit parsers with a group in cliff.toml | received: none" `
     (Join-Failure (Get-PrTitleTypeFailure $titleGood '[git]'))
 
+# --- The action pins, on made-up text ----------------------------------------
+
+$pinned = @'
+      - uses: some/tool@aaaa # v1
+      - uses: other/cache/restore@cccc # v2
+      - name: Named step
+        uses: other/cache/save@cccc # v2
+      - uses: ./.github/actions/local
+'@
+Assert-Equal 'one commit per action' '' (Join-Failure (Get-ActionPinFailure @{ 'a.yml' = $pinned; 'b.yml' = $pinned }))
+
+Assert-Equal 'two commits for an action' '(action pins): expected one commit for some/tool | received: aaaa in a.yml, bbbb in b.yml' `
+    (Join-Failure (Get-ActionPinFailure @{ 'a.yml' = $pinned; 'b.yml' = ($pinned -replace 'aaaa', 'bbbb') }))
+
+Assert-Equal 'two commits in one file, in folders of one repository' '(action pins): expected one commit for other/cache | received: cccc in a.yml, dddd in a.yml' `
+    (Join-Failure (Get-ActionPinFailure @{ 'a.yml' = ($pinned -replace 'save@cccc', 'save@dddd') }))
+
+Assert-Equal 'no uses line' '(action pins): expected uses: owner/name@commit lines in the workflows | received: none' `
+    (Join-Failure (Get-ActionPinFailure @{ 'a.yml' = 'jobs: {}' }))
+
 # --- The repository ----------------------------------------------------------
 
 $repository = Split-Path -Parent $PSScriptRoot
@@ -193,5 +239,11 @@ Assert-Equal 'ci.yml script tests' '' (Join-Failure (Get-CiScriptTestFailure $ci
 $titleText = Get-Content -LiteralPath (Join-Path $repository '.github\workflows\pr-title.yml') -Raw
 $cliffText = Get-Content -LiteralPath (Join-Path $repository 'cliff.toml') -Raw
 Assert-Equal 'pr-title.yml types' '' (Join-Failure (Get-PrTitleTypeFailure $titleText $cliffText))
+
+$workflows = @{}
+foreach ($file in Get-ChildItem -LiteralPath (Join-Path $repository '.github\workflows') -File -Filter '*.yml') {
+    $workflows[$file.Name] = Get-Content -LiteralPath $file.FullName -Raw
+}
+Assert-Equal 'action pins' '' (Join-Failure (Get-ActionPinFailure $workflows))
 
 Complete-Assertion 'ci consistency'

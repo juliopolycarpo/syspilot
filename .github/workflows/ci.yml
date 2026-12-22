@@ -43,7 +43,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The version .config/nextest.toml requires.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest@0.9.152
 
@@ -206,13 +206,4 @@ jobs:
         with:
           name: package-test-logs-${{ github.sha }}
           path: target/package-test
-          retention-days: 14
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: syspilot-${{ github.sha }}
-          path: |
-            target/x86_64-pc-windows-msvc/release/syspilot-svc.exe
-            target/x86_64-pc-windows-msvc/release/syspilot-sensors.exe
-          if-no-files-found: error
           retention-days: 14
