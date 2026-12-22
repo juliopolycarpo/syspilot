@@ -103,6 +103,8 @@ can write the profile is LocalSystem.
   executable. Nothing is searched for, so the worker is as hard to replace as
   the service.
 - The worker takes no arguments and no instructions beyond "one more sample".
+  With `fan-control`, which no release has, it also takes the fan curves to
+  follow and is told when the PC sleeps and wakes.
   It is given nothing but its standard streams, so a client cannot reach it,
   and what it sends back is decoded with the same bounded decoder as the pipe.
 - A worker that stops answering is dropped after 750 ms and terminated. It

@@ -125,7 +125,7 @@ pub struct SensorInfo {
     pub id: u32,
     /// Index into [`SensorList::devices`].
     pub device: u32,
-    /// Stable key, e.g. `cpu0.package.temp`. Used in profiles and logs.
+    /// Stable key, e.g. `cpu.package.temp`. Used in profiles and logs.
     pub key: String,
     /// Display label, e.g. `Package`.
     pub label: String,

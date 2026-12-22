@@ -27,7 +27,7 @@ ramp-pct-per-sec = 10
 | Field | Meaning | Default | Rule |
 | --- | --- | --- | --- |
 | `channel` | The fan output, named by the key of its duty sensor: `board.pwm<N>` is output `N` of the board's fan chip. The Fans page lists the channels of the board. | none | One curve per channel. Write the output number without a leading zero: `board.pwm2`, not `board.pwm02`. |
-| `sources` | Keys of the temperature sensors that drive the curve. The hottest wins. A sensor's key is the one its sensor log uses as a column name, such as `cpu0.package.temp`. | none | At least one, each listed once. |
+| `sources` | Keys of the temperature sensors that drive the curve. The hottest wins. A sensor's key is the one its sensor log uses as a column name, such as `cpu.package.temp`. | none | At least one, each listed once. |
 | `points` | `[temperature in °C, duty in %]` pairs. Between two points the duty is interpolated; below the first it holds the first duty, above the last the last. | none | 2 to 16 points, temperatures strictly increasing and at most 125 °C, duty 0 to 100 and never going down as the temperature rises, **the last point at 100 %**. |
 | `enabled` | `false` keeps the curve in the file and leaves the channel to the BIOS. | `true` | |
 | `hysteresis-c` | Degrees the temperature must fall before the duty is lowered. | `3` | 0 to 20. |
