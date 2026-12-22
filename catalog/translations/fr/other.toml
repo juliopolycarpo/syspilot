@@ -54,6 +54,11 @@ title = "Désactiver les applications pour les sites web"
 summary = "Les liens des sites web associés à une application n'ouvrent plus directement cette application."
 
 [[tweak]]
+id = "other.open-with-store"
+title = "Ne plus proposer le Microsoft Store pour un fichier inconnu"
+summary = "Quand aucune application ne peut ouvrir un fichier, Windows ne propose plus d'en chercher une dans le Microsoft Store."
+
+[[tweak]]
 id = "other.search-highlights"
 title = "Désactiver les points forts de la recherche"
 summary = "La recherche n'affiche plus de points forts dans la zone de recherche ni sur sa page d'accueil."
@@ -65,10 +70,41 @@ summary = "Le bouton Affichage des tâches n'apparaît plus dans la barre des t�
 side-effects = "Le bouton bascule Affichage des tâches est grisé dans Paramètres."
 
 [[tweak]]
+id = "other.taskbar-search"
+title = "Recherche dans la barre des tâches"
+summary = "Détermine comment la recherche apparaît dans la barre des tâches."
+side-effects = "Vous ne pouvez pas le modifier dans Paramètres tant qu'il est maintenu."
+
+[[tweak.choice]]
+key = "hidden"
+label = "Masquée"
+effect = "La barre des tâches n'a pas de recherche. Appuyer sur la touche Windows et taper permet toujours de chercher."
+
+[[tweak.choice]]
+key = "icon"
+label = "Icône"
+effect = "La recherche est une icône."
+
+[[tweak.choice]]
+key = "icon-label"
+label = "Icône et étiquette"
+effect = "La recherche est une icône avec son nom."
+
+[[tweak.choice]]
+key = "box"
+label = "Zone de recherche"
+effect = "La recherche est une zone où vous pouvez taper."
+
+[[tweak]]
 id = "other.start-recommended-section"
 title = "Supprimer la section Recommandations de Démarrer"
 summary = "Le menu Démarrer n'affiche plus du tout la section Recommandations. « Masquer les recommandations dans Démarrer » désactive seulement ses conseils et raccourcis."
 side-effects = "Les fichiers et applications que Démarrer aurait recommandés n'y sont plus listés."
+
+[[tweak]]
+id = "other.start-website-recommendations"
+title = "Masquer les recommandations de sites web dans Démarrer"
+summary = "La section Recommandations ne suggère plus de sites web d'après votre navigation."
 
 [[tweak]]
 id = "other.start-recently-added-apps"
@@ -147,6 +183,11 @@ id = "other.start-account-notifications"
 title = "Masquer les notifications de compte dans le menu Démarrer"
 summary = "Le menu Démarrer n'affiche plus de rappels sur l'image de votre compte."
 side-effects = "Vous risquez de manquer des rappels pour vous reconnecter, sauvegarder votre PC, gérer le stockage en ligne ou gérer un abonnement Microsoft 365 ou Xbox."
+
+[[tweak]]
+id = "other.notification-bell"
+title = "Toujours afficher la cloche de notification"
+summary = "La cloche reste à côté de l'horloge. Par défaut, elle n'apparaît que dans certains cas, comme quand les notifications sont en mode silencieux."
 
 [[tweak]]
 id = "other.screen-saver"

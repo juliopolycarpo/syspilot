@@ -73,7 +73,7 @@ Windows.
 | `side-effects` | optional         | What else changes or stops working. Leave it out when there is nothing to say.               |
 | `reboot`       | optional         | `none` (default), `sign-out` or `restart`: what must happen before the change is complete.   |
 | `source`       | yes              | One primary Microsoft page, see [Sources](#sources).                                         |
-| `min-build`    | optional         | First Windows build the entry applies to: `22000`, `22621` or `26100`.                       |
+| `min-build`    | optional         | First Windows build the entry applies to: `22000`, `22621`, `26100` or `26200`.              |
 | `audit`        | optional         | `true` for detect-only entries, see [Audit entries](#audit-entries).                         |
 | `triggers`     | optional         | When the engine re-evaluates the entry: `boot`, `logon`, `resume`, `change` or `{ interval = secs }` (60 or more). Leave it out for the defaults of the actions. |
 | `requires`     | optional         | IDs of the entries this one does nothing without, see [Requirements](#requirements).         |

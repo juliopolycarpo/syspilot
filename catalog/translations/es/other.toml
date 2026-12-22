@@ -54,6 +54,11 @@ title = "Desactivar las aplicaciones para sitios web"
 summary = "Los vínculos de sitios web registrados con una aplicación ya no abren esa aplicación directamente."
 
 [[tweak]]
+id = "other.open-with-store"
+title = "Dejar de ofrecer Microsoft Store para archivos desconocidos"
+summary = "Cuando ninguna aplicación puede abrir un archivo, Windows ya no ofrece buscar una en Microsoft Store."
+
+[[tweak]]
 id = "other.search-highlights"
 title = "Desactivar los aspectos destacados de la búsqueda"
 summary = "Búsqueda deja de mostrar aspectos destacados en el cuadro de búsqueda y en la página principal de Búsqueda."
@@ -65,10 +70,41 @@ summary = "El botón Vista de tareas ya no aparece en la barra de tareas."
 side-effects = "El interruptor de Vista de tareas en Configuración aparece atenuado."
 
 [[tweak]]
+id = "other.taskbar-search"
+title = "Búsqueda en la barra de tareas"
+summary = "Decide cómo aparece Búsqueda en la barra de tareas."
+side-effects = "No puedes cambiarlo en Configuración mientras se mantenga."
+
+[[tweak.choice]]
+key = "hidden"
+label = "Oculta"
+effect = "La barra de tareas no tiene Búsqueda. Pulsar la tecla Windows y escribir sigue buscando."
+
+[[tweak.choice]]
+key = "icon"
+label = "Icono"
+effect = "Búsqueda es un icono."
+
+[[tweak.choice]]
+key = "icon-label"
+label = "Icono y etiqueta"
+effect = "Búsqueda es un icono con su nombre."
+
+[[tweak.choice]]
+key = "box"
+label = "Cuadro de búsqueda"
+effect = "Búsqueda es un cuadro en el que puedes escribir."
+
+[[tweak]]
 id = "other.start-recommended-section"
 title = "Quitar la sección de recomendaciones de Inicio"
 summary = "El menú Inicio ya no muestra la sección Recomendado. \"Ocultar las recomendaciones en Inicio\" solo desactiva sus consejos y accesos directos."
 side-effects = "Los archivos y aplicaciones que Inicio habría recomendado ya no aparecen ahí."
+
+[[tweak]]
+id = "other.start-website-recommendations"
+title = "Ocultar las recomendaciones de sitios web en Inicio"
+summary = "La sección Recomendado ya no sugiere sitios web según lo que visitas."
 
 [[tweak]]
 id = "other.start-recently-added-apps"
@@ -147,6 +183,11 @@ id = "other.start-account-notifications"
 title = "Ocultar las notificaciones de cuenta en Inicio"
 summary = "Inicio deja de mostrar avisos en la imagen de tu cuenta."
 side-effects = "Podrías perderte avisos para volver a iniciar sesión, hacer una copia de seguridad del PC, gestionar el almacenamiento en la nube o gestionar una suscripción de Microsoft 365 o Xbox."
+
+[[tweak]]
+id = "other.notification-bell"
+title = "Mostrar siempre la campana de notificaciones"
+summary = "La campana permanece junto al reloj. De forma predeterminada solo aparece en algunos casos, como cuando las notificaciones están silenciadas."
 
 [[tweak]]
 id = "other.screen-saver"

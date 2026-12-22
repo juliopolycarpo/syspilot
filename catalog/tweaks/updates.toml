@@ -202,6 +202,43 @@ source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-u
 registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\WindowsUpdate', name = "AllowAutoWindowsUpdateDownloadOverMeteredNetwork", data = { dword = 1 } }
 
 [[tweak]]
+id = "updates.background-bandwidth"
+title = "Speed limit for update downloads"
+summary = "Decides how much of your connection updates and Microsoft Store apps may use while they download in the background."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Delivery Optimization > Maximum Background Download Bandwidth (percentage). Sets HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization\DOPercentageMaxBackgroundBandwidth (REG_DWORD) to 10, 25, 50 or 75, the percentage of the available download bandwidth that Delivery Optimization uses across all background downloads. Downloads from PCs on the local network aren't limited. The cited page gives the range 0 to 100; the value's name comes from DeliveryOptimization.admx, the policy's definition in Windows. Applies to Windows 10 1803 and later and Windows 11.'''
+level = "simple"
+category = "updates"
+side-effects = "Updates take longer to download. Downloads you start yourself aren't limited."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-deliveryoptimization#dopercentagemaxbackgroundbandwidth"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization', name = "DOPercentageMaxBackgroundBandwidth", data = { dword = 25 } }
+
+[[tweak.choice]]
+key = "10-percent"
+label = "10%"
+effect = "Background downloads use up to 10% of the available speed."
+values = [10]
+
+[[tweak.choice]]
+key = "25-percent"
+label = "25%"
+effect = "Background downloads use up to 25% of the available speed."
+values = [25]
+
+[[tweak.choice]]
+key = "50-percent"
+label = "50%"
+effect = "Background downloads use up to 50% of the available speed."
+values = [50]
+
+[[tweak.choice]]
+key = "75-percent"
+label = "75%"
+effect = "Background downloads use up to 75% of the available speed."
+values = [75]
+
+[[tweak]]
 id = "updates.ask-before-download"
 title = "Ask before downloading Windows updates"
 summary = "Windows Update tells you when updates are ready and waits for you to download and install them in Settings."
@@ -233,3 +270,34 @@ source = "https://learn.microsoft.com/windows/deployment/update/waas-wu-settings
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU', name = "NoAutoRebootWithLoggedOnUsers", data = { dword = 1 } }
+
+[[tweak]]
+id = "updates.notifications"
+title = "Update notifications"
+summary = "Decides which notifications about updates Windows shows."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Update > Manage end user experience > Display options for update notifications. Sets two REG_DWORD values under HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate: SetUpdateNotificationLevel to 1 (the policy is on) and UpdateNotificationLevel to 1 (turn off all notifications, excluding restart warnings) or 2 (including restart warnings). The cited page lists the levels; the second value's name comes from WindowsUpdate.admx, the policy's definition in Windows. It doesn't control when updates are downloaded and installed. Applies to Windows 10 1809 and later and Windows 11.'''
+level = "advanced"
+category = "updates"
+direction = "weakens"
+risk = "If updates also wait for you, nothing tells you that a security update is missing."
+side-effects = "No effect on Home editions."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-update#updatenotificationlevel"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\WindowsUpdate', name = "SetUpdateNotificationLevel", data = { dword = 1 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\WindowsUpdate', name = "UpdateNotificationLevel", data = { dword = 1 } }
+
+[[tweak.choice]]
+key = "restart-warnings"
+label = "Restart warnings only"
+effect = "Windows shows only warnings that it's about to restart."
+values = [1, 1]
+
+[[tweak.choice]]
+key = "none"
+label = "None"
+effect = "Windows shows nothing about updates, not even before it restarts."
+risk = "Windows can restart to finish an update without a warning, and unsaved work is lost."
+values = [1, 2]

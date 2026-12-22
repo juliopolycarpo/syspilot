@@ -29,7 +29,7 @@ const ALLOWED_SOURCE_HOSTS: [&str; 7] = [
 ];
 
 /// Windows 11 builds an entry may require: 21H2, 22H2 and 24H2.
-const ALLOWED_MIN_BUILDS: [u32; 3] = [22000, 22621, 26100];
+const ALLOWED_MIN_BUILDS: [u32; 4] = [22000, 22621, 26100, 26200];
 
 /// Longest title that fits the list view without truncation.
 const MAX_TITLE_CHARS: usize = 60;
@@ -47,6 +47,7 @@ const PROPER_NOUNS: &[&str] = &[
     "AutoPlay",
     "AutoRun",
     "Bar",
+    "Bin",
     "Bluetooth",
     "Boot",
     "Click",
@@ -58,6 +59,7 @@ const PROPER_NOUNS: &[&str] = &[
     "Desktop",
     "Device",
     "Do",
+    "Downloads",
     "Edge",
     "Error",
     "Experience",
@@ -77,6 +79,7 @@ const PROPER_NOUNS: &[&str] = &[
     "PowerShell",
     "Program",
     "Recall",
+    "Recycle",
     "Remote",
     "Reporting",
     "Rewards",
@@ -88,6 +91,7 @@ const PROPER_NOUNS: &[&str] = &[
     "Spotlight",
     "Start",
     "Storage",
+    "Store",
     "Task",
     "Update",
     "Wi-Fi",
@@ -305,7 +309,7 @@ fn title_problems(id: &str, title: &str) -> Vec<String> {
         found.push(problem(id, "title starting with a capital letter", format!("{title:?}")));
     }
     // "Do not …" on a switch reads as a double negative once it is on.
-    if title.starts_with("Do not ") {
+    if title.starts_with("Do not ") || title.starts_with("Don't ") {
         found.push(problem(id, "title not starting with \"Do not\"", "Do not"));
     }
     let first_word = title.split_whitespace().next().unwrap_or_default();
@@ -977,8 +981,10 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
 
     #[test]
     fn titles_must_not_start_with_do_not() {
-        let found = title_problems("reliability.x", "Do not restart automatically after a crash");
-        assert!(found.iter().any(|p| p.contains("received: Do not")), "{found:?}");
+        for title in ["Do not restart after a crash", "Don't restart after a crash"] {
+            let found = title_problems("reliability.x", title);
+            assert!(found.iter().any(|p| p.contains("received: Do not")), "({title}): {found:?}");
+        }
         let found = title_problems("reliability.x", "Turn off automatic restart after a crash");
         assert!(
             found.is_empty(),
