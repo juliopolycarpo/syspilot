@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 mod read;
 pub use read::{
-    Sampler, image_path, inspect, pids, power_throttling, process_times, read_settings,
+    Sampler, image_path, inspect, open_process, pids, power_throttling, process_list,
+    process_times, read_settings,
 };
 
 /// A Windows process priority class.

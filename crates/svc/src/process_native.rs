@@ -3,8 +3,8 @@
 use std::io;
 
 use syspilot_proto::process::{
-    Eco, Priority, ProcessId, ProcessRow, Settings, image_path, inspect, pids, power_throttling,
-    process_times, read_settings,
+    Eco, Priority, ProcessId, ProcessRow, Settings, image_path, inspect, open_process, pids,
+    power_throttling, process_times, read_settings,
 };
 use syspilot_proto::win::{OwnedHandle, process_token, token_user_sid};
 use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
@@ -12,7 +12,7 @@ use windows_sys::Win32::Security::TOKEN_QUERY;
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
     ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS,
-    IDLE_PRIORITY_CLASS, IsProcessCritical, NORMAL_PRIORITY_CLASS, OpenProcess,
+    IDLE_PRIORITY_CLASS, IsProcessCritical, NORMAL_PRIORITY_CLASS,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SYNCHRONIZE,
     ProcessPowerThrottling, REALTIME_PRIORITY_CLASS, SetPriorityClass, SetProcessInformation,
@@ -49,20 +49,19 @@ impl Processes for NativeProcesses {
 
 fn open_target(id: ProcessId, path: &str) -> io::Result<OwnedHandle> {
     let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION | PROCESS_SYNCHRONIZE;
-    // SAFETY: no pointers are passed.
-    let raw = unsafe { OpenProcess(rights, 0, id.pid) };
-    // SAFETY: OpenProcess created a handle for us or returned null on failure.
-    let process = unsafe { OwnedHandle::new(raw) }?;
+    let process = open_process(id.pid, rights)?;
     // Keep this handle through the writes. A PID lookup alone can select a
     // different process after Windows reuses the PID.
     let (created, _) = process_times(&process)?;
     let image = image_path(&process)?;
-    if created != id.created || image != path {
+    if created != id.created || image.as_os_str() != path {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!(
-                "(process {}): expected {path} created {} | received: {image} created {created}",
-                id.pid, id.created
+                "(process {}): expected {path} created {} | received: {} created {created}",
+                id.pid,
+                id.created,
+                image.display()
             ),
         ));
     }
@@ -218,12 +217,8 @@ mod tests {
         let row = native.inspect(pid).unwrap();
         let id = row.id.expect("expected known process identity");
         let path = row.path.expect("expected known process path");
-        // SAFETY: no pointers are passed.
-        let raw = unsafe {
-            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION, 0, pid)
-        };
-        // SAFETY: OpenProcess created a handle for us or returned null.
-        let handle = unsafe { OwnedHandle::new(raw) }.unwrap();
+        let handle =
+            open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION).unwrap();
 
         use windows_sys::Win32::System::Threading::{
             PROCESS_POWER_THROTTLING_CURRENT_VERSION,

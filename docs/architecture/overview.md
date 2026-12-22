@@ -33,7 +33,7 @@ describes the service side and the seams the app plugs into.
 | `hw`     | `proto`, `pawnio`  | Sensor providers and the hub that samples them; the tuning backends. |
 | `sensors`| `proto`, `hw`     | The sensor worker: reads hardware on the service's behalf and, with the `fan-control` feature, follows fan curves. |
 | `ctl`    | `proto`, `text` | Command parser and console client. Release client commands run in `syspilot-ctl.exe` under the caller's token. |
-| `svc`    | `ctl`, `proto`, `engine`, `hw`, `pawnio` | Event loop, pipe server, installer, command line. Uses `hw` only for the hub, `pawnio` only to see whether the driver is installed. |
+| `svc`    | `ctl`, `proto`, `engine`, `hw` | Event loop, pipe server, installer, command line. Uses `hw` only for the hub and to see whether the PawnIO driver is installed. |
 | `update` | `proto`            | The updater: finds a new release, verifies its signature and hands it to Windows Installer, on the service's behalf. |
 | `tune`   | `proto`, `hw`      | The tuner: reads and sets tuning values through a vendor's driver (`hw::tuning`), on the service's behalf. |
 | `text`   | `proto`            | The text the app and the companion show, in every language they speak, and the choice of language ([decision 87](../decisions.md#87-ui-text-lives-in-a-compiled-syspilot-text-crate-with-exhaustive-language-tables)). The app and `syspilot-ctl` also take the English texts of the catalog from it, which the service does not carry ([decision 100](../decisions.md#100-the-service-carries-the-catalog-without-its-descriptions)). A release of the service never links it; a debug build does through `ctl`, whose commands it runs itself. |

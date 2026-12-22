@@ -9,13 +9,14 @@
 use std::os::windows::io::AsRawHandle;
 use std::ptr;
 
-use syspilot_proto::win::{OwnedHandle, PipeStream, process_token, token_user_sid};
+use syspilot_proto::process::open_process;
+use syspilot_proto::win::{PipeStream, process_token, token_user_sid};
 use windows_sys::Win32::Security::{
     CheckTokenMembership, CreateWellKnownSid, RevertToSelf, SECURITY_MAX_SID_SIZE, TOKEN_QUERY,
     WinBuiltinAdministratorsSid,
 };
 use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient};
-use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
 
 /// Whether the calling thread's effective token has the Administrators
 /// group enabled. Any failure reads as "no".
@@ -138,11 +139,7 @@ pub fn pipe_client_process_sid(pipe: &PipeStream) -> Option<String> {
 /// The SID of the account process `process_id` runs as, from its token.
 /// `None` when there is no such process or this process may not look at it.
 fn process_owner_sid(process_id: u32) -> Option<String> {
-    // SAFETY: no pointers are passed.
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
-    // SAFETY: `OpenProcess` returned `process` to this caller alone, or null
-    // on failure, which `new` refuses.
-    let process = unsafe { OwnedHandle::new(process) }.ok()?;
+    let process = open_process(process_id, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
     let token = process_token(&process, TOKEN_QUERY).ok()?;
     token_user_sid(&token)
 }
@@ -151,7 +148,7 @@ fn process_owner_sid(process_id: u32) -> Option<String> {
 mod tests {
     use super::*;
     use std::mem::ManuallyDrop;
-    use syspilot_proto::win::{current_process_token, token_is_elevated};
+    use syspilot_proto::win::{OwnedHandle, current_process_token, token_is_elevated};
 
     /// A handle to this process's token.
     fn own_token() -> OwnedHandle {

@@ -14,17 +14,15 @@
 
 use std::time::{Duration, Instant};
 
-use syspilot_proto::win::{OwnedHandle, from_wide, last_error_code};
+use syspilot_proto::process::{open_process, process_list};
+use syspilot_proto::win::OwnedHandle;
 use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessCommandLineInformation,
 };
-use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, UNICODE_STRING, WAIT_OBJECT_0};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
+use windows_sys::Win32::Foundation::{UNICODE_STRING, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    TerminateProcess, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+    WaitForSingleObject,
 };
 
 /// The image file name of the processes this module looks for.
@@ -95,45 +93,21 @@ fn wait_millis(patience: Duration) -> u32 {
 
 /// The ids of the running processes whose image file is `name`.
 fn process_ids_named(name: &str) -> Vec<u32> {
-    // SAFETY: a process snapshot takes no process id and has no preconditions.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    // SAFETY: `CreateToolhelp32Snapshot` returned `snapshot` to this caller
-    // alone, or `INVALID_HANDLE_VALUE` on failure, which `new` refuses.
-    let snapshot = unsafe { OwnedHandle::new(snapshot) }.unwrap_or_else(|error| {
-        panic!("(process list): expected the running processes | received: {error}")
-    });
-    let mut entry =
-        PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-    let mut ids = Vec::new();
-    // SAFETY: `snapshot` is a valid snapshot handle and `entry` a live
-    // PROCESSENTRY32W whose `dwSize` is set, as the call requires.
-    let mut more = unsafe { Process32FirstW(snapshot.raw(), &mut entry) } != 0;
-    while more {
-        if from_wide(&entry.szExeFile).eq_ignore_ascii_case(name) {
-            ids.push(entry.th32ProcessID);
-        }
-        // SAFETY: as for `Process32FirstW`.
-        more = unsafe { Process32NextW(snapshot.raw(), &mut entry) } != 0;
-    }
-    // Anything but the end of the list is a failure part way, whose partial
-    // list would hide a ping.
-    let last_error = last_error_code();
-    assert_eq!(
-        last_error, ERROR_NO_MORE_FILES,
-        "(process list): expected the walk to end with ERROR_NO_MORE_FILES | received: error {last_error}"
-    );
-    ids
+    process_list()
+        .unwrap_or_else(|error| {
+            panic!("(process list): expected the running processes | received: {error}")
+        })
+        .into_iter()
+        .filter(|(_, listed)| listed.eq_ignore_ascii_case(name))
+        .map(|(pid, _)| pid)
+        .collect()
 }
 
 /// Opens process `pid` with the rights this module uses, or `None` when it
 /// can't be: it has gone, or is not the caller's to open.
 fn open(pid: u32) -> Option<OwnedHandle> {
     let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
-    // SAFETY: no pointers are passed.
-    let process = unsafe { OpenProcess(rights, 0, pid) };
-    // SAFETY: `OpenProcess` returned `process` to this caller alone, or null
-    // on failure, which `new` refuses.
-    unsafe { OwnedHandle::new(process) }.ok()
+    open_process(pid, rights).ok()
 }
 
 /// The command line of `process`, opened with at least

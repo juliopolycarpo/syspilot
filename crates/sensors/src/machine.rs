@@ -229,7 +229,7 @@ mod tests {
         assert!(!machine.system.summary.os.is_empty(), "the Windows version is always known");
         assert_eq!(
             matches!(machine.driver, DriverState::Missing),
-            syspilot_pawnio::installed_version().is_none()
+            syspilot_hw::driver::installed_version().is_none()
         );
         let keys: Vec<&str> = machine.features.iter().map(|feature| feature.key.as_str()).collect();
         assert_eq!(

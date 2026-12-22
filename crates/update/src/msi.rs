@@ -8,7 +8,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use syspilot_proto::win::wide;
+use syspilot_proto::win::{wide, windows_directory};
 use windows_sys::Win32::Foundation::{
     HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
 };
@@ -16,7 +16,6 @@ use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
     MSIDBOPEN_READONLY, MSIHANDLE, MsiCloseHandle, MsiDatabaseOpenViewW, MsiOpenDatabaseW,
     MsiRecordGetStringW, MsiViewExecute, MsiViewFetch,
 };
-use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::release::Packages;
@@ -47,16 +46,11 @@ fn checked(status: u32, action: &str, package: &Path) -> Result<(), String> {
     }
 }
 
-/// The Windows system directory, where `msiexec.exe` is. Asked of Windows
-/// and not of the environment, which the caller could have changed.
-fn system_directory() -> Result<PathBuf, String> {
-    let mut buffer = [0u16; 260];
-    // SAFETY: `buffer` is as long as the count given.
-    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
-    if length == 0 || length >= buffer.len() {
-        return Err("(system directory): expected Windows to name it | received: nothing".into());
-    }
-    Ok(PathBuf::from(String::from_utf16_lossy(&buffer[..length])))
+/// `msiexec.exe` in the Windows system directory. Asked of Windows and not of
+/// the environment, which the caller could have changed.
+fn msiexec_path() -> Result<PathBuf, String> {
+    let windows = windows_directory().map_err(|error| error.to_string())?;
+    Ok(windows.join(r"System32\msiexec.exe"))
 }
 
 /// The real Windows Installer.
@@ -96,7 +90,7 @@ impl Packages for WindowsInstaller {
     fn install(&self, package: &Path, log: &Path) -> Result<(), String> {
         // By full path: nothing is searched for, so nothing else can run in
         // its place.
-        let msiexec = system_directory()?.join("msiexec.exe");
+        let msiexec = msiexec_path()?;
         let arguments = [
             OsStr::new("/i"),
             package.as_os_str(),
@@ -159,13 +153,13 @@ mod tests {
     use std::fs::File;
     use std::io::{BufRead, BufReader, Read};
     use std::time::{Duration, Instant};
-    use syspilot_proto::win::OwnedHandle;
+    use syspilot_proto::process::open_process;
     use windows_sys::Win32::Foundation::{GetHandleInformation, WAIT_TIMEOUT};
     use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
         MSIDBOPEN_CREATE, MsiCreateRecord, MsiDatabaseCommit, MsiRecordSetStringW,
     };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
     };
 
     /// Set in the process that plays the updater in
@@ -174,22 +168,13 @@ mod tests {
     /// What the stand-in updater prints before the process id of its child.
     const CHILD_MARK: &str = "stand-in installer process id: ";
 
-    /// Opens the process `id` with `access`, or `None` when there is none.
-    fn open_process(id: u32, access: u32) -> Option<OwnedHandle> {
-        // SAFETY: plain call; no pointers are passed.
-        let handle = unsafe { OpenProcess(access, 0, id) };
-        // SAFETY: `OpenProcess` returned `handle` to this caller alone, or
-        // null on failure, which `new` refuses.
-        unsafe { OwnedHandle::new(handle) }.ok()
-    }
-
     /// Ends the process it names when dropped, so that a failed assertion
     /// leaves no `ping` behind.
     struct ProcessGuard(u32);
 
     impl ProcessGuard {
         fn is_running(&self) -> bool {
-            let Some(handle) = open_process(self.0, PROCESS_SYNCHRONIZE) else { return false };
+            let Ok(handle) = open_process(self.0, PROCESS_SYNCHRONIZE) else { return false };
             // SAFETY: `handle` is an open process handle with the right to wait.
             let wait = unsafe { WaitForSingleObject(handle.raw(), 0) };
             wait == WAIT_TIMEOUT
@@ -198,7 +183,7 @@ mod tests {
 
     impl Drop for ProcessGuard {
         fn drop(&mut self) {
-            let Some(handle) = open_process(self.0, PROCESS_TERMINATE) else { return };
+            let Ok(handle) = open_process(self.0, PROCESS_TERMINATE) else { return };
             // SAFETY: `handle` is open and has the right to terminate.
             unsafe { TerminateProcess(handle.raw(), 1) };
         }
@@ -236,7 +221,7 @@ mod tests {
         if std::env::var_os(STARTER_VARIABLE).is_none() {
             return;
         }
-        let ping = system_directory().unwrap().join("ping.exe");
+        let ping = windows_directory().unwrap().join(r"System32\ping.exe");
         let arguments = [OsStr::new("-n"), OsStr::new("20"), OsStr::new("127.0.0.1")];
         let child_id = start_detached(&ping, &arguments).unwrap().id();
         println!("{CHILD_MARK}{child_id}");
@@ -326,8 +311,12 @@ mod tests {
 
     #[test]
     fn the_system_directory_holds_windows_installer() {
-        let directory = system_directory().unwrap();
-        assert!(directory.join("msiexec.exe").is_file(), "{}", directory.display());
+        let msiexec = msiexec_path().unwrap();
+        assert!(
+            msiexec.is_file(),
+            "(installer path): expected a file | received: {}",
+            msiexec.display()
+        );
     }
 
     /// Runs `statement` on `database`, with `record` as its parameters when

@@ -754,7 +754,7 @@ impl WorkerHardware {
 
     /// The real machine.
     pub fn machine() -> Self {
-        Self::new(Arc::new(ProcessSpawner), syspilot_pawnio::installed_version)
+        Self::new(Arc::new(ProcessSpawner), syspilot_hw::driver::installed_version)
     }
 
     fn start(&mut self) -> Result<(Worker, Probed), String> {

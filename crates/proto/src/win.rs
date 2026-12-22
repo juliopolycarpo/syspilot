@@ -65,6 +65,38 @@ pub fn from_wide(buffer: &[u16]) -> String {
     String::from_utf16_lossy(&buffer[..length])
 }
 
+/// Appends `argument` to the command line `out`, quoted when needed, so that
+/// the child's C runtime and `CommandLineToArgvW` read exactly `argument` back.
+pub fn quote_argument(argument: &str, out: &mut String) {
+    let needs_quotes = argument.is_empty() || argument.contains([' ', '\t', '\n', '\x0b', '"']);
+    if !needs_quotes {
+        out.push_str(argument);
+        return;
+    }
+    out.push('"');
+    let mut backslashes = 0;
+    for character in argument.chars() {
+        match character {
+            '\\' => backslashes += 1,
+            '"' => {
+                // Backslashes before a quote are doubled, and the quote
+                // itself is escaped.
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            other => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                out.push(other);
+                backslashes = 0;
+            }
+        }
+    }
+    // Backslashes before the closing quote are doubled so it stays a quote.
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+}
+
 /// The calling thread's last Win32 error (`GetLastError`).
 ///
 /// Call it right after the API call that failed: any other Win32 call in
@@ -1585,18 +1617,46 @@ mod tests {
         );
     }
 
+    fn quoted(argument: &str) -> String {
+        let mut out = String::new();
+        quote_argument(argument, &mut out);
+        out
+    }
+
+    #[test]
+    fn plain_arguments_are_not_quoted() {
+        for argument in ["/flushdns", "--instance", r"C:\path\file.txt"] {
+            assert_eq!(quoted(argument), argument, "(quoting {argument:?}): expected it as it is");
+        }
+    }
+
+    #[test]
+    fn arguments_with_white_space_quotes_or_nothing_are_quoted_and_escaped() {
+        for (argument, expected) in [
+            ("", r#""""#),
+            ("a b", r#""a b""#),
+            ("a\tb", "\"a\tb\""),
+            ("a\nb", "\"a\nb\""),
+            ("a\x0bb", "\"a\x0bb\""),
+            (r#"say "hi""#, r#""say \"hi\"""#),
+            (r"C:\dir with space\", r#""C:\dir with space\\""#),
+            (r#"a\"b"#, r#""a\\\"b""#),
+        ] {
+            let actual = quoted(argument);
+            assert_eq!(
+                actual, expected,
+                "(quoting {argument:?}): expected {expected} | received: {actual}"
+            );
+        }
+    }
+
     /// The token of a process opened by ID is the same user's, and a handle
     /// that is not a process is refused with the system's error.
     #[test]
     fn the_token_of_a_process_handle_is_that_processes_and_a_file_is_refused() {
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        // SAFETY: no pointers are passed.
-        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, std::process::id()) };
-        // SAFETY: `OpenProcess` returned `raw` to this caller alone, or null
-        // on failure, which `new` refuses.
-        let process = unsafe { OwnedHandle::new(raw) }
+        use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
+        let pid = std::process::id();
+        let process = crate::process::open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
             .unwrap_or_else(|error| panic!("(OpenProcess): expected a handle | received: {error}"));
         let token = process_token(&process, TOKEN_QUERY).unwrap_or_else(|error| {
             panic!("(process_token): expected a token | received: {error}")

@@ -20,7 +20,7 @@ use syspilot_hw::cpu::{CpuIdentity, CpuTopology, IntelCpuProvider, SystemClock, 
 use syspilot_hw::dimm::{DimmProvider, describe_controller};
 use syspilot_hw::driver;
 use syspilot_hw::pch::{PchThermalProvider, describe_identity};
-use syspilot_pawnio::{Error, Executor, PawnIo};
+use syspilot_pawnio::{Error, Executor, PawnIo, Version};
 use syspilot_proto::message::DriverState;
 use syspilot_proto::sensor::SensorKind;
 
@@ -317,6 +317,24 @@ fn the_intel_provider_reads_plausible_temperatures_and_power() {
         values[hottest],
         core_values.iter().copied().reduce(f64::max),
         "(cpu.core-max.temp): expected the maximum of the core temperatures"
+    );
+}
+
+#[test]
+fn the_uninstall_entry_agrees_with_the_running_driver() {
+    if !enabled("the_uninstall_entry_agrees_with_the_running_driver") {
+        return;
+    }
+    let device = PawnIo::open().unwrap_or_else(|error| {
+        panic!("(driver test): expected an open driver | received: {error}")
+    });
+    let running = device.driver_version().unwrap();
+    let installed =
+        driver::installed_version().expect("(installed version): expected the uninstall entry");
+    assert_eq!(
+        Version::parse(&installed),
+        Some(running),
+        "(installed version): expected the running driver's version | received: {installed:?}"
     );
 }
 

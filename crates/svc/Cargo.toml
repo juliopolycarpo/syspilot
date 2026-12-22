@@ -27,7 +27,6 @@ syspilot-ctl.workspace = true
 syspilot-proto.workspace = true
 syspilot-engine.workspace = true
 syspilot-hw.workspace = true
-syspilot-pawnio.workspace = true
 miniz_oxide.workspace = true
 postcard.workspace = true
 windows-sys = { workspace = true, features = [

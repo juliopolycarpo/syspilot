@@ -51,11 +51,8 @@
 
 use std::fmt::Debug;
 
-use syspilot_proto::win::OwnedHandle;
-use windows_sys::Win32::Foundation::FILETIME;
-use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-};
+use syspilot_proto::process::{open_process, process_times};
+use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
 use windows_sys::Win32::System::WindowsProgramming::{
     QueryInterruptTime, QueryUnbiasedInterruptTime,
 };
@@ -179,21 +176,8 @@ impl BootId {
 /// The creation time of the System process as a `FILETIME` value, or `None`
 /// when it can't be read or isn't a time.
 fn system_process_creation_time() -> Option<i64> {
-    // SAFETY: no pointers are passed.
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, SYSTEM_PROCESS_ID) };
-    // SAFETY: `OpenProcess` returned `process` to this caller alone, or null
-    // on failure, which `new` refuses.
-    let process = unsafe { OwnedHandle::new(process) }.ok()?;
-    let unset = || FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-    let (mut creation, mut exit, mut kernel, mut user) = (unset(), unset(), unset(), unset());
-    // SAFETY: `process` was opened with the right the call needs, and the four
-    // out-pointers are valid for a `FILETIME` each.
-    let read =
-        unsafe { GetProcessTimes(process.raw(), &mut creation, &mut exit, &mut kernel, &mut user) };
-    if read == 0 {
-        return None;
-    }
-    let ticks = (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
+    let process = open_process(SYSTEM_PROCESS_ID, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+    let (ticks, _) = process_times(&process).ok()?;
     // A creation time of 0 is the value of a process that has none.
     i64::try_from(ticks).ok().filter(|&ticks| ticks > 0)
 }

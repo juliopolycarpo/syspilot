@@ -299,7 +299,6 @@ name = "syspilot-sensors"
 version = "0.7.0"
 dependencies = [
  "syspilot-hw",
- "syspilot-pawnio",
  "syspilot-proto",
  "syspilot-resource",
 ]
@@ -313,7 +312,6 @@ dependencies = [
  "syspilot-ctl",
  "syspilot-engine",
  "syspilot-hw",
- "syspilot-pawnio",
  "syspilot-proto",
  "syspilot-resource",
  "windows-sys 0.101.0",
