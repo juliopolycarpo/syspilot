@@ -82,10 +82,11 @@ Verified here:
   uninstalling put the default back.
 - Setting the clocks and voltages of processor states 1 to 7 and the voltage of
   memory state 2, and reading them back, through an installed service.
-- Values gone after a restart of the machine: after eight restarts in December
-  2026, seven of them after an unexpected shutdown, the service found all 16
-  values of a setting changed and set them again. Three other restarts left no
-  line in the history, and why isn't known.
+- Values gone after a restart of the machine. Of twelve restarts from 5 to 21
+  December 2026, eight (seven of them after an unexpected shutdown) found all 16
+  values of a setting changed, and the service set them again. After one it held
+  the values back because of an unexpected shutdown. Three left no line in the
+  history, and why isn't known.
 - That a reset of the graphics engine (`LiveKernelEvent 141`) clears the
   processor and memory states and leaves the power limit. The service isn't
   told, so until it next looks at the card it goes on reporting the values as
