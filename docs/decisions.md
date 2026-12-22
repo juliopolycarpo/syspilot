@@ -3977,8 +3977,9 @@ the classes.
 **Decision.** The package has one language, English, and one sentence of its
 own that a person reads: that a newer version is already installed. A property
 holds it, and four actions before `LaunchConditions` set it in English,
-Portuguese (Brazil), Spanish or French from `UserLanguageID`.
-`test-package.ps1` asks a built package for each of them.
+Portuguese, Spanish or French from `UserLanguageID`, whatever the country, as
+the app does. `test-package.ps1` asks a built package for each of them, in the
+sequence with a window and in the one without.
 
 **Why.** Windows Installer's own way is a package per language with a
 transform for each one, embedded or chosen by a launcher. That is a build per
