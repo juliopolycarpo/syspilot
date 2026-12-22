@@ -152,10 +152,12 @@ dependency, never linked).
 
 `crates/engine/tests/os.rs` and `crates/svc/src/watch.rs` write scratch registry values;
 `crates/svc/src/host.rs` creates a `Global\` sensor section and `crates/svc/tests/service.rs`
-installs a real service. Those last two need an elevated terminal and fail with a message that
+installs a real service. Those last two need an elevated terminal, and so do a few tests of the
+pipe, the process watch, the sensor section (`crates/proto/src/win.rs`) and, with `fan-control`,
+the boot identity (`crates/hw/src/fan/boot.rs`). They fail with a message that
 says so without one (`crates/engine/tests/os.rs` skips its HKLM write and the write half of its
 power setting test when not elevated, and prints `skipped: ...`; nextest shows that line only
-with `--no-capture`. CI is elevated, so both run there).
+with `--no-capture`. CI is elevated, so all of them run there).
 
 - Registry writes go only under `HKLM\Software\SysPilot-Test` and `HKCU\Software\SysPilot-Test`.
 - Service, pipe and directory names come from an instance named `SysPilot-Test*`, never the

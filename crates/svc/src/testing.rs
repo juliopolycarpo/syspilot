@@ -11,6 +11,17 @@ use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 use crate::events::{Event, EventQueue};
+use crate::privilege::is_process_elevated;
+
+/// Fails a test that needs `what` when it doesn't run elevated, saying so:
+/// what Windows answers without the rights differs and explains nothing.
+#[track_caller]
+pub fn require_elevation(what: &str) {
+    assert!(
+        is_process_elevated(),
+        "(test environment): expected an elevated terminal, which {what} requires | received: a standard user"
+    );
+}
 
 /// How long the tests that wait for an event give it to arrive.
 pub const EVENT_PATIENCE: Duration = Duration::from_secs(10);
