@@ -120,7 +120,7 @@ impl Choice {
 
 /// One catalog entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Tweak {
     /// Stable identifier, e.g. `privacy.advertising-id`.
     pub id: String,
@@ -179,6 +179,7 @@ pub struct Tweak {
 
 /// One catalog file.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Catalog {
     /// Entries in display order.
     #[serde(rename = "tweak", default)]
@@ -718,6 +719,20 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Ad
     fn syntax_errors_are_reported() {
         let error = Catalog::parse("[[tweak]]\nid = 3").unwrap_err();
         assert!(matches!(error, CatalogError::Syntax(_)), "{error}");
+    }
+
+    /// Issue #642: a misspelt `min-build` was dropped, and the entry reached
+    /// the PCs it should have left alone.
+    #[test]
+    fn a_key_no_entry_has_is_an_error_that_names_it() {
+        let misspelt = with_change("level =", "min_build = 26100\nlevel =");
+        for (text, key) in [(misspelt, "min_build"), (format!("tweaks = []\n{VALID}"), "tweaks")] {
+            let error = Catalog::parse(&text).unwrap_err();
+            assert!(
+                matches!(&error, CatalogError::Syntax(message) if message.contains(key)),
+                "({key}): expected a syntax error that names it | received: {error}"
+            );
+        }
     }
 
     #[test]
