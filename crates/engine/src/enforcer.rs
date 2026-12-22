@@ -5401,51 +5401,29 @@ kind = \"Applied\"
         assert_eq!(restarted.store_error(), None);
     }
 
+    /// Whatever its other triggers are, and also when it has none.
     #[test]
     fn units_read_late_get_their_interval() {
-        let mut fixture = Fixture::new();
-        let action = registry_entry("test.value", Scope::Machine, "Value", 1).actions;
-        let timed = Entry {
-            id: "test.value".into(),
-            triggers: vec![vec![Trigger::Boot, Trigger::Interval(60)]],
-            actions: action,
-            audit: false,
-            not_applicable: None,
-        };
-        let mut restarted = restarted_with_the_originals_held(&mut fixture, vec![timed]);
-        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+        for triggers in [vec![Trigger::Boot, Trigger::Interval(60)], vec![Trigger::Interval(60)]] {
+            let mut fixture = Fixture::new();
+            let timed = Entry {
+                id: "test.value".into(),
+                triggers: vec![triggers.clone()],
+                actions: registry_entry("test.value", Scope::Machine, "Value", 1).actions,
+                audit: false,
+                not_applicable: None,
+            };
+            let mut restarted = restarted_with_the_originals_held(&mut fixture, vec![timed]);
+            fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
 
-        restarted.reconcile();
-        let now = fixture.fake.clock.monotonic();
-        assert_eq!(
-            restarted.next_deadline(),
-            Some(now + Duration::from_secs(60)),
-            "(deadline after the originals were read): expected the interval scheduled"
-        );
-    }
-
-    /// A unit read late is given its interval whatever its triggers are.
-    #[test]
-    fn a_unit_read_late_with_only_an_interval_gets_its_deadline() {
-        let mut fixture = Fixture::new();
-        let action = registry_entry("test.value", Scope::Machine, "Value", 1).actions;
-        let timed = Entry {
-            id: "test.value".into(),
-            triggers: vec![vec![Trigger::Interval(60)]],
-            actions: action,
-            audit: false,
-            not_applicable: None,
-        };
-        let mut restarted = restarted_with_the_originals_held(&mut fixture, vec![timed]);
-        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
-
-        restarted.reconcile();
-        let now = fixture.fake.clock.monotonic();
-        assert_eq!(
-            restarted.next_deadline(),
-            Some(now + Duration::from_secs(60)),
-            "(deadline after the originals were read, interval only): expected the interval scheduled"
-        );
+            restarted.reconcile();
+            let now = fixture.fake.clock.monotonic();
+            assert_eq!(
+                restarted.next_deadline(),
+                Some(now + Duration::from_secs(60)),
+                "({triggers:?}, originals read late): expected the interval scheduled"
+            );
+        }
     }
 
     /// The restart loses every deadline, and a start evaluates only the units

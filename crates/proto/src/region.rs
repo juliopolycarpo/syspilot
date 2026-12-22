@@ -310,15 +310,6 @@ impl UserPart {
     }
 }
 
-/// `parts` joined as English writes a list: "a", "a and b", "a, b and c".
-fn english_list(parts: &[&str]) -> String {
-    match parts {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 /// Why a job didn't do what it was started for, as data, so that the app
 /// says it in its own language. [`Display`](std::fmt::Display) is the
 /// English of the history and the command line.
@@ -442,7 +433,7 @@ impl std::fmt::Display for RegionProblem {
             ),
             Self::UserNotSet { parts, failure } => {
                 let names: Vec<&str> = parts.iter().map(|part| part.english()).collect();
-                write!(f, "Windows didn't set {}. {failure}", english_list(&names))
+                write!(f, "Windows didn't set {}. {failure}", crate::message::english_list(&names))
             }
         }
     }
