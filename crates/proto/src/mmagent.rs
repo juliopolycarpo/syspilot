@@ -307,11 +307,7 @@ impl fmt::Display for MmAgentProblem {
             }
             Self::Unsupported(parts) => {
                 let names: Vec<&str> = parts.iter().map(|part| part.english()).collect();
-                let list = match names.as_slice() {
-                    [] => String::new(),
-                    [only] => (*only).to_owned(),
-                    [first @ .., last] => format!("{} and {last}", first.join(", ")),
-                };
+                let list = crate::message::english_list(&names);
                 write!(f, "Windows doesn't let SysPilot change the {list} on this PC.")
             }
         }

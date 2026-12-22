@@ -393,16 +393,9 @@ pub struct EntryName {
     pub title: String,
 }
 
-/// The titles of `entries` as English prose: "A", "A and B", "A, B and C".
+/// The titles of `entries` as an English list.
 fn english_titles(entries: &[EntryName]) -> String {
-    match entries {
-        [] => String::new(),
-        [only] => only.title.clone(),
-        [first @ .., last] => {
-            let first: Vec<&str> = first.iter().map(|entry| entry.title.as_str()).collect();
-            format!("{} and {}", first.join(", "), last.title)
-        }
-    }
+    english_list(&entries.iter().map(|entry| entry.title.as_str()).collect::<Vec<_>>())
 }
 
 /// Why the service refused a request. [`Display`](std::fmt::Display) is the
@@ -1037,8 +1030,9 @@ mod note_bytes {
     pub fn serialize<S: Serializer>(note: &Option<HistoryNote>, to: S) -> Result<S::Ok, S::Error> {
         let Some(note) = note else { return to.serialize_none() };
         let bytes = postcard::to_stdvec(note).map_err(serde::ser::Error::custom)?;
-        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-        to.serialize_some(&hex)
+        let mut text = String::new();
+        crate::hex::encode_into(&bytes, &mut text);
+        to.serialize_some(&text)
     }
 
     /// A note that doesn't decode, as one a later release wrote may not,
@@ -1046,14 +1040,8 @@ mod note_bytes {
     pub fn deserialize<'de, D: Deserializer<'de>>(
         from: D,
     ) -> Result<Option<HistoryNote>, D::Error> {
-        let Some(hex) = Option::<String>::deserialize(from)? else { return Ok(None) };
-        if hex.len() % 2 != 0 {
-            return Ok(None);
-        }
-        let bytes: Option<Vec<u8>> = (0..hex.len())
-            .step_by(2)
-            .map(|at| hex.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()))
-            .collect();
+        let text = Option::<String>::deserialize(from)?;
+        let bytes = text.and_then(|text| crate::hex::decode(&text));
         Ok(bytes.and_then(|bytes| postcard::from_bytes(&bytes).ok()))
     }
 }
@@ -1112,11 +1100,8 @@ impl HistoryEvent {
                     parts.push(format!("{count} {noun} of {plan}"));
                 }
                 parts.extend(switches.iter().map(ToString::to_string));
-                let line = format!("Put back {}", english_list(&parts));
-                match cause {
-                    Some(cause) => format!("{line} {cause}"),
-                    None => line,
-                }
+                let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+                put_back(&parts, cause.as_ref())
             }
             HistoryNote::PowerSwitched { plan, on_battery } => {
                 let source = if *on_battery { "on battery" } else { "plugged in" };
@@ -1127,16 +1112,12 @@ impl HistoryEvent {
             }
             HistoryNote::RegionHeldBack => crate::region::HELD_BACK_TEXT.to_owned(),
             HistoryNote::RegionPutBack { time, user, cause } => {
-                let parts: Vec<String> = time
+                let parts: Vec<&str> = time
                     .iter()
-                    .map(|part| part.english().to_owned())
-                    .chain(user.iter().map(|part| part.english().to_owned()))
+                    .map(|part| part.english())
+                    .chain(user.iter().map(|part| part.english()))
                     .collect();
-                let line = format!("Put back {}", english_list(&parts));
-                match cause {
-                    Some(cause) => format!("{line} {cause}"),
-                    None => line,
-                }
+                put_back(&parts, cause.as_ref())
             }
             HistoryNote::ClockSynced { cause } => {
                 format!("Synced the clock with the internet {cause}")
@@ -1160,13 +1141,8 @@ impl HistoryEvent {
             }
             HistoryNote::MmAgentHeldBack => crate::mmagent::HELD_BACK_TEXT.to_owned(),
             HistoryNote::MmAgentPutBack { parts, cause } => {
-                let parts: Vec<String> =
-                    parts.iter().map(|part| part.english().to_owned()).collect();
-                let line = format!("Put back {}", english_list(&parts));
-                match cause {
-                    Some(cause) => format!("{line} {cause}"),
-                    None => line,
-                }
+                let parts: Vec<&str> = parts.iter().map(|part| part.english()).collect();
+                put_back(&parts, cause.as_ref())
             }
         }
     }
@@ -1334,12 +1310,21 @@ impl std::fmt::Display for HistoryCause {
     }
 }
 
-/// `parts` as an English list: "a, b and c".
-fn english_list(parts: &[String]) -> String {
+/// `parts` as an English list: "a", "a and b", "a, b and c".
+pub(crate) fn english_list(parts: &[&str]) -> String {
     match parts {
         [] => String::new(),
-        [only] => only.clone(),
+        [only] => (*only).to_owned(),
         [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// The history line of settings put back, and what made SysPilot look.
+fn put_back(parts: &[&str], cause: Option<&HistoryCause>) -> String {
+    let line = format!("Put back {}", english_list(parts));
+    match cause {
+        Some(cause) => format!("{line} {cause}"),
+        None => line,
     }
 }
 

@@ -600,33 +600,14 @@ mod tests {
     }
 
     #[test]
-    fn this_build_carries_at_least_one_release_key() {
-        // `trusted_keys` refuses an empty list, so success means one key or
-        // more. Compared with `Ok`: a garbled line in the signers file makes
-        // both calls the same `Err`, and every check and install would fail.
-        let keys = trusted_keys();
-        assert!(
-            keys.as_ref().is_ok_and(|keys| !keys.is_empty()),
-            "(installer/update-signers): expected at least one valid release key | received: {keys:?}"
-        );
-        // Comments and lines without a key are skipped; a key that is cut
-        // short is an error, not a missing key.
+    fn comments_and_lines_without_a_key_are_skipped() {
         assert_eq!(parse_signers("# nothing\n\nname only\n"), Ok(Vec::new()));
-        assert_eq!(
-            parse_signers("name ssh-ed25519 AAAA"),
-            Err("(installer/update-signers line 1): expected 4 bytes of public key | received: 3"
-                .to_owned())
-        );
-        assert_eq!(
-            parse_signers("name ssh-ed25519"),
-            Err("(installer/update-signers line 1): expected a key after ssh-ed25519 | received: nothing"
-                .to_owned())
-        );
     }
 
     #[test]
     fn a_signers_line_with_a_bad_key_names_its_line() {
-        // Cut short: three bytes cannot hold a length.
+        // Cut short, which is an error and not a missing key: three bytes
+        // cannot hold a length.
         assert_eq!(
             parse_signers("# keys\nname ssh-ed25519 AAAA"),
             Err("(installer/update-signers line 2): expected 4 bytes of public key | received: 3"
@@ -679,7 +660,7 @@ mod tests {
         let expected: Key =
             typed_value(&decode_base64(RELEASE_KEY).unwrap(), "public key").unwrap();
         assert_eq!(
-            parse_signers(SIGNERS_FILE),
+            trusted_keys(),
             Ok(vec![expected]),
             "(installer/update-signers): expected the one release key"
         );

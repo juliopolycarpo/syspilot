@@ -100,21 +100,9 @@ impl StoredRules {
         if version != "2" {
             return Err(format!("(process rules schema): expected 2 | received: {version:?}"));
         }
-        if hex.len() % 2 != 0 {
-            return Err("(process rules data): expected hex pairs | received: odd length".into());
-        }
-        let bytes: Result<Vec<_>, _> = (0..hex.len())
-            .step_by(2)
-            .map(|at| {
-                hex.get(at..at + 2)
-                    .filter(|pair| pair.bytes().all(|digit| digit.is_ascii_hexdigit()))
-                    .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-                    .ok_or_else(|| {
-                        format!("(process rules data): expected a hex pair at byte {at} | received: invalid encoding")
-                    })
-            })
-            .collect();
-        let bytes = bytes?;
+        let bytes = crate::hex::decode(hex).ok_or(
+            "(process rules data): expected pairs of hexadecimal digits | received: other text",
+        )?;
         let (state, remainder) = postcard::take_from_bytes(&bytes).map_err(|error| {
             format!("(process rules data): expected a saved document | received: {error}")
         })?;
@@ -129,14 +117,9 @@ impl StoredRules {
 
     /// Encodes the document for atomic replacement by the service.
     pub fn encode(&self) -> Result<String, String> {
-        const DIGITS: &[u8; 16] = b"0123456789abcdef";
         let bytes = postcard::to_stdvec(self).map_err(|error| error.to_string())?;
-        let mut text = String::with_capacity(2 + 2 * bytes.len());
-        text.push_str("2\n");
-        for byte in bytes {
-            text.push(char::from(DIGITS[usize::from(byte >> 4)]));
-            text.push(char::from(DIGITS[usize::from(byte & 15)]));
-        }
+        let mut text = "2\n".to_owned();
+        crate::hex::encode_into(&bytes, &mut text);
         Ok(text)
     }
 }
@@ -219,8 +202,8 @@ mod tests {
     #[test]
     fn process_rules_reject_invalid_or_trailing_bytes() {
         for (text, expected) in [
-            ("2\n0", "odd length"),
-            ("2\n\u{e9}", "invalid encoding"),
+            ("2\n0", "expected pairs of hexadecimal digits"),
+            ("2\n\u{e9}", "expected pairs of hexadecimal digits"),
             ("2\n000000", "expected no trailing bytes"),
         ] {
             let error = StoredRules::decode(text).unwrap_err();

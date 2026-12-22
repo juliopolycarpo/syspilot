@@ -25,6 +25,7 @@ pub mod action;
 pub mod catalog;
 pub mod client;
 pub mod frame;
+mod hex;
 pub mod invalid;
 pub mod message;
 pub mod mmagent;
