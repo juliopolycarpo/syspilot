@@ -24,6 +24,7 @@ key = "off"
 label = "Off"
 effect = "Windows and surfaces use solid colors."
 values = [0]
+
 [[tweak]]
 id = "other.start-recommendations"
 title = "Hide recommendations in Start"
@@ -195,6 +196,7 @@ key = "off"
 label = "Never shown"
 effect = "Start never lists them."
 values = [2, 1]
+
 [[tweak]]
 id = "other.start-more-pins"
 title = "Show more pins in Start"
@@ -231,6 +233,7 @@ key = "off"
 label = "Off"
 effect = "Nothing opens until you open it yourself."
 values = [1]
+
 [[tweak]]
 id = "other.lock-screen"
 title = "Skip the lock screen"
@@ -267,6 +270,7 @@ key = "off"
 label = "Doesn't open it"
 effect = "The Xbox button doesn't open Game Bar. Win+G still does."
 values = [0]
+
 [[tweak]]
 id = "other.password-reveal"
 title = "Hide the password reveal button"

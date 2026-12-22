@@ -29,6 +29,7 @@ effect = "Se muestran los archivos recientes, y quien use tu cuenta puede verlos
 key = "off"
 label = "Ocultos"
 effect = "No se muestran los archivos recientes."
+
 [[tweak]]
 id = "privacy.diagnostic-data-required"
 title = "Enviar solo los datos de diagnóstico obligatorios"
@@ -154,9 +155,23 @@ side-effects = "Las instantáneas que ya estaban guardadas para Recall se elimin
 
 [[tweak]]
 id = "privacy.delivery-optimization-peering"
-title = "Desactivar las descargas entre pares"
-summary = "Windows descarga las actualizaciones y aplicaciones solo de los servidores de Microsoft o de un servidor de caché, y no las comparte con otros PC."
-side-effects = "Las descargas no pueden usar otros PC de tu red como origen, así que una conexión a internet lenta se nota más."
+title = "Descargas de actualizaciones desde otros PC"
+summary = "Decide si Windows descarga actualizaciones y aplicaciones desde otros PC, y las comparte con otros, además de usar los servidores de Microsoft."
+
+[[tweak.choice]]
+key = "off"
+label = "Solo servidores de Microsoft"
+effect = "Las descargas vienen solo de los servidores de Microsoft o de un servidor de caché, así que una conexión a internet lenta se nota más con varios PC."
+
+[[tweak.choice]]
+key = "local-network"
+label = "También PC de mi red"
+effect = "Los PC con la misma conexión a internet comparten las descargas, así que cada actualización se descarga menos veces."
+
+[[tweak.choice]]
+key = "internet"
+label = "También PC de internet"
+effect = "Este PC también comparte partes de lo que descargó con otros PC de internet, lo que usa tu ancho de banda de subida."
 
 [[tweak]]
 id = "privacy.click-to-do"

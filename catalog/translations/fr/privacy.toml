@@ -29,6 +29,7 @@ effect = "Les fichiers récents sont listés, et toute personne qui utilise votr
 key = "off"
 label = "Masqués"
 effect = "Les fichiers récents ne sont pas listés."
+
 [[tweak]]
 id = "privacy.diagnostic-data-required"
 title = "Envoyer uniquement les données de diagnostic obligatoires"
@@ -154,9 +155,23 @@ side-effects = "Les captures déjà enregistrées pour Recall sont supprimées, 
 
 [[tweak]]
 id = "privacy.delivery-optimization-peering"
-title = "Désactiver les téléchargements de pair à pair"
-summary = "Windows télécharge les mises à jour et les applications uniquement depuis les serveurs Microsoft ou un serveur de cache, et ne les partage pas avec d'autres PC."
-side-effects = "Les téléchargements ne peuvent pas utiliser d'autres PC de votre réseau comme source, donc une connexion Internet lente se fait davantage sentir."
+title = "Téléchargements de mises à jour depuis d'autres PC"
+summary = "Détermine si Windows télécharge les mises à jour et les applications depuis d'autres PC, et les partage avec d'autres, en plus d'utiliser les serveurs de Microsoft."
+
+[[tweak.choice]]
+key = "off"
+label = "Serveurs Microsoft seuls"
+effect = "Les téléchargements viennent uniquement des serveurs Microsoft ou d'un serveur de cache, donc une connexion Internet lente se fait davantage sentir avec plusieurs PC."
+
+[[tweak.choice]]
+key = "local-network"
+label = "PC de mon réseau aussi"
+effect = "Les PC derrière la même connexion Internet partagent les téléchargements, donc chaque mise à jour est téléchargée moins de fois."
+
+[[tweak.choice]]
+key = "internet"
+label = "PC sur Internet aussi"
+effect = "Ce PC partage aussi des parties de ce qu'il a téléchargé avec des PC sur Internet, ce qui utilise votre bande passante montante."
 
 [[tweak]]
 id = "privacy.click-to-do"

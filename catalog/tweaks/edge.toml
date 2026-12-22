@@ -55,18 +55,43 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name =
 # --- Tracking prevention ----------------------------------------------------
 
 [[tweak]]
-id = "edge.tracking-prevention-strict"
-title = "Use strict tracking prevention in Edge"
-summary = "Edge blocks most trackers across sites, more than its default Balanced level does."
-detail = '''Sets the TrackingPrevention policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\TrackingPrevention (REG_DWORD), to 3 (strict). 0 is off, 1 basic, 2 balanced; not configured, the user chooses. Microsoft notes that with strict, some parts of sites might not work. Edge 78 and later, applied without a restart.'''
+id = "edge.tracking-prevention"
+title = "Tracking prevention in Edge"
+summary = "Decides how many trackers Edge blocks across sites."
+detail = '''Sets the TrackingPrevention policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\TrackingPrevention (REG_DWORD), to 3 (strict), 2 (balanced), 1 (basic) or 0 (off). Not configured, the user chooses. Microsoft notes that with strict, some parts of sites might not work. Edge 78 and later, applied without a restart.'''
 level = "advanced"
 category = "edge"
 section = "Tracking prevention"
-side-effects = "Some parts of sites might not work. The level can't be changed in Edge while this is on."
+side-effects = "The level can't be changed in Edge while this is on."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/trackingprevention"
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "TrackingPrevention", data = { dword = 3 } }
+
+[[tweak.choice]]
+key = "strict"
+label = "Strict"
+effect = "Edge blocks harmful trackers and most trackers from all sites. Some parts of sites might not work."
+values = [3]
+
+[[tweak.choice]]
+key = "balanced"
+label = "Balanced"
+effect = "Edge blocks harmful trackers and trackers from sites you haven't visited."
+values = [2]
+
+[[tweak.choice]]
+key = "basic"
+label = "Basic"
+effect = "Edge blocks only harmful trackers. Content and ads are personalized."
+values = [1]
+
+[[tweak.choice]]
+key = "off"
+label = "Off"
+effect = "Edge blocks no trackers."
+risk = "Sites can follow what you do from one site to another, and trackers that Edge knows to be harmful aren't blocked."
+values = [0]
 
 [[tweak]]
 id = "edge.do-not-track"
@@ -107,6 +132,7 @@ key = "off"
 label = "Never shown"
 effect = "The sidebar is never there. The Copilot button in the toolbar stays."
 values = [0]
+
 [[tweak]]
 id = "edge.copilot-address-bar"
 title = "Turn off Copilot suggestions in Edge's address bar"
@@ -159,6 +185,7 @@ key = "off"
 label = "Never shown"
 effect = "The favorites bar is never there. Your favorites stay in the favorites menu."
 values = [0]
+
 [[tweak]]
 id = "edge.shopping"
 title = "Turn off shopping features in Edge"
@@ -338,6 +365,7 @@ key = "off"
 label = "Off"
 effect = "Edge contacts a site only when you open it. Pages can take a moment longer to open."
 values = [2]
+
 [[tweak]]
 id = "edge.payment-method-query"
 title = "Stop sites from asking Edge about your saved payment methods"
@@ -377,6 +405,7 @@ key = "off"
 label = "Off"
 effect = "Edge doesn't start ahead of time. It still starts when you sign in if it's kept running in the background."
 values = [0]
+
 [[tweak]]
 id = "edge.background-mode"
 title = "Edge in the background"
@@ -428,6 +457,7 @@ key = "off"
 label = "Off"
 effect = "Tabs stay awake. Edge may still put some to sleep when the PC runs low on memory."
 values = [0]
+
 [[tweak]]
 id = "edge.efficiency-mode"
 title = "Turn off energy saver in Edge"

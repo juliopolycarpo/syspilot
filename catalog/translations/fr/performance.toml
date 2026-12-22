@@ -20,6 +20,7 @@ effect = "Les applications peuvent s'exécuter en arrière-plan, et Paramètres 
 key = "off"
 label = "Bloquées"
 effect = "Les applications ne fonctionnent que pendant que vous les utilisez. Les notifications d'e-mails, de messages et d'appels peuvent ne pas arriver, et Microsoft indique que certaines applications, dont Cortana et la recherche, peuvent ne pas fonctionner comme prévu."
+
 [[tweak]]
 id = "performance.game-recording"
 title = "Désactiver l'enregistrement et la diffusion de jeux"
@@ -40,6 +41,7 @@ effect = "Windows met à jour la date du dernier accès aux fichiers, ce qui co�
 key = "off"
 label = "Désactivé"
 effect = "Windows ne met plus cette date à jour, ce qui évite quelques écritures sur le disque. Les programmes qui la lisent, comme certains outils de sauvegarde, peuvent voir des dates périmées."
+
 [[tweak]]
 id = "performance.background-task-cpu-share"
 title = "Réserver moins de temps processeur aux tâches en arrière-plan"

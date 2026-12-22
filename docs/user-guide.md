@@ -150,7 +150,7 @@ it from an elevated terminal in `C:\Program Files\SysPilot`:
 
 ```console
 > syspilot-svc list
-power.disk-idle-timeout-ac  off                Keep the hard disk on while plugged in
+power.disk-idle-timeout-ac  off                Hard disk sleep while plugged in
 privacy.advertising-id      off (already set)  Turn off the advertising ID
 security.audit-secure-boot  ok                 Check that Secure Boot is on
 ...
