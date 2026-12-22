@@ -667,7 +667,7 @@ mod tests {
 
     use super::*;
     use crate::bus::FakeBusLocks;
-    use crate::bus::replay::{ReplaySuperIo, SuperIoWrite, superio_hwm_key};
+    use crate::bus::replay::{HwmAccess, HwmFault, ReplaySuperIo, SuperIoWrite, superio_hwm_key};
     use crate::bus::{Fixture, SuperIoSlot, is_permitted_fan_register};
     use crate::cpu::ManualClock;
     use crate::fan::board::BoardCatalog;
@@ -1329,133 +1329,19 @@ may-stop = false
         assert_eq!(second.fan_writes().len(), writes, "(twenty ticks later): expected no write");
     }
 
-    /// A replayed chip whose write of the fan-mode register of pwm 1 fails
-    /// while `failing` is set, as a bus error part way through a restore.
-    struct FailingModeWriteSuperIo {
-        inner: ReplaySuperIo,
-        failing: Arc<AtomicBool>,
-    }
-
-    impl SuperIo for FailingModeWriteSuperIo {
-        fn select_slot(&mut self, slot: SuperIoSlot) -> Result<(), BusError> {
-            self.inner.select_slot(slot)
-        }
-
-        fn enter_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
-            self.inner.enter_config_mode(unlock)
-        }
-
-        fn exit_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
-            self.inner.exit_config_mode(unlock)
-        }
-
-        fn select_logical_device(&mut self, device: u8) -> Result<(), BusError> {
-            self.inner.select_logical_device(device)
-        }
-
-        fn config_read(&mut self, register: u8) -> Result<u8, BusError> {
-            self.inner.config_read(register)
-        }
-
-        fn discover_io_ranges(&mut self) -> Result<(), BusError> {
-            self.inner.discover_io_ranges()
-        }
-
-        fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
-            self.inner.hwm_set_index(base, index)
-        }
-
-        fn hwm_write_bank(&mut self, base: u16, bank: u8) -> Result<(), BusError> {
-            self.inner.hwm_write_bank(base, bank)
-        }
-
-        fn hwm_read_index(&mut self, base: u16) -> Result<u8, BusError> {
-            self.inner.hwm_read_index(base)
-        }
-
-        fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
-            self.inner.hwm_read_data(base)
-        }
-
-        fn hwm_write_fan_register(
-            &mut self,
-            base: u16,
-            address: u16,
-            value: u8,
-        ) -> Result<(), BusError> {
-            if address == 0x102 && self.failing.load(Ordering::SeqCst) {
-                return Err(BusError::rejected(
-                    "failing mode write",
-                    "the fan-mode register to take the write",
-                    format!("a bus error writing {value:#04x} to register {address:#06x}"),
-                ));
-            }
-            self.inner.hwm_write_fan_register(base, address, value)
-        }
-    }
-
-    /// A replayed chip whose next read of pwm 1's fan-mode register returns
-    /// `wrong`, once, as a read another program disturbed does.
-    struct MisreadModeSuperIo {
-        inner: ReplaySuperIo,
-        wrong: Arc<Mutex<Option<u8>>>,
-        bank: u8,
-        index: u8,
-    }
-
-    impl SuperIo for MisreadModeSuperIo {
-        fn select_slot(&mut self, slot: SuperIoSlot) -> Result<(), BusError> {
-            self.inner.select_slot(slot)
-        }
-        fn enter_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
-            self.inner.enter_config_mode(unlock)
-        }
-        fn exit_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
-            self.inner.exit_config_mode(unlock)
-        }
-        fn select_logical_device(&mut self, device: u8) -> Result<(), BusError> {
-            self.inner.select_logical_device(device)
-        }
-        fn config_read(&mut self, register: u8) -> Result<u8, BusError> {
-            self.inner.config_read(register)
-        }
-        fn discover_io_ranges(&mut self) -> Result<(), BusError> {
-            self.inner.discover_io_ranges()
-        }
-        fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
-            self.index = index;
-            self.inner.hwm_set_index(base, index)
-        }
-        fn hwm_write_bank(&mut self, base: u16, bank: u8) -> Result<(), BusError> {
-            self.bank = bank;
-            self.inner.hwm_write_bank(base, bank)
-        }
-        fn hwm_read_index(&mut self, base: u16) -> Result<u8, BusError> {
-            self.inner.hwm_read_index(base)
-        }
-        fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
-            let value = self.inner.hwm_read_data(base)?;
-            let mode_register = self.bank == 0x01 && self.index == 0x02;
-            let mut pending = self.wrong.lock().unwrap_or_else(PoisonError::into_inner);
-            let wrong = pending.take_if(|_| mode_register);
-            Ok(wrong.unwrap_or(value))
-        }
-        fn hwm_write_fan_register(
-            &mut self,
-            base: u16,
-            address: u16,
-            value: u8,
-        ) -> Result<(), BusError> {
-            self.inner.hwm_write_fan_register(base, address, value)
-        }
-    }
-
-    /// A rig on `fixture` and the value its next read of pwm 1's mode returns.
+    /// A rig on `fixture` whose next read of pwm 1's fan-mode register returns
+    /// the value put in the slot, once, as a read another program disturbed
+    /// does.
     fn rig_with_a_misread_mode(fixture: Fixture) -> (Rig, Arc<Mutex<Option<u8>>>) {
-        let inner = ReplaySuperIo::new(fixture);
-        let writes = inner.write_log();
-        let wrong = Arc::default();
-        let io = MisreadModeSuperIo { inner, wrong: Arc::clone(&wrong), bank: 0, index: 0 };
+        let wrong = Arc::new(Mutex::new(None));
+        let pending = Arc::clone(&wrong);
+        let io = ReplaySuperIo::new(fixture).with_fault(move |access| {
+            if access != (HwmAccess::ReadData { bank: 0x01, index: 0x02 }) {
+                return None;
+            }
+            pending.lock().unwrap_or_else(PoisonError::into_inner).take().map(HwmFault::Read)
+        });
+        let writes = io.write_log();
         (rig_over(Box::new(io), writes), wrong)
     }
 
@@ -1521,10 +1407,21 @@ may-stop = false
             let key = superio_hwm_key(SuperIoSlot::Primary, (address >> 8) as u8, address as u8);
             fixture.set(key, u64::from(bios_duty));
         }
-        let inner = ReplaySuperIo::new(fixture);
-        let writes = inner.write_log();
         let failing = Arc::new(AtomicBool::new(false));
-        let io = FailingModeWriteSuperIo { inner, failing: failing.clone() };
+        let switch = failing.clone();
+        let io = ReplaySuperIo::new(fixture).with_fault(move |access| {
+            let HwmAccess::WriteFan { address: address @ 0x102, value } = access else {
+                return None;
+            };
+            switch.load(Ordering::SeqCst).then(|| {
+                HwmFault::Fail(BusError::rejected(
+                    "failing mode write",
+                    "the fan-mode register to take the write",
+                    format!("a bus error writing {value:#04x} to register {address:#06x}"),
+                ))
+            })
+        });
+        let writes = io.write_log();
         (rig_over(Box::new(io), writes), failing)
     }
 

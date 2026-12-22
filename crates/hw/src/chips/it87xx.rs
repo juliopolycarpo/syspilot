@@ -761,7 +761,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::bus::replay::{ReplaySuperIo, SuperIoWrite, superio_hwm_key};
+    use crate::bus::replay::{HwmAccess, HwmFault, ReplaySuperIo, SuperIoWrite, superio_hwm_key};
     use crate::bus::{Fixture, SuperIoSlot, Unlock};
 
     const BASE: u16 = 0x0290;
@@ -779,89 +779,21 @@ mod tests {
         io
     }
 
-    /// A chip whose address port does not read back the index it was given,
-    /// as a stuck bus would behave.
-    struct StaleIndexSuperIo(ReplaySuperIo);
+    /// A chip whose address port never reads back the selected index.
+    fn stale_index(registers: &[(u8, u8)]) -> ReplaySuperIo {
+        replay(registers).with_fault(|access| {
+            matches!(access, HwmAccess::ReadIndex { .. }).then_some(HwmFault::Read(0xFF))
+        })
+    }
 
     /// A chip whose address port reads back wrong the first time `register`
     /// is selected, as when something else moved the port in between, and
     /// right from then on.
-    struct StaleOnceSuperIo {
-        io: ReplaySuperIo,
-        register: u8,
-        selected: u8,
-        was_stale: bool,
-    }
-
-    impl SuperIo for StaleOnceSuperIo {
-        fn select_slot(&mut self, slot: SuperIoSlot) -> Result<(), BusError> {
-            self.io.select_slot(slot)
-        }
-        fn enter_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
-            self.io.enter_config_mode(unlock)
-        }
-        fn exit_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
-            self.io.exit_config_mode(unlock)
-        }
-        fn select_logical_device(&mut self, device: u8) -> Result<(), BusError> {
-            self.io.select_logical_device(device)
-        }
-        fn config_read(&mut self, register: u8) -> Result<u8, BusError> {
-            self.io.config_read(register)
-        }
-        fn discover_io_ranges(&mut self) -> Result<(), BusError> {
-            self.io.discover_io_ranges()
-        }
-        fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
-            self.selected = index;
-            self.io.hwm_set_index(base, index)
-        }
-        fn hwm_write_bank(&mut self, base: u16, bank: u8) -> Result<(), BusError> {
-            self.io.hwm_write_bank(base, bank)
-        }
-        fn hwm_read_index(&mut self, base: u16) -> Result<u8, BusError> {
-            if self.selected == self.register && !self.was_stale {
-                self.was_stale = true;
-                return Ok(0xFF);
-            }
-            self.io.hwm_read_index(base)
-        }
-        fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
-            self.io.hwm_read_data(base)
-        }
-    }
-
-    impl SuperIo for StaleIndexSuperIo {
-        fn select_slot(&mut self, slot: SuperIoSlot) -> Result<(), BusError> {
-            self.0.select_slot(slot)
-        }
-        fn enter_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
-            self.0.enter_config_mode(unlock)
-        }
-        fn exit_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
-            self.0.exit_config_mode(unlock)
-        }
-        fn select_logical_device(&mut self, device: u8) -> Result<(), BusError> {
-            self.0.select_logical_device(device)
-        }
-        fn config_read(&mut self, register: u8) -> Result<u8, BusError> {
-            self.0.config_read(register)
-        }
-        fn discover_io_ranges(&mut self) -> Result<(), BusError> {
-            self.0.discover_io_ranges()
-        }
-        fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
-            self.0.hwm_set_index(base, index)
-        }
-        fn hwm_write_bank(&mut self, base: u16, bank: u8) -> Result<(), BusError> {
-            self.0.hwm_write_bank(base, bank)
-        }
-        fn hwm_read_index(&mut self, _base: u16) -> Result<u8, BusError> {
-            Ok(0xFF)
-        }
-        fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
-            self.0.hwm_read_data(base)
-        }
+    fn stale_once(registers: &[(u8, u8)], register: u8) -> ReplaySuperIo {
+        let mut stale = Some(HwmFault::Read(0xFF));
+        replay(registers).with_fault(move |access| {
+            (access == HwmAccess::ReadIndex { index: register }).then(|| stale.take()).flatten()
+        })
     }
 
     /// All-zero registers for a chip with `spec`, overlaid with `overrides`.
@@ -1296,7 +1228,7 @@ mod tests {
 
     #[test]
     fn an_index_that_does_not_read_back_fails_verification() {
-        let mut io = StaleIndexSuperIo(replay(&registers(&[(0x58, 0x90), (0x00, 0x1B)])));
+        let mut io = stale_index(&registers(&[(0x58, 0x90), (0x00, 0x1B)]));
         let Ok(Verification::Rejected(reason)) = verify(&mut io, BASE, Chip::It8686E) else {
             panic!("expected a rejection");
         };
@@ -1305,7 +1237,7 @@ mod tests {
 
     #[test]
     fn the_it8688e_is_exempt_from_the_index_read_back() {
-        let mut io = StaleIndexSuperIo(replay(&registers(&[(0x58, 0x90), (0x00, 0x1B)])));
+        let mut io = stale_index(&registers(&[(0x58, 0x90), (0x00, 0x1B)]));
         assert_eq!(verify(&mut io, BASE, Chip::It8688E), Ok(Verification::Verified));
     }
 
@@ -1571,18 +1503,16 @@ mod tests {
     #[test]
     fn a_select_register_read_that_did_not_take_publishes_neither_kind() {
         let mut chip = It87xx::new(Chip::It8686E, 0, BASE);
-        let mut io = StaleOnceSuperIo {
-            io: replay(&registers(&[
+        let mut io = stale_once(
+            &registers(&[
                 (SHARED_INPUT_SELECT, 0b10_01_10),
                 (0x29, 41),
                 (0x2C, 61),
                 (0x2D, 62),
                 (0x2E, 63),
-            ])),
-            register: SHARED_INPUT_SELECT,
-            selected: 0,
-            was_stale: false,
-        };
+            ]),
+            SHARED_INPUT_SELECT,
+        );
         let channels = chip.discover(&mut io).unwrap();
         let keys: Vec<&str> = channels.iter().map(|channel| channel.key.as_str()).collect();
         assert!(
@@ -1919,12 +1849,10 @@ mod tests {
     fn a_divisor_read_that_did_not_take_is_tried_again_for_the_next_fan() {
         let chip = It87xx::new(Chip::It8705F, 2, BASE);
         // Divisor bits 0b001_001: both fans divide by 2. 1350000 / (100 * 2).
-        let mut io = StaleOnceSuperIo {
-            io: replay(&registers(&[(0x0B, 0b00_1001), (0x0D, 100), (0x0E, 100), (0x0F, 100)])),
-            register: FAN_DIVISOR_REGISTER,
-            selected: 0,
-            was_stale: false,
-        };
+        let mut io = stale_once(
+            &registers(&[(0x0B, 0b00_1001), (0x0D, 100), (0x0E, 100), (0x0F, 100)]),
+            FAN_DIVISOR_REGISTER,
+        );
         let fans = read_fans(&chip, &mut io);
         assert_eq!(
             fans[..2],
@@ -1957,11 +1885,11 @@ mod tests {
     #[test]
     fn a_value_whose_index_did_not_read_back_is_none() {
         let chip = It87xx::new(Chip::It8686E, 0, BASE);
-        let mut io = StaleIndexSuperIo(replay(&registers(&[(0x29, 40)])));
+        let mut io = stale_index(&registers(&[(0x29, 40)]));
         assert!(read_temperatures(&chip, &mut io).iter().all(Option::is_none));
         // The same bus on an IT8688E, which cannot be checked, yields the value.
         let chip = It87xx::new(Chip::It8688E, 0, BASE);
-        let mut io = StaleIndexSuperIo(replay(&registers(&[(0x29, 40)])));
+        let mut io = stale_index(&registers(&[(0x29, 40)]));
         assert_eq!(read_temperatures(&chip, &mut io)[0], Some(40.0));
     }
 

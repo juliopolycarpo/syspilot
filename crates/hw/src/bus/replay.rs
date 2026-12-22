@@ -353,6 +353,74 @@ pub enum SuperIoWrite {
     },
 }
 
+/// A hardware-monitor access [`ReplaySuperIo::with_fault`] can disturb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HwmAccess {
+    /// A read of the index port, after `index` was selected.
+    ReadIndex {
+        /// The selected index.
+        index: u8,
+    },
+    /// A read of the data port.
+    ReadData {
+        /// The selected bank.
+        bank: u8,
+        /// The selected index.
+        index: u8,
+    },
+    /// A write of the bank register.
+    WriteBank {
+        /// The bank asked for.
+        bank: u8,
+    },
+    /// A write of a fan register (`fan-control` feature only).
+    #[cfg(feature = "fan-control")]
+    WriteFan {
+        /// The 16-bit register address.
+        address: u16,
+        /// The value.
+        value: u8,
+    },
+}
+
+/// What a disturbed [`HwmAccess`] does instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HwmFault {
+    /// The call fails. A bank write has landed by then, as when the driver
+    /// wrote the value and the call failed on the way back; a fan write has
+    /// not.
+    Fail(BusError),
+    /// A read returns this value.
+    Read(u8),
+}
+
+type FaultHook = Box<dyn FnMut(HwmAccess) -> Option<HwmFault> + Send>;
+
+/// The hook of [`ReplaySuperIo::with_fault`], if one is set.
+#[derive(Default)]
+struct Faults(Option<FaultHook>);
+
+impl Faults {
+    fn of(&mut self, access: HwmAccess) -> Option<HwmFault> {
+        self.0.as_mut().and_then(|hook| hook(access))
+    }
+
+    /// What a read of `access` gives, when the chip holds `value`.
+    fn read(&mut self, access: HwmAccess, value: u8) -> Result<u8, BusError> {
+        match self.of(access) {
+            Some(HwmFault::Fail(error)) => Err(error),
+            Some(HwmFault::Read(wrong)) => Ok(wrong),
+            None => Ok(value),
+        }
+    }
+}
+
+impl std::fmt::Debug for Faults {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "Faults(set)" } else { "Faults(none)" })
+    }
+}
+
 /// A Super I/O chip replayed from a recording, enforcing the protocol.
 #[derive(Debug)]
 pub struct ReplaySuperIo {
@@ -368,6 +436,7 @@ pub struct ReplaySuperIo {
     bank_select_armed: Option<u16>,
     writes: Arc<Mutex<Vec<SuperIoWrite>>>,
     hwm_accesses: Arc<AtomicUsize>,
+    faults: Faults,
 }
 
 impl ReplaySuperIo {
@@ -384,7 +453,19 @@ impl ReplaySuperIo {
             bank_select_armed: None,
             writes: Arc::default(),
             hwm_accesses: Arc::default(),
+            faults: Faults::default(),
         }
+    }
+
+    /// Asks `hook` about every hardware-monitor access that passed the
+    /// protocol checks, for a test of a bus or a chip that misbehaves.
+    #[must_use]
+    pub fn with_fault(
+        mut self,
+        hook: impl FnMut(HwmAccess) -> Option<HwmFault> + Send + 'static,
+    ) -> Self {
+        self.faults = Faults(Some(Box::new(hook)));
+        self
     }
 
     /// Handle to the accepted writes. Stays valid after the replay moves
@@ -582,7 +663,10 @@ impl SuperIo for ReplaySuperIo {
         }
         self.hwm_bank = bank;
         self.log(SuperIoWrite::HwmBank { base, bank });
-        Ok(())
+        match self.faults.of(HwmAccess::WriteBank { bank }) {
+            Some(HwmFault::Fail(error)) => Err(error),
+            _ => Ok(()),
+        }
     }
 
     fn hwm_read_index(&mut self, base: u16) -> Result<u8, BusError> {
@@ -590,7 +674,8 @@ impl SuperIo for ReplaySuperIo {
         self.bank_select_armed = None;
         self.slot("hwm_read_index")?;
         self.require_discovered_ranges(base.wrapping_add(5))?;
-        Ok(self.hwm_index)
+        let index = self.hwm_index;
+        self.faults.read(HwmAccess::ReadIndex { index }, index)
     }
 
     fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
@@ -598,7 +683,9 @@ impl SuperIo for ReplaySuperIo {
         self.bank_select_armed = None;
         let slot = self.slot("hwm_read_data")?;
         self.require_discovered_ranges(base.wrapping_add(6))?;
-        self.recorded(superio_hwm_key(slot, self.hwm_bank, self.hwm_index))
+        let (bank, index) = (self.hwm_bank, self.hwm_index);
+        let value = self.recorded(superio_hwm_key(slot, bank, index))?;
+        self.faults.read(HwmAccess::ReadData { bank, index }, value)
     }
 
     /// Applies the write to the replayed registers, so a later read returns
@@ -631,6 +718,10 @@ impl SuperIo for ReplaySuperIo {
                 format!("a recorded value for `{key}` to overwrite"),
                 "no recording",
             ));
+        }
+        let fault = self.faults.of(HwmAccess::WriteFan { address, value });
+        if let Some(HwmFault::Fail(error)) = fault {
+            return Err(error);
         }
         self.fixture.set(key, u64::from(value));
         // The real write ends by selecting the bank register (index 0x4E) and
@@ -991,6 +1082,32 @@ mod tests {
     }
 
     // -- MSR ---------------------------------------------------------------
+
+    #[test]
+    fn a_fault_hook_replaces_a_read_and_fails_a_bank_write_that_has_landed() {
+        let mut fixture = Fixture::new();
+        fixture.set(superio_hwm_key(SuperIoSlot::Primary, 1, 2), 0x45);
+        let refused = BusError::rejected("test", "a bank write", "an injected failure");
+        let error = refused.clone();
+        let mut wrong = Some(HwmFault::Read(0xFF));
+        let mut io = ReplaySuperIo::new(fixture).with_fault(move |access| match access {
+            HwmAccess::WriteBank { .. } => Some(HwmFault::Fail(error.clone())),
+            HwmAccess::ReadData { .. } => wrong.take(),
+            _ => None,
+        });
+        let log = io.write_log();
+        io.select_slot(SuperIoSlot::Primary).unwrap();
+        io.enter_config_mode(Unlock::WinbondNuvoton).unwrap();
+        io.discover_io_ranges().unwrap();
+        io.exit_config_mode(Unlock::WinbondNuvoton).unwrap();
+        io.hwm_set_index(0x290, BANK_SELECT_INDEX).unwrap();
+        assert_eq!(io.hwm_write_bank(0x290, 1), Err(refused));
+        assert!(log.lock().unwrap().contains(&SuperIoWrite::HwmBank { base: 0x290, bank: 1 }));
+        io.hwm_set_index(0x290, 2).unwrap();
+        assert_eq!(io.hwm_read_data(0x290), Ok(0xFF), "the hook's value");
+        assert_eq!(io.hwm_read_data(0x290), Ok(0x45), "the recorded value");
+        assert_eq!(io.hwm_read_index(0x290), Ok(2));
+    }
 
     #[test]
     fn msr_replay_serves_the_recorded_value_per_processor() {

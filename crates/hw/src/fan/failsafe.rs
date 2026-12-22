@@ -9,23 +9,23 @@
 //!    define a channel's original control mode are read, handed to the
 //!    [`OriginalStore`] (a file in the service, so it survives a crash) and
 //!    only then is the channel written.
-//! 2. **BIOS control comes back** on stop, on suspend and from the panic
-//!    path ([`PanicRelease`], which does not need the controller); a restore that fails is retried on every tick (also after a
-//!    stop or while suspended) and keeps its record. The last stop of a
-//!    process retries within a budget taken from the service's grace
-//!    (see [`FanController::stop`]), then tries to hold a channel that still
-//!    is not back at full duty (the write needs the bus whose contention
-//!    failed the restore, so it can fail too), and drop tries once more. A
-//!    stop that must answer soon makes one attempt and does not wait
-//!    ([`FanController::stop_without_waiting`]). A restore writes the saved duty
-//!    before the mode, so one that fails on the mode write leaves a manual
-//!    channel at the duty the BIOS's automatic mode had left in that register,
-//!    which is never checked against the minimum and can be 0 (decision 47).
-//!    So a release that fails in a tick, a recovery or a suspend holds a
-//!    channel known to be in manual mode at 100 % (or one whose mode a recovery
-//!    could not read while a record says it may be), and so does every retry
-//!    that fails again, whether the controller is running, suspended or
-//!    stopped.
+//! 2. **BIOS control comes back** on stop, on suspend and from the panic path
+//!    ([`PanicRelease`], which does not need the controller); a restore that
+//!    fails is retried on every tick (also after a stop or while suspended)
+//!    and keeps its record. The last stop of a process retries within a budget
+//!    taken from the service's grace (see [`FanController::stop`]), then tries
+//!    to hold a channel that still is not back at full duty (the write needs
+//!    the bus whose contention failed the restore, so it can fail too), and
+//!    drop tries once more. A stop that must answer soon makes one attempt and
+//!    does not wait ([`FanController::stop_without_waiting`]). A restore
+//!    writes the saved duty before the mode, so one that fails on the mode
+//!    write leaves a manual channel at the duty the BIOS's automatic mode had
+//!    left in that register, which is never checked against the minimum and
+//!    can be 0 (decision 47). So a release that fails in a tick, a recovery or
+//!    a suspend holds a channel known to be in manual mode at 100 % (or one
+//!    whose mode a recovery could not read while a record says it may be), and
+//!    so does every retry that fails again, whether the controller is running,
+//!    suspended or stopped.
 //! 3. **A sensor that fails drives its fans to 100 %**: a missing, `None`,
 //!    non-finite or implausible reading, or a gap between ticks so long that
 //!    the machine was probably asleep. Only the channels that use the sensor
