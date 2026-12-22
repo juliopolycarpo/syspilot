@@ -582,7 +582,7 @@ fn tuning_section(tuning: &TuningStatus) -> String {
                 "setting given up: something else keeps changing the values".to_owned()
             }
             TuningState::Held => {
-                "setting held back: the machine stopped after it was last applied".to_owned()
+                "setting held back: the machine or a graphics engine stopped after it was last applied".to_owned()
             }
             TuningState::Failed { reason } => format!("setting failed: {reason}"),
             TuningState::Missing => "setting for a device that isn't there".to_owned(),

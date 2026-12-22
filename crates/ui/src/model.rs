@@ -3685,13 +3685,14 @@ pub fn tuning_contested_text(language: Language) -> &'static str {
 }
 
 /// What the Tuning page and the history say of values held back after
-/// Windows didn't shut down normally ([`TuningState::Held`]).
+/// Windows didn't shut down normally or a graphics engine stopped responding
+/// ([`TuningState::Held`]).
 pub fn tuning_held_text(language: Language) -> &'static str {
     language.pick(Text {
         en: HELD_TEXT,
-        pt_br: "O Windows não desligou normalmente após a última aplicação destes valores, então o SysPilot não os aplicou novamente.",
-        es: "Windows no se apagó correctamente después de la última vez que se aplicaron estos valores, así que SysPilot no los volvió a aplicar.",
-        fr: "Windows ne s'est pas arrêté normalement après la dernière application de ces valeurs, SysPilot ne les a donc pas réappliquées.",
+        pt_br: "O Windows não desligou normalmente, ou um mecanismo gráfico parou de responder, após a última aplicação destes valores, então o SysPilot não os aplicou novamente.",
+        es: "Windows no se apagó correctamente, o un motor gráfico dejó de responder, después de la última vez que se aplicaron estos valores, así que SysPilot no los volvió a aplicar.",
+        fr: "Windows ne s'est pas arrêté normalement, ou un moteur graphique a cessé de répondre, après la dernière application de ces valeurs, SysPilot ne les a donc pas réappliquées.",
     })
 }
 
