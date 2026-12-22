@@ -1765,6 +1765,13 @@ fn kept_settings_attention(snapshot: &Snapshot, language: Language) -> Vec<Atten
         .filter(|problem| **problem != RegionProblem::NoSession)
         .cloned()
         .collect();
+    // The page shows this one at the clock, apart from the others.
+    let clock_problem =
+        region.clock.problem.as_ref().map(|failure| region::clock_problem_text(failure, language));
+    let region_lines: Vec<String> = region::problems_text(&region_problems, language)
+        .into_iter()
+        .chain(clock_problem)
+        .collect();
     let kept = [
         (
             POWER_HISTORY_ID,
@@ -1776,7 +1783,7 @@ fn kept_settings_attention(snapshot: &Snapshot, language: Language) -> Vec<Atten
             REGION_HISTORY_ID,
             Category::Region,
             region.held_back.then(|| region::held_back_text(language)),
-            region::problems_text(&region_problems, language),
+            (!region_lines.is_empty()).then(|| region_lines.join(" ")),
         ),
         (
             MMAGENT_HISTORY_ID,
@@ -5659,6 +5666,25 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
                 ),
             ],
             "(time and language attention): expected one contested and one failed item"
+        );
+    }
+
+    /// Issue #643: the clock's problem is apart from the others in the status,
+    /// and Home left it out.
+    #[test]
+    fn a_clock_that_could_not_be_synced_asks_for_attention() {
+        let failure = syspilot_proto::region::JobFailure::ClockTooFar;
+        let expected = region::clock_problem_text(&failure, Language::English);
+        let items = kept_items(|status| status.region.clock.problem = Some(failure));
+        let seen: Vec<_> = items
+            .iter()
+            .map(|item| (item.title.as_str(), item.badge.text, item.place, item.note.as_str()))
+            .collect();
+        let place = AttentionPlace::Category(Category::Region);
+        assert_eq!(
+            seen,
+            [("Time and language", "Failed", place, expected.as_str())],
+            "(clock not synced): expected one failed item"
         );
     }
 
