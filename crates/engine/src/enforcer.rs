@@ -1435,7 +1435,9 @@ impl Enforcer {
             Ok(_) => return,
             Err(error) => Err(error),
         };
-        if let Err(error) = outcome {
+        if let Err(error) = outcome
+            && !self.plan_is_gone(&unit.target())
+        {
             let described = self.describe_unit(&unit.action, &unit.target());
             self.record_note(
                 &unit.entry,
@@ -1556,6 +1558,12 @@ impl Enforcer {
                         }
                     }
                     self.record(&unit.entry, HistoryKind::Reverted, described);
+                }
+                // A plan deleted since the pass listed it has nothing left to
+                // put back, as in `forget_deleted_plans`.
+                Err(_) if self.plan_is_gone(&unit.target()) => {
+                    self.applied.remove(position);
+                    self.runtime.remove(&unit.key());
                 }
                 Err(error) => {
                     // Keep the snapshot and try again on the next reconcile.
@@ -1886,12 +1894,19 @@ impl Enforcer {
     }
 
     /// Updates a unit's problem and logs it when it is new. Returns whether
-    /// it changed.
+    /// it changed. A plan deleted since the pass listed it has no problem:
+    /// there is nothing left to set, as in [`Enforcer::forget_deleted_plans`].
     fn set_problem(&mut self, key: &UnitKey, action: &Action, problem: Option<Problem>) -> bool {
         let runtime = self.runtime.entry(key.clone()).or_default();
         if runtime.problem == problem {
             return false;
         }
+        let had_problem = runtime.problem.is_some();
+        if problem.is_some() && self.plan_is_gone(&key.2) {
+            self.runtime.remove(key);
+            return had_problem;
+        }
+        let runtime = self.runtime.entry(key.clone()).or_default();
         runtime.problem = problem.clone();
         if let Some(problem) = problem {
             let note = match &problem {
@@ -1902,6 +1917,13 @@ impl Enforcer {
             self.record_note(&key.0, problem.history_kind(), described, note);
         }
         true
+    }
+
+    /// Whether `target` is a power plan Windows no longer lists. A listing
+    /// that fails or is empty says nothing about the plan.
+    fn plan_is_gone(&self, target: &Target) -> bool {
+        let Target::Plan(guid) = target else { return false };
+        self.os.power.plan_guids().is_ok_and(|listed| !listed.is_empty() && !listed.contains(guid))
     }
 
     /// The targets `action` is evaluated against now: every logged-on user
@@ -3719,6 +3741,89 @@ mod tests {
             failed_lines(&fixture.enforcer),
             Vec::<String>::new(),
             "(history): expected no failure for a deleted plan"
+        );
+    }
+
+    /// Regression test for #606: a plan that went away between the listing and
+    /// the read left a Failed line for every power tweak.
+    #[test]
+    fn a_plan_deleted_after_it_was_listed_leaves_no_failure() {
+        let mut fixture = PowerFixture::new();
+        fixture.fake.power.delete_after_next_listing(SAVER);
+        fixture.enforcer.reconcile();
+
+        assert_eq!(
+            failed_lines(&fixture.enforcer),
+            Vec::<String>::new(),
+            "(history): expected no failure for a plan deleted during the pass"
+        );
+        assert_eq!(fixture.unit_plans(), [Some(BALANCED.to_owned())]);
+        assert_eq!(fixture.enforcer.status()[0].state, ActionState::Compliant);
+        fixture.assert_ac(BALANCED, "balanced", 100);
+    }
+
+    /// As above for a plan that had its unit already: a pass that looks at it
+    /// says nothing, and the next one forgets it.
+    #[test]
+    fn an_applied_plan_deleted_after_it_was_listed_is_forgotten_without_a_failure() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        fixture.fake.power.delete_after_next_listing(SAVER);
+        fixture.enforcer.trigger(&TriggerEvent::Boot);
+        fixture.enforcer.trigger(&TriggerEvent::Boot);
+
+        assert_eq!(failed_lines(&fixture.enforcer), Vec::<String>::new(), "(history)");
+        assert_eq!(fixture.unit_plans(), [Some(BALANCED.to_owned())]);
+    }
+
+    /// Turning the tweak off as its plan goes away has nothing to put back.
+    #[test]
+    fn a_plan_deleted_as_the_tweak_is_put_back_leaves_no_failure() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.fake.power.delete_after_next_listing(SAVER);
+        fixture.enforcer.reconcile();
+
+        assert_eq!(failed_lines(&fixture.enforcer), Vec::<String>::new(), "(history)");
+        assert!(fixture.enforcer.applied.is_empty(), "(units): expected none left");
+        assert_eq!(fixture.enforcer.pending_reverts(), 0);
+        fixture.assert_ac(BALANCED, "balanced", 5);
+    }
+
+    /// The window is between two reads of one pass, so the write is called here
+    /// with the plan already gone.
+    #[test]
+    fn a_plan_deleted_before_its_value_is_written_again_leaves_no_failure() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        let position = fixture
+            .enforcer
+            .applied
+            .iter()
+            .position(|unit| unit.plan.as_deref() == Some(SAVER))
+            .expect("(units): expected one for the plan saver");
+        fixture.fake.power.delete_plan(SAVER).unwrap();
+        fixture.enforcer.write_again_if_different(position);
+
+        assert_eq!(failed_lines(&fixture.enforcer), Vec::<String>::new(), "(history)");
+    }
+
+    /// A plan that is still there keeps its problem.
+    #[test]
+    fn a_plan_that_cannot_be_read_but_is_listed_still_says_so() {
+        let mut fixture = PowerFixture::new();
+        fixture.fake.power.add_plan("00000000-0000-4000-8000-0000000000aa", "Bare");
+        fixture.fake.power.fail_value_reads(
+            "00000000-0000-4000-8000-0000000000aa",
+            SUBGROUP,
+            SETTING,
+        );
+        fixture.enforcer.reconcile();
+        assert!(
+            matches!(fixture.enforcer.status()[0].state, ActionState::NotEnforceable { .. }),
+            "(unreadable plan): expected the problem kept | received: {:?}",
+            fixture.enforcer.status()[0].state
         );
     }
 
