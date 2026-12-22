@@ -2604,7 +2604,8 @@ costs one reading.
 to `wix build` for a test instance, never for the product. It installs the
 pinned WiX tool into `<tool root>\syspilot-wix\<version>` (`RUNNER_TOOL_CACHE`
 on a runner, `%LOCALAPPDATA%` elsewhere), and the CI package job caches that
-folder and `~\.wix` with `actions/cache`, keyed on a hash of `package.ps1`.
+folder and `~\.wix` with `actions/cache`, keyed on a hash of `wix.ps1`, which
+pins the version.
 
 **Why.** On CI the package test was 97 s once the PawnIO modules were in the
 packages: 46 s of `wix build`, 22 s of installing WiX (16 s to download it, 3 s
