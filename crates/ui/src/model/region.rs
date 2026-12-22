@@ -157,9 +157,12 @@ pub fn clock_problem_text(failure: &JobFailure, language: UiLanguage) -> String 
 
 /// What went wrong with the time and language settings, as sentences in
 /// `language`, or `None` when nothing did.
-pub fn problems_text(problems: &[RegionProblem], language: UiLanguage) -> Option<String> {
+pub fn problems_text<'a>(
+    problems: impl IntoIterator<Item = &'a RegionProblem>,
+    language: UiLanguage,
+) -> Option<String> {
     let sentences: Vec<String> =
-        problems.iter().map(|problem| problem_text(problem, language)).collect();
+        problems.into_iter().map(|problem| problem_text(problem, language)).collect();
     (!sentences.is_empty()).then(|| sentences.join(" "))
 }
 

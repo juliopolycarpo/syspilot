@@ -192,9 +192,12 @@ fn unsupported_text(parts: &[MmAgentPart], language: Language) -> String {
 
 /// Every problem of `problems` as sentences in `language`, or `None` when
 /// nothing went wrong.
-pub fn problems_text(problems: &[MmAgentProblem], language: Language) -> Option<String> {
+pub fn problems_text<'a>(
+    problems: impl IntoIterator<Item = &'a MmAgentProblem>,
+    language: Language,
+) -> Option<String> {
     let sentences: Vec<String> =
-        problems.iter().map(|problem| problem_text(problem, language)).collect();
+        problems.into_iter().map(|problem| problem_text(problem, language)).collect();
     (!sentences.is_empty()).then(|| sentences.join(" "))
 }
 

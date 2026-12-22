@@ -17,6 +17,7 @@ use syspilot_proto::message::{
     Request, ServiceStatus, StatusProblem, SystemError, SystemErrorKind, SystemInfo, UpdateState,
     UpdateStatus, tuning_history_device,
 };
+use syspilot_proto::mmagent::MmAgentProblem;
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
 use syspilot_proto::region::RegionProblem;
 use syspilot_proto::sensor::{DeviceClass, Sample, SensorInfo, SensorKind, SensorList};
@@ -1762,22 +1763,26 @@ fn tuning_attention(snapshot: &Snapshot, language: Language) -> Vec<AttentionIte
 fn kept_settings_attention(snapshot: &Snapshot, language: Language) -> Vec<AttentionItem> {
     let Some(status) = &snapshot.status else { return Vec::new() };
     let ServiceStatus { power, region, mmagent, .. } = status;
-    // An account with no session here is about who opened the app, not about
-    // the settings: nothing is held back and there is nothing to deal with.
-    // The Time and language page still says why it shows no languages.
-    let region_problems: Vec<RegionProblem> = region
+    // Home lists what needs the user, so it leaves out what the pages only
+    // explain: an account with no session here, which is about who opened the
+    // app, and a switch Windows doesn't offer on this PC. A clock sync that is
+    // still being tried again, as at a start before the network is up, hasn't
+    // failed yet.
+    let region_problems =
+        region.problems.iter().filter(|problem| **problem != RegionProblem::NoSession);
+    let mmagent_problems = mmagent
         .problems
         .iter()
-        .filter(|problem| **problem != RegionProblem::NoSession)
-        .cloned()
-        .collect();
+        .filter(|problem| !matches!(problem, MmAgentProblem::Unsupported(_)));
     // The page shows this one at the clock, apart from the others.
-    let clock_problem =
-        region.clock.problem.as_ref().map(|failure| region::clock_problem_text(failure, language));
-    let region_lines: Vec<String> = region::problems_text(&region_problems, language)
-        .into_iter()
-        .chain(clock_problem)
-        .collect();
+    let clock_problem = region
+        .clock
+        .problem
+        .as_ref()
+        .filter(|_| !region.clock.syncing)
+        .map(|failure| region::clock_problem_text(failure, language));
+    let region_lines: Vec<String> =
+        region::problems_text(region_problems, language).into_iter().chain(clock_problem).collect();
     let kept = [
         (
             POWER_HISTORY_ID,
@@ -1795,7 +1800,7 @@ fn kept_settings_attention(snapshot: &Snapshot, language: Language) -> Vec<Atten
             MMAGENT_HISTORY_ID,
             Category::Performance,
             mmagent.held_back.then(|| syspilot_text::mmagent::held_back_text(language)),
-            mmagent::problems_text(&mmagent.problems, language),
+            mmagent::problems_text(mmagent_problems, language),
         ),
     ];
     let mut items = Vec::new();
@@ -5870,9 +5875,25 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     }
 
     #[test]
-    fn an_account_with_no_session_asks_for_nothing_on_home() {
-        let items = kept_items(|status| status.region.problems = vec![RegionProblem::NoSession]);
-        assert!(items.is_empty(), "(no session): expected no item | received: {items:?}");
+    fn what_the_user_cannot_act_on_asks_for_nothing_on_home() {
+        type Change = fn(&mut ServiceStatus);
+        let cases: [(&str, Change); 3] = [
+            ("no session", |status| status.region.problems = vec![RegionProblem::NoSession]),
+            ("a clock sync still being tried again", |status| {
+                status.region.clock.problem =
+                    Some(syspilot_proto::region::JobFailure::NoTimeServer);
+                status.region.clock.syncing = true;
+            }),
+            ("a switch this PC doesn't offer", |status| {
+                status.mmagent.problems = vec![MmAgentProblem::Unsupported(vec![
+                    syspilot_proto::mmagent::MmAgentPart::OperationApi,
+                ])];
+            }),
+        ];
+        for (name, change) in cases {
+            let items = kept_items(change);
+            assert!(items.is_empty(), "({name}): expected no item | received: {items:?}");
+        }
     }
 
     /// Issue #108: a tuning device whose values failed, were contested or
