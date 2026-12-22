@@ -16,6 +16,27 @@ label = "Désactivé"
 effect = "Les fenêtres et les surfaces utilisent des couleurs unies."
 
 [[tweak]]
+id = "other.color-mode"
+title = "Mode clair ou sombre"
+summary = "Détermine si Windows et les applications utilisent des couleurs claires ou sombres."
+side-effects = "Les applications ouvertes et la barre des tâches peuvent ne changer qu'après une nouvelle ouverture de session. Si vous modifiez le mode dans Paramètres, SysPilot le rétablit tant qu'il est maintenu."
+
+[[tweak.choice]]
+key = "light"
+label = "Clair"
+effect = "Windows et les applications utilisent des couleurs claires."
+
+[[tweak.choice]]
+key = "dark"
+label = "Sombre"
+effect = "Windows et les applications utilisent des couleurs sombres."
+
+[[tweak.choice]]
+key = "dark-windows"
+label = "Windows sombre, apps claires"
+effect = "Démarrer et la barre des tâches utilisent des couleurs sombres, et les applications des couleurs claires."
+
+[[tweak]]
 id = "other.start-recommendations"
 title = "Masquer les recommandations dans Démarrer"
 summary = "Le menu Démarrer n'affiche plus les conseils, raccourcis et nouvelles applications recommandés."

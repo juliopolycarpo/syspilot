@@ -26,6 +26,40 @@ effect = "Windows and surfaces use solid colors."
 values = [0]
 
 [[tweak]]
+id = "other.color-mode"
+title = "Light or dark mode"
+summary = "Decides whether Windows and apps use light or dark colors."
+detail = '''Sets AppsUseLightTheme and SystemUsesLightTheme under HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize (REG_DWORD): 1 is light and 0 is dark. The cited page lists both values as 0 or 1 without saying which is which. Microsoft's Windows setup reference does for its setting UWPAppsUseLightTheme: true is the light mode and false the dark one.'''
+level = "simple"
+category = "other"
+side-effects = "Open apps and the taskbar may not change until you sign in again. If you change the mode in Settings, SysPilot changes it back while it's kept."
+source = "https://learn.microsoft.com/windows/apps/develop/settings/settings-common"
+
+[[tweak.action]]
+registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize', name = "AppsUseLightTheme", data = { dword = 0 } }
+
+[[tweak.action]]
+registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize', name = "SystemUsesLightTheme", data = { dword = 0 } }
+
+[[tweak.choice]]
+key = "light"
+label = "Light"
+effect = "Windows and apps use light colors."
+values = [1, 1]
+
+[[tweak.choice]]
+key = "dark"
+label = "Dark"
+effect = "Windows and apps use dark colors."
+values = [0, 0]
+
+[[tweak.choice]]
+key = "dark-windows"
+label = "Dark Windows, light apps"
+effect = "Start and the taskbar use dark colors, and apps use light ones."
+values = [1, 0]
+
+[[tweak]]
 id = "other.start-recommendations"
 title = "Hide recommendations in Start"
 summary = "The Start menu stops showing recommended tips, shortcuts and new apps."
