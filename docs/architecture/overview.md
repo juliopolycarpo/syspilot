@@ -9,7 +9,7 @@ describes the service side and the seams the app plugs into.
             signed-in user                      LocalSystem
   ┌───────────────────────────┐      ┌─────────────────────────────────┐
   │ syspilot (app)            │      │ syspilot-svc (service)          │
-  │ syspilot-svc <command>    │      │                                 │
+  │ syspilot-ctl <command>    │      │                                 │
   │                           │ pipe │  pipe threads ─┐                │
   │  Client ──────────────────┼──────┼─▶              ├─▶ event queue  │
   │                           │      │  registry      │        │       │
@@ -31,7 +31,7 @@ describes the service side and the seams the app plugs into.
 | `engine` | `proto`            | The enforcement state machine and its Win32 backends.             |
 | `pawnio` | —                  | The PawnIO device interface.                                      |
 | `hw`     | `proto`, `pawnio`  | Sensor providers and the hub that samples them; the tuning backends. |
-| `sensors`| `proto`, `hw`, `pawnio` | The sensor worker: reads hardware on the service's behalf and, with the `fan-control` feature, follows fan curves. |
+| `sensors`| `proto`, `hw`     | The sensor worker: reads hardware on the service's behalf and, with the `fan-control` feature, follows fan curves. |
 | `ctl`    | `proto`, `text` | Command parser and console client. Release client commands run in `syspilot-ctl.exe` under the caller's token. |
 | `svc`    | `ctl`, `proto`, `engine`, `hw`, `pawnio` | Event loop, pipe server, installer, command line. Uses `hw` only for the hub, `pawnio` only to see whether the driver is installed. |
 | `update` | `proto`            | The updater: finds a new release, verifies its signature and hands it to Windows Installer, on the service's behalf. |
@@ -48,7 +48,11 @@ it cannot change what the app and the service say to each other.
 
 `syspilot-svc` is one executable with three faces: the Windows service
 (`service`, started by the service control manager), a console run for
-development (`run`), and a command-line client (everything else).
+development (`run`), and the command line. It handles `install`, `uninstall`,
+`help` and `version` itself; a release build hands every client command to
+`syspilot-ctl.exe` beside it ([decision
+97](../decisions.md#97-keep-client-commands-out-of-the-resident-service)),
+and a debug build runs them itself.
 
 ### One loop
 
@@ -71,7 +75,8 @@ The loop waits on the queue's event handle with a timeout equal to the nearest
 thing that is due: a contested retry, a paused watch, an `interval` trigger,
 a tuning look, the limit of a sensor worker's probe, a clock sync tried again
 after it failed, a retry of saved state that couldn't be read or written, the
-next sensor sample, or the daily update check. With
+next sensor sample, the daily update check, or the limit on an update being
+installed. With
 updates off and none of those, the timeout is infinite and the process does
 not wake up at all.
 

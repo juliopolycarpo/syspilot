@@ -73,7 +73,7 @@ Seven executables, split by privilege. The service and console client share the 
 
 | Executable (crate) | Runs as | Role |
 | --- | --- | --- |
-| `syspilot-svc` (`svc`) | LocalSystem, always | Applies and restores settings; also the command line |
+| `syspilot-svc` (`svc`) | LocalSystem, always | Applies and restores settings; also the command line, whose client commands a release build hands to `syspilot-ctl` |
 | `syspilot-ctl` (`ctl`) | caller of the release command line | Sends client requests and prints responses |
 | `syspilot-sensors` (`sensors`) | child of the service, while values are wanted | Reads hardware; follows fan curves with `fan-control` |
 | `syspilot-update` (`update`) | child of the service, one job | Finds a release, verifies its signature, starts Windows Installer |
@@ -91,13 +91,15 @@ dependency, never linked).
 
 - Clients talk to the service over a named pipe. The service decides rights from the caller's
   token: anyone signed in reads status, catalog, states, sensors and system info (and refreshes
-  tuning); only an elevated administrator changes anything or reads the profile or history.
+  tuning and memory management); only an elevated administrator changes anything or reads the
+  profile or history.
   Sensor values go through a read-only shared-memory section, not the pipe.
 - The service is one event loop (`crates/svc/src/host.rs`) that owns all state. Pipe threads,
   registry watches and service controls only queue events. Idle means an infinite wait (except
   the daily update check; infinite when updates are off): a timeout exists only while something
-  is due (a contested retry, a paused watch, an `interval` trigger, a tuning look, a clock
-  sync tried again, a retry of saved state that couldn't be read or written, sensor sampling).
+  is due (a contested retry, a paused watch, an `interval` trigger, a tuning look, a sensor
+  worker's probe limit, a clock sync tried again, a retry of saved state that couldn't be read
+  or written, sensor sampling, an update being installed).
   Do not add other timers or polling.
 - `crates/svc/src/core.rs` holds the decisions with no Win32, as `handle(request, elevated) ->
   (response, effects)`, and is tested against fakes. `host.rs` is the Win32 shell around it.
@@ -179,8 +181,8 @@ cargo run -p syspilot-ui -- --instance SysPilot-Test.dev --page power --level ad
 ```
 
 - App options: `--instance <name>`, `--demo [scenario]`, `--page`, `--level simple|advanced`,
-  `--theme light|dark`. Scenarios are in `Scenario::parse` (`crates/ui/src/demo.rs`), pages in
-  `Page::ALL` (`crates/ui/src/app.rs`).
+  `--theme light|dark`, `--language <tag>`. Scenarios are in `Scenario::parse`
+  (`crates/ui/src/demo.rs`), pages in `Page::ALL` (`crates/ui/src/app.rs`).
 - The app has no console and drops all arguments on any parse error, falling back to plain
   options. A capitalised value (`--demo --page Home`) therefore starts the real offline app: if a
   capture shows "service is not running" instead of demo data, check the argument case.
