@@ -14,6 +14,9 @@ pub struct Processes {
     /// The process whose editor closed last, until another opens or a change
     /// is sent. Its Edit button takes the focus the editor had.
     pub closed: Option<ProcessId>,
+    /// The process whose editor sent the change now on its way; `None` when
+    /// the change came from the list of saved rules.
+    sent_from: Option<ProcessId>,
     /// The Edit button of [`Self::closed`].
     pub closed_button: ElementRef<Button>,
     pub draft: Settings,
@@ -45,9 +48,12 @@ impl Processes {
         self.closed.filter(|_| ready)
     }
 
-    /// Closes the editor and remembers whose it was.
+    /// Closes the editor and remembers whose it was. With none open, the one
+    /// that closed last stays remembered.
     fn close_editor(&mut self) {
-        self.closed = self.editing.take();
+        if let Some(id) = self.editing.take() {
+            self.closed = Some(id);
+        }
     }
 }
 
@@ -78,10 +84,11 @@ impl App {
 
     pub(super) fn process_sent(&mut self, result: Result<(), Failure>) {
         self.processes.sending = false;
+        let sent_from = self.processes.sent_from.take();
         self.clear_process_report();
         if let Err(error) = result {
             self.fail(crate::model::refusal::request_failure_text(&error, self.language));
-        } else {
+        } else if sent_from.is_some() && sent_from == self.processes.editing {
             self.processes.close_editor();
         }
     }
@@ -141,6 +148,10 @@ impl App {
         if agreed && self.can_change() && !self.processes.sending {
             self.processes.sending = true;
             self.processes.closed = None;
+            self.processes.sent_from = match &change {
+                Change::Once { .. } | Change::Save(_) => self.processes.editing,
+                Change::Remove { .. } | Change::RetryRestore { .. } => None,
+            };
             let backend = self.backend.clone();
             background.run(Work::Send, move || {
                 Message::ProcessSent(backend.send(&Request::ChangeProcess(change)))
@@ -251,6 +262,38 @@ mod tests {
         app.process_sent(Ok(()));
         app.processes.report = Some(Ok(Report::default()));
         assert_eq!(app.processes.focus_returns_to(), None, "(focus after removing a rule)");
+    }
+
+    /// Regression test for #596: the reply forgot an editor canceled while the
+    /// change was on its way, and a rule removed elsewhere closed the editor.
+    #[test]
+    fn a_reply_closes_only_the_editor_that_sent_the_change() {
+        let mut app = App::showing(Default::default());
+        let background = RecordingBackground::default();
+        let row = app.backend.processes().unwrap()[0].clone();
+        let (id, path) = (row.id.unwrap(), row.path.clone().unwrap());
+        app.go(Page::Processes);
+        app.sampled_processes(Ok(vec![row]), &background);
+        app.processes.report = Some(Ok(Report::default()));
+
+        app.edit_process(Some(id));
+        let settings = Settings { priority: Some(Priority::Low), eco: None };
+        app.submit_process(Change::Once { id, path: path.clone(), settings }, &background);
+        app.edit_process(None);
+        app.process_sent(Ok(()));
+        app.processes.report = Some(Ok(Report::default()));
+        assert_eq!(app.processes.focus_returns_to(), Some(id), "(focus after Cancel, then reply)");
+
+        app.edit_process(Some(id));
+        app.answer_process(Change::Remove { path }, true, &background);
+        app.process_sent(Ok(()));
+        app.processes.report = Some(Ok(Report::default()));
+        assert_eq!(app.processes.editing, Some(id), "(editor after another rule was removed)");
+        assert_eq!(
+            app.processes.focus_returns_to(),
+            None,
+            "(focus after another rule was removed)"
+        );
     }
 
     #[test]
