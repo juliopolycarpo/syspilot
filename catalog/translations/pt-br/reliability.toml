@@ -79,6 +79,82 @@ label = "Com pouco espaço livre"
 effect = "O Sensor de Armazenamento só faz a limpeza quando o disco fica com pouco espaço livre."
 
 [[tweak]]
+id = "reliability.storage-sense-temporary-files"
+title = "Arquivos temporários no Sensor de Armazenamento"
+summary = "Define se o Sensor de Armazenamento exclui arquivos temporários que não estão em uso."
+side-effects = "Você não pode alterar isso nas Configurações enquanto estiver mantido."
+
+[[tweak.choice]]
+key = "delete"
+label = "Excluídos"
+effect = "O Sensor de Armazenamento exclui seus arquivos temporários que não estão em uso."
+
+[[tweak.choice]]
+key = "keep"
+label = "Mantidos"
+effect = "O Sensor de Armazenamento deixa os arquivos temporários onde estão."
+
+[[tweak]]
+id = "reliability.storage-sense-recycle-bin"
+title = "Quando o Sensor de Armazenamento esvazia a Lixeira"
+summary = "Define quanto tempo um arquivo fica na Lixeira antes de o Sensor de Armazenamento excluí-lo."
+side-effects = "Você não pode alterar isso nas Configurações enquanto estiver mantido."
+
+[[tweak.choice]]
+key = "never"
+label = "Nunca"
+effect = "O Sensor de Armazenamento nunca exclui arquivos da Lixeira."
+
+[[tweak.choice]]
+key = "1-day"
+label = "Após um dia"
+effect = "O Sensor de Armazenamento exclui arquivos que estão na Lixeira há mais de um dia."
+
+[[tweak.choice]]
+key = "14-days"
+label = "Após 14 dias"
+effect = "O Sensor de Armazenamento exclui arquivos que estão na Lixeira há mais de 14 dias."
+
+[[tweak.choice]]
+key = "30-days"
+label = "Após 30 dias"
+effect = "O Sensor de Armazenamento exclui arquivos que estão na Lixeira há mais de 30 dias."
+
+[[tweak.choice]]
+key = "60-days"
+label = "Após 60 dias"
+effect = "O Sensor de Armazenamento exclui arquivos que estão na Lixeira há mais de 60 dias."
+
+[[tweak]]
+id = "reliability.storage-sense-downloads"
+title = "Quando o Sensor de Armazenamento limpa os Downloads"
+summary = "Define se o Sensor de Armazenamento exclui arquivos da pasta Downloads que você não abre há algum tempo."
+side-effects = "Sem efeito enquanto o Sensor de Armazenamento estiver desativado, mas o Windows o ativa sozinho quando o disco fica com pouco espaço livre, a menos que \"Sensor de Armazenamento\" seja mantido desativado. Você não pode alterar isso nas Configurações enquanto estiver mantido."
+
+[[tweak.choice]]
+key = "never"
+label = "Nunca"
+effect = "O Sensor de Armazenamento nunca exclui arquivos da pasta Downloads."
+
+[[tweak.choice]]
+key = "14-days"
+label = "Após 14 dias"
+effect = "O Sensor de Armazenamento exclui arquivos da pasta Downloads que você não abre há mais de 14 dias."
+risk = "Arquivos que você queria manter em Downloads podem ser excluídos."
+
+[[tweak.choice]]
+key = "30-days"
+label = "Após 30 dias"
+effect = "O Sensor de Armazenamento exclui arquivos da pasta Downloads que você não abre há mais de 30 dias."
+risk = "Arquivos que você queria manter em Downloads podem ser excluídos."
+
+[[tweak.choice]]
+key = "60-days"
+label = "Após 60 dias"
+effect = "O Sensor de Armazenamento exclui arquivos da pasta Downloads que você não abre há mais de 60 dias."
+risk = "Arquivos que você queria manter em Downloads podem ser excluídos."
+
+[[tweak]]
 id = "reliability.crash-no-auto-restart"
 title = "Desativar reinicialização automática após falha do sistema"
 summary = "Após uma falha do sistema, o Windows permanece na tela de erro para que você possa ler o código de parada em vez de reiniciar imediatamente."
@@ -113,3 +189,8 @@ id = "reliability.no-auto-restart-signon"
 title = "Impedir entrada automática após um reinício"
 summary = "Após um reinício ou desligamento, o Windows aguarda na tela de entrada em vez de conectar o último usuário e bloquear a sessão."
 side-effects = "A configuração da atualização só é concluída, e os aplicativos da tela de bloqueio só iniciam, depois que você entra novamente. Sem efeito nas edições Home."
+
+[[tweak]]
+id = "reliability.verbose-status"
+title = "Mostrar mensagens detalhadas ao ligar e desligar"
+summary = "O Windows informa em que etapa está ao iniciar, desligar, entrar ou sair, o que ajuda a descobrir o que o deixa lento."

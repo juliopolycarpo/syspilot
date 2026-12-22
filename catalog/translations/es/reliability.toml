@@ -79,6 +79,82 @@ label = "Con poco espacio libre"
 effect = "Sensor de almacenamiento solo limpia cuando queda poco espacio libre en el disco."
 
 [[tweak]]
+id = "reliability.storage-sense-temporary-files"
+title = "Archivos temporales en Sensor de almacenamiento"
+summary = "Decide si Sensor de almacenamiento elimina los archivos temporales que no se usan."
+side-effects = "No puedes cambiarlo en Configuración mientras se mantenga."
+
+[[tweak.choice]]
+key = "delete"
+label = "Se eliminan"
+effect = "Sensor de almacenamiento elimina tus archivos temporales que no se usan."
+
+[[tweak.choice]]
+key = "keep"
+label = "Se conservan"
+effect = "Sensor de almacenamiento deja los archivos temporales donde están."
+
+[[tweak]]
+id = "reliability.storage-sense-recycle-bin"
+title = "Cuándo vacía Sensor de almacenamiento la Papelera"
+summary = "Decide cuánto tiempo permanece un archivo en la Papelera de reciclaje antes de que Sensor de almacenamiento lo elimine."
+side-effects = "No puedes cambiarlo en Configuración mientras se mantenga."
+
+[[tweak.choice]]
+key = "never"
+label = "Nunca"
+effect = "Sensor de almacenamiento no elimina nunca archivos de la Papelera de reciclaje."
+
+[[tweak.choice]]
+key = "1-day"
+label = "Tras un día"
+effect = "Sensor de almacenamiento elimina los archivos que llevan más de un día en la Papelera de reciclaje."
+
+[[tweak.choice]]
+key = "14-days"
+label = "Tras 14 días"
+effect = "Sensor de almacenamiento elimina los archivos que llevan más de 14 días en la Papelera de reciclaje."
+
+[[tweak.choice]]
+key = "30-days"
+label = "Tras 30 días"
+effect = "Sensor de almacenamiento elimina los archivos que llevan más de 30 días en la Papelera de reciclaje."
+
+[[tweak.choice]]
+key = "60-days"
+label = "Tras 60 días"
+effect = "Sensor de almacenamiento elimina los archivos que llevan más de 60 días en la Papelera de reciclaje."
+
+[[tweak]]
+id = "reliability.storage-sense-downloads"
+title = "Cuándo limpia Sensor de almacenamiento las Descargas"
+summary = "Decide si Sensor de almacenamiento elimina los archivos de Descargas que no has abierto durante un tiempo."
+side-effects = "No tiene efecto mientras Sensor de almacenamiento esté desactivado, pero Windows lo activa por su cuenta cuando queda poco espacio libre en el disco, salvo que \"Sensor de almacenamiento\" se mantenga desactivado. No puedes cambiarlo en Configuración mientras se mantenga."
+
+[[tweak.choice]]
+key = "never"
+label = "Nunca"
+effect = "Sensor de almacenamiento no elimina nunca archivos de Descargas."
+
+[[tweak.choice]]
+key = "14-days"
+label = "Tras 14 días"
+effect = "Sensor de almacenamiento elimina los archivos de Descargas que no has abierto en más de 14 días."
+risk = "Se pueden eliminar archivos de Descargas que querías conservar."
+
+[[tweak.choice]]
+key = "30-days"
+label = "Tras 30 días"
+effect = "Sensor de almacenamiento elimina los archivos de Descargas que no has abierto en más de 30 días."
+risk = "Se pueden eliminar archivos de Descargas que querías conservar."
+
+[[tweak.choice]]
+key = "60-days"
+label = "Tras 60 días"
+effect = "Sensor de almacenamiento elimina los archivos de Descargas que no has abierto en más de 60 días."
+risk = "Se pueden eliminar archivos de Descargas que querías conservar."
+
+[[tweak]]
 id = "reliability.crash-no-auto-restart"
 title = "Desactivar el reinicio automático después de un error del sistema"
 summary = "Después de un error del sistema, Windows se queda en la pantalla de error para que puedas leer el código de detención, en lugar de reiniciar de inmediato."
@@ -113,3 +189,8 @@ id = "reliability.no-auto-restart-signon"
 title = "Impedir el inicio de sesión automático tras un reinicio"
 summary = "Después de un reinicio o un apagado, Windows espera en la pantalla de inicio de sesión en lugar de iniciar sesión con el último usuario y bloquearla."
 side-effects = "La configuración de la actualización solo termina, y las aplicaciones de la pantalla de bloqueo solo se inician, cuando vuelves a iniciar sesión. No tiene efecto en las ediciones Home."
+
+[[tweak]]
+id = "reliability.verbose-status"
+title = "Mostrar mensajes detallados al iniciar y apagar"
+summary = "Windows indica en qué paso está al iniciarse, apagarse, iniciar o cerrar sesión, lo que ayuda a encontrar qué lo ralentiza."

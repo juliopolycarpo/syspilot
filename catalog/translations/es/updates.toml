@@ -119,6 +119,32 @@ summary = "Windows Update también descarga actualizaciones por su cuenta en las
 side-effects = "Las actualizaciones pueden agotar un plan de datos, y tu operador puede cobrarlo. No tiene efecto en las ediciones Home."
 
 [[tweak]]
+id = "updates.background-bandwidth"
+title = "Límite de velocidad para descargar actualizaciones"
+summary = "Decide cuánta conexión pueden usar las actualizaciones y las aplicaciones de Microsoft Store al descargarse en segundo plano."
+side-effects = "Las actualizaciones tardan más en descargarse. Las descargas que inicias tú no se limitan."
+
+[[tweak.choice]]
+key = "10-percent"
+label = "10 %"
+effect = "Las descargas en segundo plano usan hasta el 10 % de la velocidad disponible."
+
+[[tweak.choice]]
+key = "25-percent"
+label = "25 %"
+effect = "Las descargas en segundo plano usan hasta el 25 % de la velocidad disponible."
+
+[[tweak.choice]]
+key = "50-percent"
+label = "50 %"
+effect = "Las descargas en segundo plano usan hasta el 50 % de la velocidad disponible."
+
+[[tweak.choice]]
+key = "75-percent"
+label = "75 %"
+effect = "Las descargas en segundo plano usan hasta el 75 % de la velocidad disponible."
+
+[[tweak]]
 id = "updates.ask-before-download"
 title = "Preguntar antes de descargar las actualizaciones de Windows"
 summary = "Windows Update te avisa cuando hay actualizaciones listas y espera a que las descargues e instales en Configuración."
@@ -131,3 +157,21 @@ title = "Desactivar el reinicio automático mientras hay una sesión iniciada"
 summary = "Windows Update no reinicia el PC por su cuenta mientras un usuario tiene la sesión iniciada."
 risk = "Las actualizaciones de seguridad pueden esperar un reinicio indefinidamente, así que las vulnerabilidades conocidas siguen sin corregirse en un PC donde casi nunca se cierra la sesión."
 side-effects = "Las actualizaciones quedan sin terminar hasta que alguien reinicie el PC, lo que retrasa las correcciones que contienen. Microsoft no incluye esta directiva para Windows 11, donde puede que no haga nada."
+
+[[tweak]]
+id = "updates.notifications"
+title = "Notificaciones de actualización"
+summary = "Decide qué notificaciones sobre actualizaciones muestra Windows."
+risk = "Si además las actualizaciones esperan a que actúes, nada te avisa de que falta una actualización de seguridad."
+side-effects = "No tiene efecto en las ediciones Home."
+
+[[tweak.choice]]
+key = "restart-warnings"
+label = "Solo avisos de reinicio"
+effect = "Windows solo muestra avisos de que está a punto de reiniciarse."
+
+[[tweak.choice]]
+key = "none"
+label = "Ninguna"
+effect = "Windows no muestra nada sobre las actualizaciones, ni siquiera antes de reiniciarse."
+risk = "Windows puede reiniciarse para terminar una actualización sin avisar, y se pierde el trabajo sin guardar."

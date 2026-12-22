@@ -79,6 +79,82 @@ label = "Quand l'espace manque"
 effect = "L'Assistant Stockage ne nettoie que quand le disque manque d'espace libre."
 
 [[tweak]]
+id = "reliability.storage-sense-temporary-files"
+title = "Fichiers temporaires dans l'Assistant Stockage"
+summary = "Détermine si l'Assistant Stockage supprime les fichiers temporaires inutilisés."
+side-effects = "Vous ne pouvez pas le modifier dans Paramètres tant qu'il est maintenu."
+
+[[tweak.choice]]
+key = "delete"
+label = "Supprimés"
+effect = "L'Assistant Stockage supprime vos fichiers temporaires inutilisés."
+
+[[tweak.choice]]
+key = "keep"
+label = "Conservés"
+effect = "L'Assistant Stockage laisse les fichiers temporaires en place."
+
+[[tweak]]
+id = "reliability.storage-sense-recycle-bin"
+title = "Quand l'Assistant Stockage vide la Corbeille"
+summary = "Détermine combien de temps un fichier reste dans la Corbeille avant que l'Assistant Stockage le supprime."
+side-effects = "Vous ne pouvez pas le modifier dans Paramètres tant qu'il est maintenu."
+
+[[tweak.choice]]
+key = "never"
+label = "Jamais"
+effect = "L'Assistant Stockage ne supprime jamais de fichiers de la Corbeille."
+
+[[tweak.choice]]
+key = "1-day"
+label = "Après un jour"
+effect = "L'Assistant Stockage supprime les fichiers qui sont dans la Corbeille depuis plus d'un jour."
+
+[[tweak.choice]]
+key = "14-days"
+label = "Après 14 jours"
+effect = "L'Assistant Stockage supprime les fichiers qui sont dans la Corbeille depuis plus de 14 jours."
+
+[[tweak.choice]]
+key = "30-days"
+label = "Après 30 jours"
+effect = "L'Assistant Stockage supprime les fichiers qui sont dans la Corbeille depuis plus de 30 jours."
+
+[[tweak.choice]]
+key = "60-days"
+label = "Après 60 jours"
+effect = "L'Assistant Stockage supprime les fichiers qui sont dans la Corbeille depuis plus de 60 jours."
+
+[[tweak]]
+id = "reliability.storage-sense-downloads"
+title = "Quand l'Assistant Stockage nettoie Téléchargements"
+summary = "Détermine si l'Assistant Stockage supprime les fichiers de Téléchargements que vous n'avez pas ouverts depuis un moment."
+side-effects = "Sans effet tant que l'Assistant Stockage est désactivé, mais Windows l'active de lui-même quand le disque manque d'espace libre, sauf si « Assistant Stockage » est maintenu désactivé. Vous ne pouvez pas le modifier dans Paramètres tant qu'il est maintenu."
+
+[[tweak.choice]]
+key = "never"
+label = "Jamais"
+effect = "L'Assistant Stockage ne supprime jamais de fichiers de Téléchargements."
+
+[[tweak.choice]]
+key = "14-days"
+label = "Après 14 jours"
+effect = "L'Assistant Stockage supprime les fichiers de Téléchargements que vous n'avez pas ouverts depuis plus de 14 jours."
+risk = "Des fichiers que vous vouliez garder dans Téléchargements peuvent être supprimés."
+
+[[tweak.choice]]
+key = "30-days"
+label = "Après 30 jours"
+effect = "L'Assistant Stockage supprime les fichiers de Téléchargements que vous n'avez pas ouverts depuis plus de 30 jours."
+risk = "Des fichiers que vous vouliez garder dans Téléchargements peuvent être supprimés."
+
+[[tweak.choice]]
+key = "60-days"
+label = "Après 60 jours"
+effect = "L'Assistant Stockage supprime les fichiers de Téléchargements que vous n'avez pas ouverts depuis plus de 60 jours."
+risk = "Des fichiers que vous vouliez garder dans Téléchargements peuvent être supprimés."
+
+[[tweak]]
 id = "reliability.crash-no-auto-restart"
 title = "Désactiver le redémarrage automatique après un plantage du système"
 summary = "Après un plantage du système, Windows reste sur l'écran d'erreur pour que vous puissiez lire le code d'arrêt, au lieu de redémarrer immédiatement."
@@ -113,3 +189,8 @@ id = "reliability.no-auto-restart-signon"
 title = "Empêcher la connexion automatique après un redémarrage"
 summary = "Après un redémarrage ou un arrêt, Windows attend sur l'écran de connexion au lieu de reconnecter le dernier utilisateur et de verrouiller la session."
 side-effects = "La fin de l'installation des mises à jour et le lancement des applications de l'écran de verrouillage attendent votre prochaine connexion. Sans effet sur les éditions Famille."
+
+[[tweak]]
+id = "reliability.verbose-status"
+title = "Afficher des messages détaillés au démarrage et à l'arrêt"
+summary = "Windows indique à quelle étape il en est au démarrage, à l'arrêt, à la connexion ou à la déconnexion, ce qui aide à trouver ce qui le ralentit."

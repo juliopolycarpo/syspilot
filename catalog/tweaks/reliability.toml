@@ -122,6 +122,116 @@ effect = "Storage Sense cleans up only when the disk runs low on free space."
 values = [0]
 
 [[tweak]]
+id = "reliability.storage-sense-temporary-files"
+title = "Temporary files in Storage Sense"
+summary = "Decides whether Storage Sense deletes temporary files that aren't in use."
+detail = '''Policy: Computer Configuration > Administrative Templates > System > Storage Sense > Allow Storage Sense Temporary Files cleanup. Sets HKLM\Software\Policies\Microsoft\Windows\StorageSense\AllowStorageSenseTemporaryFilesCleanup (REG_DWORD) to 1 (allow, the default) or 0 (block). Microsoft states that this policy has no effect while the Allow Storage Sense policy is disabled, so this entry needs "Storage Sense" kept on. Applies to Windows 10 1903 and later and Windows 11.'''
+level = "advanced"
+category = "reliability"
+requires = ["reliability.storage-sense"]
+side-effects = "You can't change it in Settings while it's kept."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-storage#allowstoragesensetemporaryfilescleanup"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\StorageSense', name = "AllowStorageSenseTemporaryFilesCleanup", data = { dword = 1 } }
+
+[[tweak.choice]]
+key = "delete"
+label = "Deleted"
+effect = "Storage Sense deletes your temporary files that aren't in use."
+values = [1]
+
+[[tweak.choice]]
+key = "keep"
+label = "Kept"
+effect = "Storage Sense leaves temporary files where they are."
+values = [0]
+
+[[tweak]]
+id = "reliability.storage-sense-recycle-bin"
+title = "When Storage Sense empties the Recycle Bin"
+summary = "Decides how long a file stays in the Recycle Bin before Storage Sense deletes it."
+detail = '''Policy: Computer Configuration > Administrative Templates > System > Storage Sense > Configure Storage Sense Recycle Bin cleanup threshold. Sets HKLM\Software\Policies\Microsoft\Windows\StorageSense\ConfigStorageSenseRecycleBinCleanupThreshold (REG_DWORD) to the days a file has been there: 1, 14, 30 (the default) or 60, or 0 for never. The cited page gives the range 0 to 365; the value's name comes from StorageSense.admx, the policy's definition in Windows. Microsoft states that this policy has no effect while the Allow Storage Sense policy is disabled, so this entry needs "Storage Sense" kept on. Applies to Windows 10 1903 and later and Windows 11.'''
+level = "advanced"
+category = "reliability"
+requires = ["reliability.storage-sense"]
+side-effects = "You can't change it in Settings while it's kept."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-storage#configstoragesenserecyclebincleanupthreshold"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\StorageSense', name = "ConfigStorageSenseRecycleBinCleanupThreshold", data = { dword = 30 } }
+
+[[tweak.choice]]
+key = "never"
+label = "Never"
+effect = "Storage Sense never deletes files from the Recycle Bin."
+values = [0]
+
+[[tweak.choice]]
+key = "1-day"
+label = "After a day"
+effect = "Storage Sense deletes files that have been in the Recycle Bin for more than a day."
+values = [1]
+
+[[tweak.choice]]
+key = "14-days"
+label = "After 14 days"
+effect = "Storage Sense deletes files that have been in the Recycle Bin for more than 14 days."
+values = [14]
+
+[[tweak.choice]]
+key = "30-days"
+label = "After 30 days"
+effect = "Storage Sense deletes files that have been in the Recycle Bin for more than 30 days."
+values = [30]
+
+[[tweak.choice]]
+key = "60-days"
+label = "After 60 days"
+effect = "Storage Sense deletes files that have been in the Recycle Bin for more than 60 days."
+values = [60]
+
+[[tweak]]
+id = "reliability.storage-sense-downloads"
+title = "When Storage Sense cleans up Downloads"
+summary = "Decides whether Storage Sense deletes files in Downloads that you haven't opened for a while."
+detail = '''Policy: Computer Configuration > Administrative Templates > System > Storage Sense > Configure Storage Sense Downloads cleanup threshold. Sets HKLM\Software\Policies\Microsoft\Windows\StorageSense\ConfigStorageSenseDownloadsCleanupThreshold (REG_DWORD) to the days a file has stayed unopened: 14, 30 or 60, or 0 for never (the default). The cited page gives the range 0 to 365; the value's name comes from StorageSense.admx, the policy's definition in Windows. Microsoft states that this policy has no effect while the Allow Storage Sense policy is disabled. Applies to Windows 10 1903 and later and Windows 11.'''
+level = "advanced"
+category = "reliability"
+side-effects = "No effect while Storage Sense is off, but Windows turns it on by itself when the disk runs low on free space, unless \"Storage Sense\" is kept off. You can't change it in Settings while it's kept."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-storage#configstoragesensedownloadscleanupthreshold"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\StorageSense', name = "ConfigStorageSenseDownloadsCleanupThreshold", data = { dword = 0 } }
+
+[[tweak.choice]]
+key = "never"
+label = "Never"
+effect = "Storage Sense never deletes files from Downloads."
+values = [0]
+
+[[tweak.choice]]
+key = "14-days"
+label = "After 14 days"
+effect = "Storage Sense deletes files in Downloads that you haven't opened for more than 14 days."
+risk = "Files you meant to keep in Downloads can be deleted."
+values = [14]
+
+[[tweak.choice]]
+key = "30-days"
+label = "After 30 days"
+effect = "Storage Sense deletes files in Downloads that you haven't opened for more than 30 days."
+risk = "Files you meant to keep in Downloads can be deleted."
+values = [30]
+
+[[tweak.choice]]
+key = "60-days"
+label = "After 60 days"
+effect = "Storage Sense deletes files in Downloads that you haven't opened for more than 60 days."
+risk = "Files you meant to keep in Downloads can be deleted."
+values = [60]
+
+[[tweak]]
 id = "reliability.crash-no-auto-restart"
 title = "Turn off automatic restart after a system crash"
 summary = "After a system crash, Windows stays on the error screen so you can read the stop code instead of restarting at once."
@@ -205,3 +315,15 @@ source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-w
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'Software\Microsoft\Windows\CurrentVersion\Policies\System', name = "DisableAutomaticRestartSignOn", data = { dword = 1 } }
+
+[[tweak]]
+id = "reliability.verbose-status"
+title = "Show detailed startup and shutdown messages"
+summary = "Windows says which step it's on while it starts, shuts down or signs you in or out, which helps find what makes it slow."
+detail = '''Policy: Computer Configuration > Administrative Templates > System > Display highly detailed status messages. Sets HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\System\VerboseStatus (REG_DWORD) to 1 (enabled). The cited page names the value and says what enabling the policy does; the data is the one Group Policy writes for an enabled policy whose definition gives none (Logon.admx). Ignored while the policy that removes these messages is enabled.'''
+level = "advanced"
+category = "reliability"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-logon#verbosestatus"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Microsoft\Windows\CurrentVersion\Policies\System', name = "VerboseStatus", data = { dword = 1 } }

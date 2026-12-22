@@ -115,6 +115,18 @@ source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-wi
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\System', name = "EnableAppUriHandlers", data = { dword = 0 } }
 
 [[tweak]]
+id = "other.open-with-store"
+title = "Stop offering Microsoft Store for unknown files"
+summary = "When no app can open a file, Windows no longer offers to look for one in Microsoft Store."
+detail = '''Policy: Computer Configuration > Administrative Templates > System > Internet Communication Management > Internet Communication settings > Turn off access to the Store. Sets HKLM\Software\Policies\Microsoft\Windows\Explorer\NoUseStoreOpenWith (REG_DWORD) to 1 (enabled): the 'Look for an app in the Store' item is removed from the Open With dialog. The cited page names the value and says what enabling the policy does; ICM.admx, the policy's definition in Windows, gives 1 for enabled. Applies to Windows 10 and Windows 11.'''
+level = "simple"
+category = "other"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-icm#shellnousestoreopenwith_2"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Explorer', name = "NoUseStoreOpenWith", data = { dword = 1 } }
+
+[[tweak]]
 id = "other.search-highlights"
 title = "Turn off search highlights"
 summary = "Search stops showing highlights in the search box and on the Search home page."
@@ -141,6 +153,44 @@ source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-s
 registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Explorer', name = "HideTaskViewButton", data = { dword = 1 } }
 
 [[tweak]]
+id = "other.taskbar-search"
+title = "Search on the taskbar"
+summary = "Decides how Search appears on the taskbar."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Search > Configures search on the taskbar. Sets HKLM\Software\Policies\Microsoft\Windows\Windows Search\SearchOnTaskbarMode (REG_DWORD) to 0 (hide), 1 (search icon only), 2 (search icon and label) or 3 (search box). The cited page lists the numbers; the value's name comes from Search.admx, the policy's definition in Windows. Applies to Windows 11 24H2 and later.'''
+level = "simple"
+category = "other"
+side-effects = "You can't change it in Settings while it's kept."
+min-build = 26100
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-search#configuresearchontaskbarmode"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Windows Search', name = "SearchOnTaskbarMode", data = { dword = 0 } }
+
+[[tweak.choice]]
+key = "hidden"
+label = "Hidden"
+effect = "The taskbar has no Search. The Windows key and typing still search."
+values = [0]
+
+[[tweak.choice]]
+key = "icon"
+label = "Icon"
+effect = "Search is an icon."
+values = [1]
+
+[[tweak.choice]]
+key = "icon-label"
+label = "Icon and label"
+effect = "Search is an icon with its name."
+values = [2]
+
+[[tweak.choice]]
+key = "box"
+label = "Search box"
+effect = "Search is a box you can type in."
+values = [3]
+
+[[tweak]]
 id = "other.start-recommended-section"
 title = "Remove the recommended section from Start"
 summary = "The Start menu no longer shows the Recommended section at all. \"Hide recommendations in Start\" only turns off its tips and shortcuts."
@@ -153,6 +203,19 @@ source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-s
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Explorer', name = "HideRecommendedSection", data = { dword = 1 } }
+
+[[tweak]]
+id = "other.start-website-recommendations"
+title = "Hide website recommendations in Start"
+summary = "The Recommended section no longer suggests websites based on what you browse."
+detail = '''Policy: Start Menu and Taskbar > Remove Personalized Website Recommendations from the Recommended section in the Start Menu. Sets HKLM\Software\Policies\Microsoft\Windows\Explorer\HideRecommendedPersonalizedSites (REG_DWORD) to 1 (hidden). Applies to Windows 11 22H2 with KB5027303 (build 22621.1928) and later.'''
+level = "simple"
+category = "other"
+min-build = 22621
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-start#hiderecommendedpersonalizedsites"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Explorer', name = "HideRecommendedPersonalizedSites", data = { dword = 1 } }
 
 [[tweak]]
 id = "other.start-recently-added-apps"
@@ -309,6 +372,20 @@ source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-n
 
 [[tweak.action]]
 registry = { scope = "user", key = 'SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\AccountNotifications', name = "DisableAccountNotifications", data = { dword = 1 } }
+
+[[tweak]]
+id = "other.notification-bell"
+title = "Always show the notification bell"
+summary = "The bell stays next to the clock. By default it appears only in some cases, such as when notifications are silenced."
+detail = '''Policy: User Configuration > Administrative Templates > Start Menu and Taskbar > Show notification bell icon. Sets HKCU\Software\Policies\Microsoft\Windows\Explorer\AlwaysShowNotificationIcon (REG_DWORD) to 1. Without it, the icon is shown only when there's a special status. Microsoft states that a restart is required. Applies to Windows 11 25H2 and later.'''
+level = "simple"
+category = "other"
+reboot = "restart"
+min-build = 26200
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-start#alwaysshownotificationicon"
+
+[[tweak.action]]
+registry = { scope = "user", key = 'Software\Policies\Microsoft\Windows\Explorer', name = "AlwaysShowNotificationIcon", data = { dword = 1 } }
 
 [[tweak]]
 id = "other.screen-saver"

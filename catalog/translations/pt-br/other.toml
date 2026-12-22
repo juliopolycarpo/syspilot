@@ -54,6 +54,11 @@ title = "Desativar aplicativos para sites"
 summary = "Links de sites associados a um aplicativo deixam de abrir esse aplicativo diretamente."
 
 [[tweak]]
+id = "other.open-with-store"
+title = "Parar de sugerir a Microsoft Store em arquivos desconhecidos"
+summary = "Quando nenhum aplicativo pode abrir um arquivo, o Windows deixa de oferecer a busca na Microsoft Store."
+
+[[tweak]]
 id = "other.search-highlights"
 title = "Desativar destaques da pesquisa"
 summary = "A Pesquisa para de exibir destaques na caixa de pesquisa e na página inicial da Pesquisa."
@@ -65,10 +70,41 @@ summary = "O botão Visão de Tarefas deixa de aparecer na barra de tarefas."
 side-effects = "A opção Visão de Tarefas nas Configurações fica esmaecida."
 
 [[tweak]]
+id = "other.taskbar-search"
+title = "Pesquisa na barra de tarefas"
+summary = "Define como a Pesquisa aparece na barra de tarefas."
+side-effects = "Você não pode alterar isso nas Configurações enquanto estiver mantido."
+
+[[tweak.choice]]
+key = "hidden"
+label = "Oculta"
+effect = "A barra de tarefas não tem a Pesquisa. A tecla Windows e a digitação continuam pesquisando."
+
+[[tweak.choice]]
+key = "icon"
+label = "Ícone"
+effect = "A Pesquisa é um ícone."
+
+[[tweak.choice]]
+key = "icon-label"
+label = "Ícone e rótulo"
+effect = "A Pesquisa é um ícone com o nome."
+
+[[tweak.choice]]
+key = "box"
+label = "Caixa de pesquisa"
+effect = "A Pesquisa é uma caixa em que você pode digitar."
+
+[[tweak]]
 id = "other.start-recommended-section"
 title = "Remover a seção Recomendados do Iniciar"
 summary = "O menu Iniciar deixa de exibir a seção Recomendados por completo. \"Ocultar recomendações no Iniciar\" desativa apenas as dicas e atalhos."
 side-effects = "Arquivos e aplicativos que o Iniciar recomendaria deixam de aparecer lá."
+
+[[tweak]]
+id = "other.start-website-recommendations"
+title = "Ocultar recomendações de sites no Iniciar"
+summary = "A seção Recomendados deixa de sugerir sites com base na sua navegação."
 
 [[tweak]]
 id = "other.start-recently-added-apps"
@@ -147,6 +183,11 @@ id = "other.start-account-notifications"
 title = "Ocultar notificações da conta no menu Iniciar"
 summary = "O menu Iniciar deixa de mostrar lembretes na imagem da sua conta."
 side-effects = "Você pode perder lembretes para entrar de novo, fazer backup do PC, gerenciar o armazenamento na nuvem ou gerenciar uma assinatura do Microsoft 365 ou do Xbox."
+
+[[tweak]]
+id = "other.notification-bell"
+title = "Sempre mostrar o sino de notificações"
+summary = "O sino fica ao lado do relógio. Por padrão, ele só aparece em alguns casos, como quando as notificações estão silenciadas."
 
 [[tweak]]
 id = "other.screen-saver"

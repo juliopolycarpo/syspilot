@@ -119,6 +119,32 @@ summary = "Windows Update télécharge aussi les mises à jour de lui-même sur 
 side-effects = "Les mises à jour peuvent épuiser un forfait de données, et votre opérateur peut les facturer. Sans effet sur les éditions Famille."
 
 [[tweak]]
+id = "updates.background-bandwidth"
+title = "Limite de vitesse des téléchargements de mises à jour"
+summary = "Détermine quelle part de votre connexion les mises à jour et les applications du Microsoft Store peuvent utiliser en se téléchargeant en arrière-plan."
+side-effects = "Les mises à jour mettent plus de temps à se télécharger. Les téléchargements que vous lancez ne sont pas limités."
+
+[[tweak.choice]]
+key = "10-percent"
+label = "10 %"
+effect = "Les téléchargements en arrière-plan utilisent jusqu'à 10 % de la vitesse disponible."
+
+[[tweak.choice]]
+key = "25-percent"
+label = "25 %"
+effect = "Les téléchargements en arrière-plan utilisent jusqu'à 25 % de la vitesse disponible."
+
+[[tweak.choice]]
+key = "50-percent"
+label = "50 %"
+effect = "Les téléchargements en arrière-plan utilisent jusqu'à 50 % de la vitesse disponible."
+
+[[tweak.choice]]
+key = "75-percent"
+label = "75 %"
+effect = "Les téléchargements en arrière-plan utilisent jusqu'à 75 % de la vitesse disponible."
+
+[[tweak]]
 id = "updates.ask-before-download"
 title = "Demander avant de télécharger les mises à jour Windows"
 summary = "Windows Update vous signale quand des mises à jour sont prêtes et attend que vous les téléchargiez et les installiez dans Paramètres."
@@ -131,3 +157,21 @@ title = "Désactiver le redémarrage automatique quand un utilisateur est connec
 summary = "Windows Update ne redémarre pas le PC de lui-même tant qu'un utilisateur est connecté."
 risk = "Les mises à jour de sécurité peuvent attendre un redémarrage indéfiniment, donc les failles connues restent ouvertes sur un PC dont on se déconnecte rarement."
 side-effects = "Les mises à jour restent inachevées jusqu'à ce que quelqu'un redémarre le PC, ce qui retarde les correctifs qu'elles contiennent. Microsoft ne mentionne pas cette stratégie pour Windows 11, où elle peut n'avoir aucun effet."
+
+[[tweak]]
+id = "updates.notifications"
+title = "Notifications de mise à jour"
+summary = "Détermine quelles notifications sur les mises à jour Windows affiche."
+risk = "Si les mises à jour attendent aussi votre action, rien ne vous signale qu'une mise à jour de sécurité manque."
+side-effects = "Sans effet sur les éditions Famille."
+
+[[tweak.choice]]
+key = "restart-warnings"
+label = "Avis de redémarrage seuls"
+effect = "Windows n'affiche que les avertissements d'un redémarrage imminent."
+
+[[tweak.choice]]
+key = "none"
+label = "Aucune"
+effect = "Windows n'affiche rien sur les mises à jour, même avant de redémarrer."
+risk = "Windows peut redémarrer pour terminer une mise à jour sans prévenir, et le travail non enregistré est perdu."
