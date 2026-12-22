@@ -82,12 +82,14 @@ Verified here:
   uninstalling put the default back.
 - Setting the clocks and voltages of processor states 1 to 7 and the voltage of
   memory state 2, and reading them back, through an installed service.
-- That a restart of the machine clears all values: after each of eight restarts
-  in December 2026 the service found all 16 values of a setting changed and set
-  them again.
+- Values gone after a restart of the machine: after eight restarts in December
+  2026, seven of them after an unexpected shutdown, the service found all 16
+  values of a setting changed and set them again. Three other restarts left no
+  line in the history, and why isn't known.
 - That a reset of the graphics engine (`LiveKernelEvent 141`) clears the
   processor and memory states and leaves the power limit. The service isn't
-  told, so it goes on reporting the values as applied (#605).
+  told, so until it next looks at the card it goes on reporting the values as
+  applied (#605).
 
 One trap of session 0: the "present" flag of every output is off there,
 because it says whether the output is part of the caller's desktop. The
@@ -96,6 +98,8 @@ only cards that are in the machine.
 
 Not verified:
 
+- That values are gone after a restart of the driver alone, as after a driver
+  update, or after every restart of the machine.
 - Setting a memory clock.
 - Any card other than this one, and any card that offers fan values.
 
