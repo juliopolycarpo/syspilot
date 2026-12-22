@@ -445,12 +445,28 @@ impl Nct677xChannel {
     ) -> Result<(), BusError> {
         transaction.restore_write(this.duty_register, duty)?;
         transaction.restore_write(this.mode_register, mode)?;
-        // Under the bus lock, so no write of full duty can follow a restore
-        // that has been completed on a halted bus.
+        Self::mark_handed_back(transaction, this);
+        Ok(())
+    }
+
+    /// Whether `mode`, as just read, is an automatic mode and reads the same
+    /// again. One read alone may be disturbed by a program that ignores the
+    /// bus mutex, and both answers that rest on this one give something up: a
+    /// restore skips its writes, a takeover replaces the stored original.
+    fn confirms_automatic(
+        transaction: &mut Transaction<'_>,
+        this: &Self,
+        mode: u8,
+    ) -> Result<bool, BusError> {
+        Ok(is_automatic(mode) && transaction.read(this.mode_register)? == mode)
+    }
+
+    /// Records that the BIOS has the channel of a halted bus again. Under the
+    /// bus lock, so no write of full duty can follow.
+    fn mark_handed_back(transaction: &mut Transaction<'_>, this: &Self) {
         if transaction.halted {
             transaction.handed_back.insert(this.duty_register);
         }
-        Ok(())
     }
 }
 
@@ -491,11 +507,27 @@ fn is_manual(mode: u8) -> bool {
     mode & MODE_FIELD == 0
 }
 
+/// Whether the mode field names one of the chip's automatic modes, 1 to 4. Not
+/// the same as "not manual": `0xFF`, what a disturbed read returns, and the
+/// undefined values 5 to 7 are neither.
+fn is_automatic(mode: u8) -> bool {
+    matches!((mode & MODE_FIELD) >> 4, 1..=4)
+}
+
 impl FanChannel for Nct677xChannel {
     fn read_original(&mut self) -> Result<ControlSnapshot, BusError> {
         self.transact(|bus, this| {
             let duty = bus.read(this.duty_register)?;
             let mode = bus.read(this.mode_register)?;
+            // Only an automatic mode is ever saved: another program may have
+            // switched the channel to manual since its state was read.
+            if !Self::confirms_automatic(bus, this, mode)? {
+                return Err(refuse(
+                    "read_original",
+                    "an automatic mode that reads the same twice",
+                    format!("fan-mode register {:#06x} = {mode:#04x}", this.mode_register),
+                ));
+            }
             // In restore order: the duty first, then the mode.
             Ok(ControlSnapshot {
                 registers: vec![(this.duty_register, duty), (this.mode_register, mode)],
@@ -561,7 +593,18 @@ impl FanChannel for Nct677xChannel {
 
     fn restore(&mut self, original: &ControlSnapshot) -> Result<(), BusError> {
         let (duty, mode) = self.registers_to_restore(original)?;
-        self.transact(|bus, this| Self::write_restore(bus, this, duty, mode))
+        self.transact(|bus, this| {
+            // In the transaction that writes, so an attempt waits for the
+            // mutex once.
+            let automatic = bus
+                .read(this.mode_register)
+                .and_then(|mode| Self::confirms_automatic(bus, this, mode));
+            if automatic.unwrap_or(false) {
+                Self::mark_handed_back(bus, this);
+                return Ok(());
+            }
+            Self::write_restore(bus, this, duty, mode)
+        })
     }
 
     fn restore_without_bus_mutex(&mut self, original: &ControlSnapshot) -> Result<(), BusError> {
@@ -749,6 +792,26 @@ may-stop = false
             let mut bus = self.bus.lock().unwrap();
             bus.transact(|transaction| transaction.read(address)).unwrap()
         }
+    }
+
+    #[test]
+    fn a_restore_takes_the_mutex_once_and_writes_only_a_channel_in_manual_mode() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        let original = channel.read_original().unwrap();
+        let before = rig.fan_writes().len();
+        channel.restore(&original).unwrap();
+        assert_eq!(
+            rig.fan_writes().len(),
+            before,
+            "(restore of a channel in an automatic mode): expected nothing written"
+        );
+
+        channel.take_manual(40.0).unwrap();
+        let (before, locked) = (rig.fan_writes().len(), rig.locks.acquired().len());
+        channel.restore(&original).unwrap();
+        assert_eq!(rig.fan_writes()[before..], original.registers, "the duty, then the mode");
+        assert_eq!(rig.locks.acquired().len(), locked + 1, "one wait for the mutex");
     }
 
     #[test]
@@ -1259,10 +1322,10 @@ may-stop = false
             "(new session): expected no takeover | received: {events:?}"
         );
         assert_eq!(second_controller.phase("pwm1"), Some(Phase::Bios));
-        assert_eq!(
-            second.fan_writes(),
-            [(0x109, BIOS_DUTY), (0x102, BIOS_MODE)],
-            "(writes of the new session): expected only the restore of the BIOS registers"
+        assert!(
+            second.fan_writes().is_empty(),
+            "(writes of the new session): expected none | received: {:?}",
+            second.fan_writes()
         );
         assert_eq!(second.register(0x102), BIOS_MODE);
         assert!(second_store.records().is_empty(), "the record is cleared");
@@ -1339,6 +1402,116 @@ may-stop = false
             }
             self.inner.hwm_write_fan_register(base, address, value)
         }
+    }
+
+    /// A replayed chip whose next read of pwm 1's fan-mode register returns
+    /// `wrong`, once, as a read another program disturbed does.
+    struct MisreadModeSuperIo {
+        inner: ReplaySuperIo,
+        wrong: Arc<Mutex<Option<u8>>>,
+        bank: u8,
+        index: u8,
+    }
+
+    impl SuperIo for MisreadModeSuperIo {
+        fn select_slot(&mut self, slot: SuperIoSlot) -> Result<(), BusError> {
+            self.inner.select_slot(slot)
+        }
+        fn enter_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
+            self.inner.enter_config_mode(unlock)
+        }
+        fn exit_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
+            self.inner.exit_config_mode(unlock)
+        }
+        fn select_logical_device(&mut self, device: u8) -> Result<(), BusError> {
+            self.inner.select_logical_device(device)
+        }
+        fn config_read(&mut self, register: u8) -> Result<u8, BusError> {
+            self.inner.config_read(register)
+        }
+        fn discover_io_ranges(&mut self) -> Result<(), BusError> {
+            self.inner.discover_io_ranges()
+        }
+        fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
+            self.index = index;
+            self.inner.hwm_set_index(base, index)
+        }
+        fn hwm_write_bank(&mut self, base: u16, bank: u8) -> Result<(), BusError> {
+            self.bank = bank;
+            self.inner.hwm_write_bank(base, bank)
+        }
+        fn hwm_read_index(&mut self, base: u16) -> Result<u8, BusError> {
+            self.inner.hwm_read_index(base)
+        }
+        fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
+            let value = self.inner.hwm_read_data(base)?;
+            let mode_register = self.bank == 0x01 && self.index == 0x02;
+            let mut pending = self.wrong.lock().unwrap_or_else(PoisonError::into_inner);
+            let wrong = pending.take_if(|_| mode_register);
+            Ok(wrong.unwrap_or(value))
+        }
+        fn hwm_write_fan_register(
+            &mut self,
+            base: u16,
+            address: u16,
+            value: u8,
+        ) -> Result<(), BusError> {
+            self.inner.hwm_write_fan_register(base, address, value)
+        }
+    }
+
+    /// A rig on `fixture` and the value its next read of pwm 1's mode returns.
+    fn rig_with_a_misread_mode(fixture: Fixture) -> (Rig, Arc<Mutex<Option<u8>>>) {
+        let inner = ReplaySuperIo::new(fixture);
+        let writes = inner.write_log();
+        let wrong = Arc::default();
+        let io = MisreadModeSuperIo { inner, wrong: Arc::clone(&wrong), bank: 0, index: 0 };
+        (rig_over(Box::new(io), writes), wrong)
+    }
+
+    #[test]
+    fn one_wrong_mode_read_during_a_stop_does_not_leave_a_manual_fan_behind() {
+        for value in [0xFF, BIOS_MODE] {
+            let (rig, wrong) = rig_with_a_misread_mode(chip_fixture());
+            let store = MemoryOriginalStore::default();
+            let mut controller = controller_over(&rig, &store);
+            for _ in 0..3 {
+                controller.tick(&readings(Some(45.0)), 1.0);
+            }
+            assert_eq!(rig.register(0x102), 0x05, "setup: pwm1 is in manual mode");
+
+            *wrong.lock().unwrap() = Some(value);
+            controller.stop();
+
+            assert_eq!(
+                rig.register(0x102),
+                BIOS_MODE,
+                "(stop with one mode read of {value:#04x}): expected the BIOS mode restored"
+            );
+            assert!(store.records().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_manual_mode_behind_one_wrong_automatic_read_is_not_saved_as_the_original() {
+        let mut fixture = chip_fixture();
+        fixture.set(superio_hwm_key(SuperIoSlot::Primary, 0x01, 0x02), 0x05);
+        let (rig, wrong) = rig_with_a_misread_mode(fixture);
+        let mut store = MemoryOriginalStore::default();
+        let saved = ControlSnapshot { registers: vec![(0x109, BIOS_DUTY), (0x102, BIOS_MODE)] };
+        store.save("pwm1", &saved).unwrap();
+        let mut controller = controller_over(&rig, &store);
+
+        // The takeover's first look reads an automatic mode; the chip is in
+        // manual mode by the time the original is read.
+        *wrong.lock().unwrap() = Some(BIOS_MODE);
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            events.extend(controller.tick(&readings(Some(45.0)), 1.0));
+        }
+
+        assert_eq!(store.load("pwm1").unwrap(), Some(saved), "the record is kept");
+        assert!(rig.fan_writes().is_empty(), "no takeover: {events:?}");
     }
 
     /// A rig whose write of pwm 1's fan-mode register fails while the returned
@@ -1588,28 +1761,23 @@ may-stop = false
     }
 
     #[test]
-    fn a_refused_takeover_whose_restore_fails_holds_no_channel_at_100_percent() {
-        let (rig, failing) = rig_with_a_failing_mode_write();
+    fn a_refused_takeover_writes_nothing_and_holds_no_channel_at_100_percent() {
+        let rig = rig();
         let store = MemoryOriginalStore::default();
         let mut controller = controller_over(&rig, &store);
         // The panic path halted the bus before the controller took pwm1.
         rig.channel(1).halt_bus();
-        failing.store(true, Ordering::SeqCst);
 
         let mut events = Vec::new();
         for _ in 0..3 {
             events.extend(controller.tick(&readings(Some(45.0)), 1.0));
         }
 
-        assert_eq!(
-            controller.phase("pwm1"),
-            Some(Phase::ReleasePending),
-            "(pwm1 after a refused takeover and a failed restore): expected the restore pending"
-        );
-        assert_eq!(
-            rig.fan_writes(),
-            [(0x109, BIOS_DUTY)],
-            "(writes): expected the restore's duty only; the mode write failed, the takeover was refused and the hold at 100 % found the BIOS mode"
+        assert_eq!(controller.phase("pwm1"), Some(Phase::Bios));
+        assert!(
+            rig.fan_writes().is_empty(),
+            "(writes): expected none for a channel still with the BIOS | received: {:?}",
+            rig.fan_writes()
         );
         assert_eq!(rig.register(0x102), BIOS_MODE, "(pwm1 mode): expected the BIOS's");
         assert!(
@@ -1620,7 +1788,7 @@ may-stop = false
             !events.iter().any(|event| matches!(event.event, ChannelEvent::TookControl { .. })),
             "(events): expected no takeover | received: {events:?}"
         );
-        assert_eq!(store.records().len(), 1, "(store): expected the record kept for the restore");
+        assert!(store.records().is_empty(), "(store): expected the record cleared");
     }
 
     /// A channel that, when the controller asks for manual control, first lets
@@ -1720,10 +1888,10 @@ may-stop = false
             events.extend(controller.tick(&readings(Some(45.0)), 1.0));
         }
 
-        assert_eq!(
-            rig.fan_writes(),
-            [(0x109, BIOS_DUTY), (0x102, BIOS_MODE)],
-            "(writes since the controller started): expected only the panic release's restore"
+        assert!(
+            rig.fan_writes().is_empty(),
+            "(writes since the controller started): expected none | received: {:?}",
+            rig.fan_writes()
         );
         assert_eq!(rig.register(0x102), BIOS_MODE);
         assert_eq!(rig.register(0x109), BIOS_DUTY);

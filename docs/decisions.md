@@ -1642,6 +1642,23 @@ against that reading. A save stamps a fresh one: a record saved after a wake by
 a store that opened before it must not look, to the next restart, as if it was
 saved before the sleep. See "Fast Startup and hibernation" below.
 
+A record of this boot is written back only to a channel that may still be in
+manual mode. A takeover refuses a channel already in manual mode, so every
+saved original is an automatic mode, and a channel that reads one has nothing
+to restore. That covers a crash between a takeover's duty write and its mode
+write, and a chip programmed again since. Every restore reads the mode in the
+bus transaction that writes, so an attempt still waits for the bus once. It
+skips its writes only when the mode is one the chip defines as automatic (1 to
+4) and a second read agrees: a program that ignores the mutex can disturb one
+read, and `0xFF` or an undefined mode is not the BIOS's. Anything else, a mode
+that can't be read included, is written, and the write without the mutex
+(decision 36) doesn't read. A takeover reads its original to the same standard,
+so a channel switched to manual since its state was read is not saved as one. A
+takeover saves a new original when it reads an automatic mode, over any record
+left behind, and uses a stored one only for a channel still in manual mode. A
+BIOS that drives the header in manual mode reads like SysPilot's own takeover,
+so there the boot readings below are the only check.
+
 **Why.** The saved registers are what the BIOS had set up in the boot that saved
 them. A reboot has the BIOS program the chip again, and the user can change the
 header's mode in the setup in between, so a recovery that writes the old

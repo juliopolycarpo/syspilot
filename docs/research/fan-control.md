@@ -90,6 +90,9 @@ leaves bank 0 selected, also when a step fails.
   that found a stored original and couldn't read the channel's mode: the
   record says SysPilot may have taken it, and the write reads the mode first.
   A channel that is neither is not held. The write order stays as it is.
+- **A channel in an automatic mode is not restored.** A restore reads the mode
+  first, in the same bus transaction, and writes nothing to a channel that
+  reads the same automatic mode (1 to 4) twice (decision 48).
 - Stop, pre-shutdown, suspend, drop and a panic path restore the originals.
   The drop that ends a process also holds a channel whose last restore
   half-fails, with the time a final stop leaves it (decision 47).
@@ -116,7 +119,8 @@ leaves bank 0 selected, also when a step fails.
   an ordinary failure) leaves the bus lock held by the thread now running the
   hook, so the hook gives up after 250 ms; the record stays in
   `fan-originals.toml` and the next start restores it. A record the hook
-  could not clear is harmless: the next start writes the same registers again.
+  could not clear is harmless: the next start reads an automatic mode and only
+  clears it.
 - **A channel the hook handed back is not taken again** (decision 38). The
   controller saves a channel's original in the shared record and then writes
   the takeover, and the hook runs on whichever thread panicked, so the hook
@@ -234,8 +238,8 @@ neither.
   the worker holds a session only while something needs one. A board that
   cannot follow curves keeps no worker either.
 - **The session** (`fan/session.rs`) opens the fan bus, puts each curve on its
-  channel, runs crash recovery for every channel of the store before the
-  first step and then steps from the sensor samples: once per request, and by
+  channel, runs crash recovery for every channel of the store (decision 48)
+  before the first step and then steps from the sensor samples: once per request, and by
   itself every two seconds if the service stops asking (the hub counts a
   self-step as two ticks, so the 2 s and 5 s providers keep their periods).
   With no curve to run
@@ -268,7 +272,7 @@ neither.
   | The machine sleeps | Restores every channel at once and writes nothing until it wakes, except for a channel whose restore failed while it was in manual mode: that one is held at 100 % and its restore is retried on every tick (decision 47) |
   | The machine wakes | Takes control again after a run of good readings |
   | A panic in the worker | The panic hook halts the fan bus (it then refuses every write but a restore and a write of 100 % to a channel no restore has handed back) and restores from the saved registers, without the controller (the release profile aborts; an unwinding build takes no fan again, in any session, until the process restarts) |
-  | The worker is killed | Nothing runs. The chip keeps the last duty written, which is never below the minimum, until the next worker that gets a plan restores the BIOS mode from the saved registers, whatever the plan holds, if the machine hasn't had a cold start or slept since: a power-on has the BIOS program the chip again, so the saved registers are dropped (decision 48). A Fast Startup shutdown and a hibernation keep the System process and are told by the time asleep that grows at them (issue 277; verified by documentation only, decision 48). No worker is started only for that: with no curve and no one looking at the sensors, the channel waits for the next one |
+  | The worker is killed | Nothing runs. The chip keeps the last duty written, which is never below the minimum, until the next worker that gets a plan finds it in manual mode and restores the BIOS mode from the saved registers, whatever the plan holds, if the machine hasn't had a cold start or slept since: a power-on has the BIOS program the chip again, so the saved registers are dropped (decision 48). A Fast Startup shutdown and a hibernation keep the System process and are told by the time asleep that grows at them (issue 277; verified by documentation only, decision 48). No worker is started only for that: with no curve and no one looking at the sensors, the channel waits for the next one |
   | A restore fails | The record is kept and the restore is retried on every step, also after a stop. A channel known to be in manual mode is held at 100 % after the failed release and after each retry that fails again (decision 47); the worker's last stop retries first, within what is left of the service's two seconds, then tries to hold the fan at 100 %. That write needs the same bus, so when the bus is still held it fails too: the fan stays at its last duty with its record kept, and the next step or the next start's recovery hands it back. After a panic hook halted the bus and its restore failed, the write of 100 % still goes through (the halt lets it pass until a restore has completed), so the fan is held at full speed meanwhile |
   | Another program holds the ISA mutex for 3 seconds or more | The bus counts its own attempts at the mutex; a run of at least 3 failed attempts spanning 3 seconds ends at the first attempt that gets it. Once a run that long exists and a restore or a write of 100 % (the sensor fail-safe, the hold above) has just found the mutex held, that write is made without the mutex and the channel's status says another program is holding the hardware bus. Curve duties, taking control and every read keep refusing ([decision 36](../decisions.md)) |
 

@@ -36,20 +36,26 @@
 //!    readings ([`FailSafePolicy::good_readings_before_control`]).
 //! 5. **A restart finds the fans safe.** The stored original of a crashed
 //!    predecessor is the real BIOS mode; the channel is raised to at least its
-//!    minimum duty if below, then handed back to the BIOS. That holds for the
-//!    boot the original was saved in: after a reboot the BIOS has programmed
-//!    the chip again and the user may have changed its mode in the setup, so
-//!    the store hands out no record of an earlier boot (decision 48) and the
-//!    channel is treated as one with no record. The same holds after a sleep,
-//!    a hibernation or a Fast Startup shutdown, which keep the kernel and so
-//!    its start: the store compares the time asleep too (issue 277, and the
-//!    module docs of `boot` for what is documented and what isn't). A channel found in
-//!    manual mode with no stored original is never recorded as an original
-//!    (that state is the crashed program's, or another tool's): it is raised
-//!    to at least its minimum duty and left alone, blocked from control. The
-//!    same holds at takeover: a channel that is in manual mode when control
-//!    would be taken (after a resume, say, with no record) is blocked, not
-//!    saved. Every
+//!    minimum duty if below, then handed back to the BIOS. A channel found in
+//!    an automatic mode is with the BIOS already, whether the predecessor
+//!    stopped between its two writes or something programmed the chip since:
+//!    a restore reads the mode in the transaction that writes
+//!    ([`FanChannel::restore`]), writes nothing to such a channel, and only
+//!    the record is cleared. A takeover, too, saves a new original when it
+//!    reads an automatic mode, and uses a stored one only for a channel still
+//!    in manual mode. All of this holds for the boot the original was saved
+//!    in: after a reboot the BIOS has programmed the chip again and the user
+//!    may have changed its mode in the setup, so the store hands out no record
+//!    of an earlier boot (decision 48) and the channel is treated as one with
+//!    no record. The same holds after a sleep, a hibernation or a Fast Startup
+//!    shutdown, which keep the kernel and so its start: the store compares the
+//!    time asleep too (issue 277, and the module docs of `boot` for what is
+//!    documented and what isn't). A channel found in manual mode with no
+//!    stored original is never recorded as an original (that state is the
+//!    crashed program's, or another tool's): it is raised to at least its
+//!    minimum duty and left alone, blocked from control. The same holds at
+//!    takeover: a channel that is in manual mode when control would be taken
+//!    (after a resume, say, with no record) is blocked, not saved. Every
 //!    channel in the store is visited, with a curve in the plan or not
 //!    ([`ChannelPlan::restore_only`]).
 //! 6. **A bus another program won't release does not leave a fan without
@@ -129,6 +135,8 @@ pub struct ChannelState {
 /// write path and in tests by a fake.
 pub trait FanChannel: Send {
     /// Reads the registers that define the channel's original control mode.
+    /// Refused unless the channel is in an automatic mode, the only kind that
+    /// is ever saved as an original.
     fn read_original(&mut self) -> Result<ControlSnapshot, BusError>;
 
     /// Reads the channel's mode and duty.
@@ -141,7 +149,11 @@ pub trait FanChannel: Send {
     /// Sets the duty of a channel in manual mode.
     fn set_duty(&mut self, duty_percent: f64) -> Result<(), BusError>;
 
-    /// Writes `original` back, handing the channel to the BIOS again.
+    /// Writes `original` back, handing the channel to the BIOS again. The
+    /// mode is read in the same bus transaction, and a channel that reads the
+    /// same automatic mode twice is not written (`Ok`): the BIOS has it, and
+    /// may have programmed it again since `original` was saved. Anything else,
+    /// a mode that can't be read included, doesn't stop the write.
     fn restore(&mut self, original: &ControlSnapshot) -> Result<(), BusError>;
 
     /// [`FanChannel::restore`] for a bus that another program has held for so
@@ -519,15 +531,30 @@ fn locked_before<T: ?Sized>(mutex: &Mutex<T>, deadline: Instant) -> Option<Mutex
 /// path. The lock is held only to copy or replace the value, never across
 /// register I/O, so the panic path can always read it.
 #[derive(Clone, Default)]
-struct Original(Arc<Mutex<Option<ControlSnapshot>>>);
+struct Original {
+    registers: Arc<Mutex<Option<ControlSnapshot>>>,
+    /// The channel is with the BIOS though its record isn't cleared yet: the
+    /// panic path has only the record left to clear.
+    back_with_bios: Arc<AtomicBool>,
+}
 
 impl Original {
     fn get(&self) -> Option<ControlSnapshot> {
-        locked(&self.0).clone()
+        locked(&self.registers).clone()
     }
 
     fn set(&self, original: Option<ControlSnapshot>) {
-        *locked(&self.0) = original;
+        let mut registers = locked(&self.registers);
+        self.back_with_bios.store(false, Ordering::SeqCst);
+        *registers = original;
+    }
+
+    fn mark_back_with_bios(&self) {
+        self.back_with_bios.store(true, Ordering::SeqCst);
+    }
+
+    fn is_back_with_bios(&self) -> bool {
+        self.back_with_bios.load(Ordering::SeqCst)
     }
 }
 
@@ -539,8 +566,8 @@ struct SharedStore(Arc<Mutex<Box<dyn OriginalStore>>>);
 
 impl SharedStore {
     /// Forgets `channel`'s record, giving up at `deadline`. `false` when it
-    /// could not: the record stays, and the next start restores the same
-    /// registers again, which is harmless.
+    /// could not: the record stays, and the next start finds the automatic
+    /// mode the restore left and only clears it.
     fn clear_before(&self, channel: &str, deadline: Instant) -> bool {
         locked_before(&self.0, deadline).is_some_and(|mut store| store.clear(channel).is_ok())
     }
@@ -730,6 +757,7 @@ impl ManagedChannel {
             self.known_manual = false;
             self.maybe_manual = false;
             self.registers_restored = Some(without_bus_mutex);
+            self.original.mark_back_with_bios();
         }
         let restored = restore
             .map_err(|error| (FanStep::RestoringBios, error.to_string()))
@@ -917,38 +945,37 @@ impl ManagedChannel {
         temperature: f64,
         out: &mut Vec<Event>,
     ) {
-        // A stored original that is still there is the real BIOS mode: the
-        // channel's registers may already hold a crashed predecessor's manual
-        // mode, which must not be saved as the original.
-        let original = match store.load(&self.plan.id) {
-            Ok(Some(stored)) => stored,
-            Ok(None) => {
-                // No record, so what the registers hold now would become the
-                // BIOS mode. Another tool (or a crashed predecessor whose
-                // record was lost) may have put the channel in manual mode:
-                // that is never recorded as an original, or every later
-                // release would "restore" it. Same rule as `recover`.
-                match self.io.read_state() {
-                    Ok(state) if state.manual => {
-                        self.known_manual = true;
-                        self.raise_to_minimum(state, out);
-                        return self.block(state, out);
-                    }
-                    Ok(_) => {}
-                    Err(error) => return self.problem(out, FanStep::ReadingState, error),
+        let state = match self.io.read_state() {
+            Ok(state) => state,
+            Err(error) => return self.problem(out, FanStep::ReadingState, error),
+        };
+        let original = if state.manual {
+            // A stored original is the real BIOS mode: the registers hold a
+            // predecessor's manual mode, which must not be saved as one.
+            match store.load(&self.plan.id) {
+                Ok(Some(stored)) => stored,
+                Ok(None) => {
+                    // Manual mode that another tool (or a crashed predecessor
+                    // whose record was lost) put there is never recorded, or
+                    // every later release would "restore" it. Same rule as
+                    // `recover`.
+                    self.known_manual = true;
+                    self.raise_to_minimum(state, out);
+                    return self.block(state, out);
                 }
-                let read = match self.io.read_original() {
-                    Ok(read) => read,
-                    Err(error) => {
-                        return self.problem(out, FanStep::ReadingOriginal, error);
-                    }
-                };
-                if let Err(error) = store.save(&self.plan.id, &read) {
-                    return self.problem(out, FanStep::SavingOriginal, error);
-                }
-                read
+                Err(error) => return self.problem(out, FanStep::ReadingStoredOriginal, error),
             }
-            Err(error) => return self.problem(out, FanStep::ReadingStoredOriginal, error),
+        } else {
+            // In an automatic mode the registers are what the BIOS runs now,
+            // and a stored record may be from before a sleep: replace it.
+            let read = match self.io.read_original() {
+                Ok(read) => read,
+                Err(error) => return self.problem(out, FanStep::ReadingOriginal, error),
+            };
+            if let Err(error) = store.save(&self.plan.id, &read) {
+                return self.problem(out, FanStep::SavingOriginal, error);
+            }
+            read
         };
         let duty = match self.plan.follower.step(temperature, 0.0) {
             Ok(duty) => duty,
@@ -1643,12 +1670,13 @@ impl PanicRelease {
             });
             // Nothing saved means nothing taken, or already handed back.
             let Some(original) = original else { continue };
-            let restored = halted
-                .is_some_and(|mut io| restore_even_if_bus_held(io.as_mut(), &original).is_ok());
+            let restored = channel.original.is_back_with_bios()
+                || halted
+                    .is_some_and(|mut io| restore_even_if_bus_held(io.as_mut(), &original).is_ok());
             if restored {
                 channel.original.set(None);
-                // Best effort: a record left behind restores the same
-                // registers again at the next start.
+                // Best effort: the next start clears a record left behind
+                // without writing it, since the mode reads automatic.
                 self.store.clear_before(&channel.id, deadline);
             } else {
                 every_channel_restored = false;
@@ -1901,6 +1929,8 @@ mod tests {
         /// as an attempt that waited for a bus another tool holds. Shared by
         /// the duplicates the controller keeps.
         bus_wait: Arc<Mutex<Option<(ManualReleaseClock, Duration)>>>,
+        /// How long a mode read waits for the bus before it succeeds.
+        slow_read: Arc<Mutex<Option<(ManualReleaseClock, Duration)>>>,
         /// Runs once, when a takeover asks for the bus and has not written
         /// yet: the moment another thread's panic hook can run to its end
         /// before the control thread gets the bus lock. Shared by the
@@ -1929,6 +1959,7 @@ mod tests {
                 })),
                 log: log.clone(),
                 bus_wait: Arc::default(),
+                slow_read: Arc::default(),
                 before_takeover_write: Arc::default(),
             }
         }
@@ -2149,6 +2180,9 @@ mod tests {
 
         fn read_state(&mut self) -> Result<ChannelState, BusError> {
             self.check(FanOperation::ReadState)?;
+            if let Some((clock, wait)) = locked(&self.slow_read).as_ref() {
+                clock.spend(*wait);
+            }
             Ok(ChannelState { manual: self.is_manual(), duty_percent: self.duty_percent() })
         }
 
@@ -2190,6 +2224,10 @@ mod tests {
         fn restore(&mut self, original: &ControlSnapshot) -> Result<(), BusError> {
             self.log.push(format!("{}: restore", self.id));
             self.check(FanOperation::Restore)?;
+            let readable = !locked(&self.registers).failing.contains(&FanOperation::ReadState);
+            if readable && !self.is_manual() {
+                return Ok(());
+            }
             if locked(&self.registers).failing.contains(&FanOperation::RestoreModeWrite) {
                 self.write_all_but_the_mode(original);
                 return Err(BusError::rejected(
@@ -3562,27 +3600,156 @@ may-stop = true
     }
 
     #[test]
-    fn a_recovery_that_reads_the_bios_mode_does_not_hold_a_channel_whose_restore_fails() {
-        // The crash came between saving the original and taking the channel:
-        // the BIOS still runs it. The read says so, and a write of 100 % would
-        // only meet the mode check.
-        let (store, channels, log) = crashed_while_controlling();
-        channels[0].bios_programs(BIOS_MODE, BIOS_DUTY);
-        channels[0].make_fail(FanOperation::Restore);
-        let mut restarted = restarted_controller(&store, &channels);
-        log.clear();
-        let events = restarted.recover();
+    fn a_recovery_that_reads_the_bios_mode_writes_nothing_and_clears_the_record() {
+        // The crash came between the two writes of a takeover (the duty, not
+        // yet the mode), or the chip was programmed again since: the BIOS runs
+        // the channel either way, maybe in another mode than the saved one.
+        for (mode, duty) in [(BIOS_MODE, raw_duty(40.0)), (0x25, 0x80)] {
+            let (store, channels, log) = crashed_while_controlling();
+            channels[0].bios_programs(mode, duty);
+            let mut restarted = restarted_controller(&store, &channels);
+            log.clear();
+            let events = restarted.recover();
 
-        assert_eq!(restarted.phase("pwm1"), Some(Phase::ReleasePending), "setup: restore pending");
-        assert!(
-            !log.entries().iter().any(|entry| entry == "pwm1: set_duty(100)"),
-            "(pwm1 read as BIOS-run): expected no write of 100 % | received: {:?}",
-            log.entries()
+            assert_eq!(
+                channels[0].registers(),
+                (mode, duty),
+                "(pwm1 read in an automatic mode): expected nothing written | received: {:?}",
+                log.entries()
+            );
+            assert_eq!(restarted.phase("pwm1"), Some(Phase::Bios));
+            assert_eq!(store.record("pwm1"), None, "(pwm1 record): expected it cleared");
+            assert!(
+                !log.entries().iter().any(|entry| entry.starts_with("pwm1: set_duty")),
+                "(pwm1): expected no duty | received: {:?}",
+                log.entries()
+            );
+            assert!(!reports_a_hold(&events, "pwm1"), "{events:?}");
+        }
+    }
+
+    #[test]
+    fn a_record_that_could_not_be_cleared_on_a_bios_channel_is_never_written_by_anyone() {
+        let (store, channels, _log) = crashed_while_controlling();
+        channels[0].bios_programs(0x25, 0x80);
+        store.make_fail(StoreOperation::Clear);
+        let mut restarted = restarted_controller(&store, &channels);
+        restarted.recover();
+        assert_eq!(restarted.phase("pwm1"), Some(Phase::ReleasePending), "setup: clear failed");
+        restarted.tick(&good(), 1.0);
+        restarted.panic_release().release();
+        restarted.stop();
+        drop(restarted);
+        assert_eq!(
+            channels[0].registers(),
+            (0x25, 0x80),
+            "(pwm1 with only its record left): expected no write by a tick, the panic path, a stop \
+             or the drop"
         );
-        assert!(
-            !reports_a_hold(&events, "pwm1"),
-            "(pwm1): expected no hold | received: {events:?}"
+    }
+
+    /// A rig whose pwm1 restore failed at a suspend, so its release is
+    /// pending, and whose store and channels then work again.
+    fn suspended_with_pwm1_pending() -> Rig {
+        let mut rig = controlled();
+        rig.channels[0].make_fail(FanOperation::Restore);
+        rig.controller.suspend();
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "setup");
+        rig.channels[0].make_work(FanOperation::Restore);
+        rig.log.clear();
+        rig
+    }
+
+    #[test]
+    fn a_takeover_in_an_automatic_mode_saves_what_the_bios_runs_now_over_an_old_record() {
+        // The recovery could not load the record, the machine slept and the
+        // BIOS programmed the chip again.
+        let (store, channels, _log) = crashed_while_controlling();
+        channels[0].bios_programs(0x41, 90);
+        store.make_fail(StoreOperation::Load);
+        let mut restarted = restarted_controller(&store, &channels);
+        restarted.recover();
+        store.make_work(StoreOperation::Load);
+        assert_eq!(restarted.phase("pwm1"), Some(Phase::Bios), "setup");
+        for _ in 0..3 {
+            restarted.tick(&good(), 1.0);
+        }
+        assert!(channels[0].is_manual(), "setup: control taken");
+
+        restarted.stop();
+
+        assert_eq!(
+            channels[0].registers(),
+            (0x41, 90),
+            "(takeover over an old record): expected what the BIOS ran before it restored"
         );
+    }
+
+    #[test]
+    fn a_stop_on_a_slow_held_bus_waits_once_per_channel() {
+        let mut rig = controlled_outputs(3);
+        for channel in &rig.channels {
+            channel.make_contended(FanOperation::Restore);
+            channel.wait_on_the_bus_when_failing(&rig.clock, BUS_WAIT);
+            // A mode read of its own would get the bus only after a wait.
+            *locked(&channel.slow_read) = Some((rig.clock.clone(), BUS_WAIT));
+        }
+        let start = rig.clock.elapsed();
+        rig.controller.stop_without_waiting();
+        let took = rig.clock.elapsed() - start;
+        assert!(
+            took <= BUS_WAIT * 3,
+            "(stop on a slow held bus): expected {:?} at most | received: {took:?}",
+            BUS_WAIT * 3
+        );
+    }
+
+    #[test]
+    fn a_pending_release_writes_nothing_over_what_the_bios_programmed_during_a_sleep() {
+        type Next = fn(&mut Rig);
+        let nexts: [(&str, Next); 3] = [
+            ("the first tick after the resume", |rig| {
+                rig.controller.resume();
+                rig.controller.tick(&good(), 1.0);
+            }),
+            ("a tick before the resume", |rig| {
+                rig.controller.tick(&good(), 1.0);
+            }),
+            ("a stop", |rig| {
+                rig.controller.stop();
+            }),
+        ];
+        for (name, next) in nexts {
+            let mut rig = suspended_with_pwm1_pending();
+            rig.channels[0].bios_programs(0x25, 0x80);
+            next(&mut rig);
+            assert_eq!(
+                rig.channels[0].registers(),
+                (0x25, 0x80),
+                "({name}): expected the BIOS's registers kept | received: {:?}",
+                rig.log.entries()
+            );
+            assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Bios), "({name})");
+            assert_eq!(rig.store.record("pwm1"), None, "({name}): expected the record cleared");
+        }
+    }
+
+    #[test]
+    fn a_pending_release_after_a_sleep_restores_a_channel_still_manual_or_unreadable() {
+        for unreadable in [false, true] {
+            let mut rig = suspended_with_pwm1_pending();
+            if unreadable {
+                rig.channels[0].make_fail(FanOperation::ReadState);
+            }
+            rig.controller.resume();
+            rig.controller.tick(&good(), 1.0);
+            assert_eq!(
+                rig.channels[0].registers(),
+                (BIOS_MODE, BIOS_DUTY),
+                "(unreadable: {unreadable}): expected the saved registers written"
+            );
+            assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Bios));
+        }
     }
 
     #[test]
@@ -4489,7 +4656,11 @@ may-stop = true
 
     #[test]
     fn a_store_that_cannot_load_prevents_any_write() {
+        // Only a channel in manual mode needs its stored original.
         let mut rig = rig();
+        for channel in &rig.channels {
+            channel.leave_manual_at(60.0);
+        }
         rig.store.make_fail(StoreOperation::Load);
         let events = tick(&mut rig, &good(), 3);
         assert_eq!(
@@ -4932,6 +5103,8 @@ may-stop = true
         // another channel's registers, say) says nothing about the mode.
         let mut rig = rig();
         rig.store.clone().save("pwm1", &bios_original()).unwrap();
+        // An unreadable mode: a read that says the BIOS has it restores nothing.
+        rig.channels[0].make_fail(FanOperation::ReadState);
         rig.channels[0].make_fail(FanOperation::Restore);
         leave_only_the_full_duty_write_to_try(&rig.channels[0]);
         rig.controller.recover();
