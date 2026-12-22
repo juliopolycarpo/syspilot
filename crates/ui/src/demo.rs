@@ -356,6 +356,7 @@ fn scripted_states() -> Vec<EntryStatus> {
         entry("security.audit-uac-enabled", false, ActionState::Compliant, "dword:1", 0),
         entry("security.audit-uac-secure-desktop", false, ActionState::Compliant, "dword:1", 0),
         entry("security.audit-uac-secure-ui-paths", false, ActionState::Compliant, "dword:1", 0),
+        entry("security.audit-smart-app-control", false, ActionState::Compliant, "dword:1", 0),
         entry("custom.keep-numlock", true, ActionState::Compliant, "sz:2", 3),
     ]
 }
@@ -2276,7 +2277,7 @@ mod tests {
     fn demo_shows_every_kind_of_state() {
         let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
         let overview = model::overview(&snapshot, &model::tweak_index(&snapshot));
-        assert_eq!((overview.checks_passed, overview.checks_total), (4, 5));
+        assert_eq!((overview.checks_passed, overview.checks_total), (5, 6));
         assert_eq!(
             model::attention(
                 &snapshot,

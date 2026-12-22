@@ -43,6 +43,7 @@ const MAX_TITLE_CHARS: usize = 60;
 /// both.
 const PROPER_NOUNS: &[&str] = &[
     "Acrobat",
+    "App",
     "Assistance",
     "AutoPlay",
     "AutoRun",
@@ -51,6 +52,7 @@ const PROPER_NOUNS: &[&str] = &[
     "Bluetooth",
     "Boot",
     "Click",
+    "Control",
     "Copilot",
     "Cortana",
     // Customer, Experience, Improvement and Program: the CEIP, a program's name.
@@ -87,6 +89,7 @@ const PROPER_NOUNS: &[&str] = &[
     "Secure",
     "Sense",
     "Settings",
+    "Smart",
     "Spectre",
     "Spotlight",
     "Start",

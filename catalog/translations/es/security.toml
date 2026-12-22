@@ -144,6 +144,36 @@ title = "Bloquear paquetes elevados de Windows Installer"
 summary = "Windows Installer nunca ejecuta paquetes con privilegios del sistema para usuarios estándar."
 
 [[tweak]]
+id = "security.password-warnings"
+title = "Avisar del uso no seguro de tu contraseña"
+summary = "Windows te avisa cuando escribes la contraseña con la que inicias sesión en un sitio peligroso, la reutilizas en otro o la guardas en un archivo de texto."
+side-effects = "Microsoft lo describe para cuentas profesionales y educativas, y no hace nada cuando inicias sesión con PIN, cara o huella digital. Windows envía a Microsoft datos sobre los usos no seguros. No tiene efecto en las ediciones Home."
+
+[[tweak]]
+id = "security.wpad"
+title = "Desactivar la detección automática de proxy (WPAD)"
+summary = "Los programas que buscan un proxy mediante los servicios HTTP de Windows dejan de preguntar a la red local. Un atacante en la red podría responder y redirigir tu tráfico."
+side-effects = "En una red que establece el proxy de este modo, tienes que indicarlo tú. Desactiva también \"Detectar automáticamente la configuración\" en Proxy, en Configuración, que siguen algunos navegadores."
+
+[[tweak]]
+id = "security.powershell-script-logging"
+title = "Registrar los scripts de Windows PowerShell"
+summary = "Windows PowerShell escribe en el registro de eventos el código que ejecuta, para que puedas averiguar después qué hizo un script."
+side-effects = "El registro guarda las contraseñas escritas en un script o un comando, a la vista de quien pueda leer el registro."
+
+[[tweak]]
+id = "security.printer-encryption"
+title = "Exigir cifrado para impresoras IPP"
+summary = "Windows solo instala impresoras de red que usan su controlador IPP integrado si admiten una conexión cifrada."
+side-effects = "Una impresora que no admite cifrado no se puede instalar con este controlador."
+
+[[tweak]]
+id = "security.sign-in-network-picker"
+title = "Ocultar la lista de redes en la pantalla de inicio de sesión"
+summary = "Nadie puede conectar el PC a otra red ni desconectarlo sin iniciar sesión."
+side-effects = "Una cuenta que necesita red para iniciar sesión por primera vez no se puede usar hasta que el PC esté en una conocida. No tiene efecto en las ediciones Home."
+
+[[tweak]]
 id = "security.audit-secure-boot"
 title = "Comprobar que Arranque seguro esté activado"
 summary = "Indica si Arranque seguro está activado. Windows no puede activarlo, así que solo se comprueba; cámbialo en la configuración de la BIOS."
@@ -167,3 +197,8 @@ summary = "Indica si los avisos de elevación aparecen en el escritorio seguro. 
 id = "security.audit-uac-secure-ui-paths"
 title = "Comprobar que las aplicaciones UIAccess solo se eleven desde ubicaciones seguras"
 summary = "Indica si UAC eleva las aplicaciones UIAccess solo cuando están instaladas en ubicaciones seguras. Solo se comprueba, nunca se cambia."
+
+[[tweak]]
+id = "security.audit-smart-app-control"
+title = "Comprobar que Control inteligente de aplicaciones está activo"
+summary = "Indica si Control inteligente de aplicaciones bloquea las aplicaciones que no son de confianza. Solo se comprueba; cámbialo en Seguridad de Windows."

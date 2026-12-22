@@ -144,6 +144,36 @@ title = "Bloquer les paquets Windows Installer élevés"
 summary = "Windows Installer n'exécute jamais de paquets avec des privilèges système pour les utilisateurs standard."
 
 [[tweak]]
+id = "security.password-warnings"
+title = "Avertir en cas d'utilisation risquée du mot de passe"
+summary = "Windows vous avertit quand vous tapez votre mot de passe de connexion sur un site dangereux, le réutilisez ailleurs ou l'enregistrez dans un fichier texte."
+side-effects = "Microsoft décrit cette fonction pour les comptes professionnels et scolaires, et elle ne fait rien quand vous vous connectez avec un code PIN, le visage ou une empreinte. Windows envoie à Microsoft des données sur les saisies à risque. Sans effet sur les éditions Famille."
+
+[[tweak]]
+id = "security.wpad"
+title = "Désactiver la détection automatique de proxy (WPAD)"
+summary = "Les programmes qui cherchent un proxy via les services HTTP de Windows ne le demandent plus au réseau local. Un attaquant sur le réseau pourrait répondre et rediriger votre trafic."
+side-effects = "Sur un réseau qui définit le proxy ainsi, vous devez le saisir vous-même. Désactivez aussi « Détecter automatiquement les paramètres » sous Proxy dans Paramètres, que certains navigateurs suivent."
+
+[[tweak]]
+id = "security.powershell-script-logging"
+title = "Consigner les scripts Windows PowerShell"
+summary = "Windows PowerShell écrit dans le journal des événements le code qu'il exécute, pour que vous puissiez savoir plus tard ce qu'un script a fait."
+side-effects = "Le journal conserve les mots de passe écrits dans un script ou une commande, visibles par ceux qui peuvent lire le journal."
+
+[[tweak]]
+id = "security.printer-encryption"
+title = "Exiger le chiffrement pour les imprimantes IPP"
+summary = "Windows n'installe les imprimantes réseau qui utilisent son pilote IPP intégré que si elles prennent en charge une connexion chiffrée."
+side-effects = "Une imprimante sans chiffrement ne peut pas être installée avec ce pilote."
+
+[[tweak]]
+id = "security.sign-in-network-picker"
+title = "Masquer la liste des réseaux sur l'écran de connexion"
+summary = "Personne ne peut connecter le PC à un autre réseau, ni le déconnecter, sans ouvrir de session."
+side-effects = "Un compte qui a besoin du réseau pour sa première connexion n'est pas utilisable tant que le PC n'est pas sur un réseau connu. Sans effet sur les éditions Famille."
+
+[[tweak]]
 id = "security.audit-secure-boot"
 title = "Vérifier que le Démarrage sécurisé est activé"
 summary = "Indique si le Démarrage sécurisé est activé. Windows ne peut pas l'activer, il est donc seulement vérifié. Modifiez-le dans les paramètres du BIOS."
@@ -167,3 +197,8 @@ summary = "Indique si les invites d'élévation s'affichent sur le Bureau sécur
 id = "security.audit-uac-secure-ui-paths"
 title = "Vérifier que les applications UIAccess ne s'élèvent qu'à partir d'emplacements sécurisés"
 summary = "Indique si l'UAC n'élève les applications UIAccess que lorsqu'elles sont installées dans des emplacements sécurisés. Ce paramètre est seulement vérifié, jamais modifié."
+
+[[tweak]]
+id = "security.audit-smart-app-control"
+title = "Vérifier que le Contrôle intelligent des applications est actif"
+summary = "Indique si le Contrôle intelligent des applications bloque les applications non approuvées. Il est seulement vérifié ; modifiez-le dans Sécurité Windows."
