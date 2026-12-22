@@ -2700,8 +2700,8 @@ and `Snapshot::over` keeps the hardware answers that came before the rest. The
 listener still starts first (decision 42), and the generation check on
 readings is unchanged (decision 63).
 
-A page that needs them (`Page::needs_hardware`: Power, Time and language,
-Sensors, Fans, Tuning, System) shows a ring and "Loading from the
+A page that needs them (`Page::needs_hardware`: Performance, Power, Time and
+language, Sensors, Fans, Tuning, System) shows a ring and "Loading from the
 service..." until they are in. Home, Settings and the tweak pages show at once;
 Settings leaves out its update and hardware access rows until the status is in,
 and its logging line names no folder until then. Home
