@@ -18,6 +18,7 @@ use syspilot_proto::message::{
     UpdateStatus, tuning_history_device,
 };
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
+use syspilot_proto::region::RegionProblem;
 use syspilot_proto::sensor::{DeviceClass, Sample, SensorInfo, SensorKind, SensorList};
 use syspilot_proto::tuning::{
     CONTESTED_TEXT, HELD_MOVED_TEXT, HELD_TEXT, TuningControl, TuningDevice, TuningKind,
@@ -1686,7 +1687,7 @@ pub struct AttentionItem {
 }
 
 /// Entries that need the user's attention, with the reason, then what the
-/// power settings and the tuning devices report.
+/// kept settings and the tuning devices report.
 pub fn attention(
     snapshot: &Snapshot,
     tweaks: &TweakIndex,
@@ -1708,7 +1709,7 @@ pub fn attention(
         Some(AttentionItem { title, badge, note, place })
     });
     entries
-        .chain(power_attention(snapshot, language))
+        .chain(kept_settings_attention(snapshot, language))
         .chain(tuning_attention(snapshot, language))
         .collect()
 }
@@ -1748,39 +1749,62 @@ fn tuning_attention(snapshot: &Snapshot, language: Language) -> Vec<AttentionIte
         .collect()
 }
 
-/// The power settings held back after something kept changing them, and a
-/// problem reading or applying them. Neither is an entry, so without these
-/// Home said everything was in place while the Power page said otherwise.
-fn power_attention(snapshot: &Snapshot, language: Language) -> Vec<AttentionItem> {
-    let Some(power) = snapshot.status.as_ref().map(|status| &status.power) else {
-        return Vec::new();
-    };
-    let item = |text, tone, note| AttentionItem {
-        title: language
-            .pick(Text {
-                en: "Power settings",
-                pt_br: "Configurações de energia",
-                es: "Configuración de energía",
-                fr: "Paramètres d'alimentation",
-            })
-            .to_owned(),
-        badge: Badge { text, tone },
-        note,
-        place: AttentionPlace::Category(Category::Power),
-    };
+/// What the kept settings report: the power, time and language, and memory
+/// management ones, each held back after something kept changing it, or with a
+/// problem reading or applying it. None is an entry, so without these Home
+/// said everything was in place while the page of the settings said otherwise.
+fn kept_settings_attention(snapshot: &Snapshot, language: Language) -> Vec<AttentionItem> {
+    let Some(status) = &snapshot.status else { return Vec::new() };
+    let ServiceStatus { power, region, mmagent, .. } = status;
+    // An account with no session here is about who opened the app, not about
+    // the settings: nothing is held back and there is nothing to deal with.
+    // The Time and language page still says why it shows no languages.
+    let region_problems: Vec<RegionProblem> = region
+        .problems
+        .iter()
+        .filter(|problem| **problem != RegionProblem::NoSession)
+        .cloned()
+        .collect();
+    let kept = [
+        (
+            POWER_HISTORY_ID,
+            Category::Power,
+            power.held_back.then(|| power::held_back_text(language)),
+            power::problem_lines(&power.problems, language),
+        ),
+        (
+            REGION_HISTORY_ID,
+            Category::Region,
+            region.held_back.then(|| region::held_back_text(language)),
+            region::problems_text(&region_problems, language),
+        ),
+        (
+            MMAGENT_HISTORY_ID,
+            Category::Performance,
+            mmagent.held_back.then(|| syspilot_text::mmagent::held_back_text(language)),
+            mmagent::problems_text(&mmagent.problems, language),
+        ),
+    ];
     let mut items = Vec::new();
-    if power.held_back {
+    for (history_id, category, held_back, problems) in kept {
         // "Keeps changing", as for an entry that something keeps changing: the
         // glossary's "Held back" is a tuning word for something else.
-        let note = power::held_back_text(language).to_owned();
-        items.push(item(keeps_changing(language), Tone::Caution, note));
-    }
-    if let Some(lines) = power::problem_lines(&power.problems, language) {
-        items.push(item(
-            language.pick(Text { en: "Failed", pt_br: "Falhou", es: "Error", fr: "Échec" }),
-            Tone::Bad,
-            lines,
-        ));
+        let held_back =
+            held_back.map(|note| (keeps_changing(language), Tone::Caution, note.to_owned()));
+        let problems = problems.map(|note| {
+            let failed =
+                language.pick(Text { en: "Failed", pt_br: "Falhou", es: "Error", fr: "Échec" });
+            (failed, Tone::Bad, note)
+        });
+        for (text, tone, note) in held_back.into_iter().chain(problems) {
+            items.push(AttentionItem {
+                // The title its lines in the history have.
+                title: entry_title(snapshot, history_id, language),
+                badge: Badge { text, tone },
+                note,
+                place: AttentionPlace::Category(category),
+            });
+        }
     }
     items
 }
@@ -5595,6 +5619,87 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         snapshot.status = Some(status_with_fans(DriverState::Missing, FanAvailability::NotInBuild));
         let items = attention(&snapshot, &tweak_index(&snapshot), Language::English);
         assert!(items.is_empty(), "(power attention): expected no item | received: {items:?}");
+    }
+
+    /// What Home lists of a status that `change` has been made to.
+    fn kept_items(change: impl FnOnce(&mut ServiceStatus)) -> Vec<AttentionItem> {
+        let mut status = status_with_fans(DriverState::Missing, FanAvailability::NotInBuild);
+        change(&mut status);
+        let mut snapshot = snapshot(Vec::new());
+        snapshot.status = Some(status);
+        attention(&snapshot, &tweak_index(&snapshot), Language::English)
+    }
+
+    /// Issue #621: kept time and language settings held back or failing left
+    /// Home saying everything was in place.
+    #[test]
+    fn time_and_language_settings_held_back_or_failing_ask_for_attention() {
+        let items = kept_items(|status| {
+            status.region.held_back = true;
+            status.region.problems = vec![RegionProblem::UserUnread(SystemError {
+                context: "x".into(),
+                kind: SystemErrorKind::Other,
+                code: 0,
+            })];
+        });
+        let seen: Vec<_> = items
+            .iter()
+            .map(|item| (item.title.as_str(), item.badge.text, item.place, item.note.as_str()))
+            .collect();
+        let place = AttentionPlace::Category(Category::Region);
+        assert_eq!(
+            seen,
+            [
+                ("Time and language", "Keeps changing", place, region::HELD_BACK_TEXT),
+                (
+                    "Time and language",
+                    "Failed",
+                    place,
+                    "SysPilot couldn't read your language settings. Windows reported an error."
+                ),
+            ],
+            "(time and language attention): expected one contested and one failed item"
+        );
+    }
+
+    /// Issue #621, for the memory management settings.
+    #[test]
+    fn memory_management_settings_held_back_or_failing_ask_for_attention() {
+        let items = kept_items(|status| {
+            status.mmagent.held_back = true;
+            status.mmagent.problems = vec![syspilot_proto::mmagent::MmAgentProblem::ApplyFailed(
+                syspilot_proto::mmagent::MmAgentFailure::ExitCode(1),
+            )];
+        });
+        let seen: Vec<_> = items
+            .iter()
+            .map(|item| (item.title.as_str(), item.badge.text, item.place, item.note.as_str()))
+            .collect();
+        let place = AttentionPlace::Category(Category::Performance);
+        assert_eq!(
+            seen,
+            [
+                (
+                    "Memory management",
+                    "Keeps changing",
+                    place,
+                    syspilot_text::mmagent::held_back_text(Language::English)
+                ),
+                (
+                    "Memory management",
+                    "Failed",
+                    place,
+                    "SysPilot couldn't apply the memory management settings. PowerShell ended with code 1."
+                ),
+            ],
+            "(memory management attention): expected one contested and one failed item"
+        );
+    }
+
+    #[test]
+    fn an_account_with_no_session_asks_for_nothing_on_home() {
+        let items = kept_items(|status| status.region.problems = vec![RegionProblem::NoSession]);
+        assert!(items.is_empty(), "(no session): expected no item | received: {items:?}");
     }
 
     /// Issue #108: a tuning device whose values failed, were contested or
