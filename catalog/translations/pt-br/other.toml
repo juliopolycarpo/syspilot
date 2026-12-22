@@ -14,6 +14,7 @@ effect = "Janelas e superfícies deixam ver um pouco do que está atrás delas."
 key = "off"
 label = "Desativado"
 effect = "Janelas e superfícies usam cores sólidas."
+
 [[tweak]]
 id = "other.start-recommendations"
 title = "Ocultar recomendações no Iniciar"
@@ -90,6 +91,7 @@ effect = "O Iniciar sempre os lista. O Windows 10 pode deixar a escolha para as 
 key = "off"
 label = "Nunca exibidos"
 effect = "O Iniciar nunca os lista."
+
 [[tweak]]
 id = "other.start-more-pins"
 title = "Mostrar mais itens fixados no Iniciar"
@@ -109,6 +111,7 @@ effect = "O Windows pergunta ou abre o aplicativo que você escolheu para esse t
 key = "off"
 label = "Desativado"
 effect = "Nada abre até que você mesmo abra."
+
 [[tweak]]
 id = "other.lock-screen"
 title = "Pular a tela de bloqueio"
@@ -128,6 +131,7 @@ effect = "O botão Xbox abre a Barra de Jogos."
 key = "off"
 label = "Não a abre"
 effect = "O botão Xbox não abre a Barra de Jogos. Win+G ainda abre."
+
 [[tweak]]
 id = "other.password-reveal"
 title = "Ocultar o botão de revelar senha"

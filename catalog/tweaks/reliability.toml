@@ -2,18 +2,48 @@
 # Rules for every entry are in docs/tweak-catalog.md.
 
 [[tweak]]
-id = "reliability.crash-dump-automatic"
-title = "Write an automatic memory dump on a crash"
-summary = "After a system crash, Windows saves an automatic memory dump that you can use to find the cause."
-detail = '''Sets HKLM\System\CurrentControlSet\Control\CrashControl\CrashDumpEnabled (REG_DWORD) to 0x7 (automatic memory dump). Other documented values: 0x0 none, 0x1 complete memory dump, 0x2 kernel memory dump, 0x3 small memory dump (64 KB).'''
+id = "reliability.crash-dump"
+title = "Memory dump after a crash"
+summary = "Decides what Windows saves to disk after a system crash, for finding the cause."
+detail = '''Sets HKLM\System\CurrentControlSet\Control\CrashControl\CrashDumpEnabled (REG_DWORD) to 0x7 (automatic memory dump), 0x3 (small memory dump, 64 KB), 0x2 (kernel memory dump), 0x1 (complete memory dump) or 0x0 (none). Microsoft states that a complete dump may contain data from the processes that were running, and needs a page file that holds all the physical memory plus 257 MB. If FilterPages under the same key is 1, which "Active memory dump" in Windows sets, 0x1 saves an active dump instead; this entry leaves FilterPages alone.'''
 level = "advanced"
 category = "reliability"
-side-effects = "A dump file is written to disk after every crash."
 reboot = "restart"
 source = "https://support.microsoft.com/help/254649"
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'System\CurrentControlSet\Control\CrashControl', name = "CrashDumpEnabled", data = { dword = 7 } }
+
+[[tweak.choice]]
+key = "automatic"
+label = "Automatic"
+effect = "Windows saves an automatic memory dump, which holds the memory of Windows itself."
+values = [7]
+
+[[tweak.choice]]
+key = "small"
+label = "Small"
+effect = "Windows saves a small file for each crash, with the least that may help find the cause."
+values = [3]
+
+[[tweak.choice]]
+key = "kernel"
+label = "Kernel"
+effect = "Windows saves the memory of Windows itself. The page file has to be large enough for it."
+values = [2]
+
+[[tweak.choice]]
+key = "complete"
+label = "Complete"
+effect = "Windows saves everything in memory, which can include your open documents and passwords. The page file has to be larger than the PC's memory."
+risk = "Whoever can read the dump file can read what was in memory. It stays on the disk after the crash."
+values = [1]
+
+[[tweak.choice]]
+key = "none"
+label = "None"
+effect = "Windows saves nothing, so the cause of a crash is harder to find."
+values = [0]
 
 [[tweak]]
 id = "reliability.long-paths"
@@ -46,12 +76,12 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\Windo
 
 [[tweak]]
 id = "reliability.update-active-hours"
-title = "Limit update restarts to between midnight and 6 AM"
-summary = "Windows Update doesn't restart the PC by itself between 6 AM and midnight, so restarts for updates happen at night."
-detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Update > Turn off auto-restart for updates during active hours, enabled with active hours from 6 to 0. Sets three REG_DWORD values under HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate: SetActiveHours to 1 (active hours on), ActiveHoursStart to 6 and ActiveHoursEnd to 0 (both 0 to 23). Microsoft's restart guide lists this policy among the restart policies that apply to Windows 11; without it, active hours run from 8 AM to 5 PM or follow what the user set. The Policy CSP reference says that with the policy on the PC won't automatically restart after updates during active hours, and that it has no effect while "No auto-restart with logged-on users for scheduled automatic updates installations" is on, which "Turn off automatic restart while someone is signed in" sets.'''
+title = "Hours for update restarts"
+summary = "Decides when Windows Update may restart the PC by itself. The other 18 hours of the day are active hours, when it doesn't."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Update > Turn off auto-restart for updates during active hours, enabled with 18 active hours, the longest range Windows accepts by default, that end when the chosen restart hours begin. Sets three REG_DWORD values under HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate: SetActiveHours to 1 (active hours on) and ActiveHoursStart and ActiveHoursEnd to the hours (both 0 to 23), such as 6 and 0 for restarts between midnight and 6 AM. Microsoft's restart guide lists this policy among the restart policies that apply to Windows 11; without it, active hours run from 8 AM to 5 PM or follow what the user set. The Policy CSP reference says that with the policy on the PC won't automatically restart after updates during active hours, and that it has no effect while "No auto-restart with logged-on users for scheduled automatic updates installations" is on, which "Turn off automatic restart while someone is signed in" sets.'''
 level = "advanced"
 category = "reliability"
-side-effects = "The active hours you set in Settings no longer apply. A PC that is off at night takes longer to finish updates that need a restart."
+side-effects = "The active hours you set in Settings no longer apply. A PC that is off during the hours you pick takes longer to finish updates that need a restart."
 source = "https://learn.microsoft.com/windows/deployment/update/waas-restart#registry-keys-used-to-manage-restart"
 
 [[tweak.action]]
@@ -62,6 +92,30 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Windo
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\WindowsUpdate', name = "ActiveHoursEnd", data = { dword = 0 } }
+
+[[tweak.choice]]
+key = "0-to-6"
+label = "Midnight to 6 AM"
+effect = "Windows Update doesn't restart the PC by itself from 6 AM to midnight."
+values = [1, 6, 0]
+
+[[tweak.choice]]
+key = "3-to-9"
+label = "3 AM to 9 AM"
+effect = "Windows Update doesn't restart the PC by itself from 9 AM to 3 AM."
+values = [1, 9, 3]
+
+[[tweak.choice]]
+key = "9-to-15"
+label = "9 AM to 3 PM"
+effect = "Windows Update doesn't restart the PC by itself from 3 PM to 9 AM."
+values = [1, 15, 9]
+
+[[tweak.choice]]
+key = "15-to-21"
+label = "3 PM to 9 PM"
+effect = "Windows Update doesn't restart the PC by itself from 9 PM to 3 PM."
+values = [1, 21, 15]
 
 [[tweak]]
 id = "reliability.update-ask-before-download"
@@ -117,11 +171,12 @@ key = "off"
 label = "Off"
 effect = "Storage Sense never cleans up, even when the disk is nearly full, and can't be turned on in Settings."
 values = [0]
+
 [[tweak]]
-id = "reliability.storage-sense-weekly"
-title = "Run Storage Sense every week"
-summary = "Storage Sense cleans up every week, not only when the disk runs low on free space."
-detail = '''Policy: Computer Configuration > Administrative Templates > System > Storage Sense > Configure Storage Sense cadence, set to weekly. Sets HKLM\Software\Policies\Microsoft\Windows\StorageSense\ConfigStorageSenseGlobalCadence (REG_DWORD) to 7 (weekly; 1 is daily, 30 is monthly and 0, the default, is during low free disk space). Microsoft states that this policy has no effect while the Allow Storage Sense policy is disabled, so this entry needs "Storage Sense" kept on. Applies to Windows 10 1903 and later and Windows 11.'''
+id = "reliability.storage-sense-cadence"
+title = "How often Storage Sense runs"
+summary = "Decides when Storage Sense cleans up."
+detail = '''Policy: Computer Configuration > Administrative Templates > System > Storage Sense > Configure Storage Sense cadence. Sets HKLM\Software\Policies\Microsoft\Windows\StorageSense\ConfigStorageSenseGlobalCadence (REG_DWORD) to 1 (daily), 7 (weekly), 30 (monthly) or 0 (during low free disk space, the default). Microsoft states that this policy has no effect while the Allow Storage Sense policy is disabled, so this entry needs "Storage Sense" kept on. Applies to Windows 10 1903 and later and Windows 11.'''
 level = "advanced"
 category = "reliability"
 side-effects = "Users can't change how often Storage Sense runs while the policy is set."
@@ -130,6 +185,30 @@ requires = ["reliability.storage-sense"]
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\StorageSense', name = "ConfigStorageSenseGlobalCadence", data = { dword = 7 } }
+
+[[tweak.choice]]
+key = "daily"
+label = "Every day"
+effect = "Storage Sense cleans up every day."
+values = [1]
+
+[[tweak.choice]]
+key = "weekly"
+label = "Every week"
+effect = "Storage Sense cleans up every week."
+values = [7]
+
+[[tweak.choice]]
+key = "monthly"
+label = "Every month"
+effect = "Storage Sense cleans up every month."
+values = [30]
+
+[[tweak.choice]]
+key = "low-space"
+label = "When space runs low"
+effect = "Storage Sense cleans up only when the disk runs low on free space."
+values = [0]
 
 [[tweak]]
 id = "reliability.crash-no-auto-restart"
@@ -191,12 +270,12 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Stora
 
 [[tweak]]
 id = "reliability.update-defer-feature"
-title = "Defer Windows feature updates for 30 days"
-summary = "Major Windows feature updates wait 30 days before they're offered, while monthly security and quality updates keep arriving on time."
-detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Update > Manage updates offered from Windows Update > Select when Preview Builds and Feature Updates are received, enabled with a 30-day deferral. Sets two REG_DWORD values under HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate: DeferFeatureUpdates to 1 and DeferFeatureUpdatesPeriodInDays to 30 (range 0 to 365 on the General Availability Channel). Microsoft lists the policy for the Pro, Enterprise and Education editions. Windows 11 keeps some features that arrive in monthly updates turned off on PCs whose updates are managed by policies, which Microsoft describes as those that use Windows Update for Business or WSUS to decide which updates are offered; a deferral is such a policy. Those features stay off until the next annual feature update (learn.microsoft.com/windows/whats-new/temporary-enterprise-feature-control).'''
+title = "Delay for feature updates"
+summary = "Decides how long major Windows feature updates wait before they're offered. Monthly security and quality updates keep arriving on time."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Update > Manage updates offered from Windows Update > Select when Preview Builds and Feature Updates are received, enabled with the chosen deferral. Sets two REG_DWORD values under HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate: DeferFeatureUpdates to 1 and DeferFeatureUpdatesPeriodInDays to the number of days (range 0 to 365 on the General Availability Channel). Microsoft lists the policy for the Pro, Enterprise and Education editions. Windows 11 keeps some features that arrive in monthly updates turned off on PCs whose updates are managed by policies, which Microsoft describes as those that use Windows Update for Business or WSUS to decide which updates are offered; a deferral is such a policy. Those features stay off until the next annual feature update (learn.microsoft.com/windows/whats-new/temporary-enterprise-feature-control).'''
 level = "advanced"
 category = "reliability"
-side-effects = "Major Windows releases arrive 30 days after Microsoft publishes them. Some new features in monthly updates stay off until the next major release. No effect on Home editions."
+side-effects = "Some new features in monthly updates stay off until the next major release. No effect on Home editions."
 source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-update#deferfeatureupdatesperiodindays"
 
 [[tweak.action]]
@@ -204,6 +283,30 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Windo
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\WindowsUpdate', name = "DeferFeatureUpdatesPeriodInDays", data = { dword = 30 } }
+
+[[tweak.choice]]
+key = "30-days"
+label = "30 days"
+effect = "Major Windows releases arrive 30 days after Microsoft publishes them."
+values = [1, 30]
+
+[[tweak.choice]]
+key = "90-days"
+label = "90 days"
+effect = "Major Windows releases arrive 90 days after Microsoft publishes them."
+values = [1, 90]
+
+[[tweak.choice]]
+key = "180-days"
+label = "180 days"
+effect = "Major Windows releases arrive 180 days after Microsoft publishes them."
+values = [1, 180]
+
+[[tweak.choice]]
+key = "365-days"
+label = "365 days"
+effect = "Major Windows releases arrive 365 days after Microsoft publishes them."
+values = [1, 365]
 
 [[tweak]]
 id = "reliability.periodic-registry-backup"

@@ -2,15 +2,48 @@
 
 [[tweak]]
 id = "power.disk-idle-timeout-ac"
-title = "Manter o disco rígido ligado na tomada"
-summary = "Os discos rígidos permanecem ligados enquanto o PC está na tomada, evitando atrasos ao abrir arquivos em um disco em suspensão."
-side-effects = "Os discos consomem energia mesmo ociosos enquanto o PC está na tomada."
+title = "Suspensão do disco rígido na tomada"
+summary = "Define quanto tempo um disco rígido fica ocioso antes de ser desligado enquanto o PC está na tomada."
+
+[[tweak.choice]]
+key = "never"
+label = "Nunca"
+effect = "O disco permanece ligado, então abrir arquivos nunca espera ele iniciar. Ele consome energia mesmo ocioso."
+
+[[tweak.choice]]
+key = "10-minutes"
+label = "Após 10 minutos"
+effect = "O disco é desligado após 10 minutos ocioso. O próximo arquivo demora um pouco mais para abrir."
+
+[[tweak.choice]]
+key = "20-minutes"
+label = "Após 20 minutos"
+effect = "O disco é desligado após 20 minutos ocioso. O próximo arquivo demora um pouco mais para abrir."
+
+[[tweak.choice]]
+key = "60-minutes"
+label = "Após 60 minutos"
+effect = "O disco é desligado após 60 minutos ocioso. O próximo arquivo demora um pouco mais para abrir."
 
 [[tweak]]
 id = "power.core-parking-ac"
-title = "Manter todos os núcleos do processador ativos na tomada"
-summary = "Todos os núcleos da CPU ficam disponíveis enquanto o PC está na tomada em vez de serem suspensos quando ociosos, ao custo de maior consumo em repouso."
-side-effects = "Maior consumo de energia em repouso e mais calor enquanto o PC está na tomada."
+title = "Núcleos do processador mantidos ativos na tomada"
+summary = "Define quantos núcleos do processador o Windows mantém sempre disponíveis, em vez de suspendê-los, enquanto o PC está na tomada."
+
+[[tweak.choice]]
+key = "100-percent"
+label = "Todos"
+effect = "Nenhum núcleo é suspenso. O PC consome mais energia e esquenta mais quando ocioso."
+
+[[tweak.choice]]
+key = "50-percent"
+label = "Pelo menos metade"
+effect = "O Windows pode suspender até metade dos núcleos."
+
+[[tweak.choice]]
+key = "10-percent"
+label = "Pelo menos 10%"
+effect = "O Windows pode suspender a maioria dos núcleos quando há pouco a fazer, o que consome menos energia."
 
 [[tweak]]
 id = "power.power-throttling"
@@ -20,9 +53,23 @@ side-effects = "Maior consumo de energia e menor duração da bateria em noteboo
 
 [[tweak]]
 id = "power.processor-minimum-state-ac"
-title = "Manter o processador em velocidade máxima na tomada"
-summary = "O processador não reduz a frequência quando ocioso enquanto o PC está na tomada, ao custo de maior consumo de energia e calor em repouso."
-side-effects = "Maior consumo de energia em repouso e mais calor enquanto o PC está na tomada."
+title = "Estado mínimo do processador na tomada"
+summary = "Define até quanto o processador pode reduzir a velocidade quando ocioso enquanto o PC está na tomada."
+
+[[tweak.choice]]
+key = "100-percent"
+label = "100%"
+effect = "O processador não reduz a velocidade. O PC consome mais energia e esquenta mais quando ocioso."
+
+[[tweak.choice]]
+key = "50-percent"
+label = "50%"
+effect = "O processador pode reduzir a velocidade até a metade da máxima."
+
+[[tweak.choice]]
+key = "5-percent"
+label = "5%"
+effect = "O processador pode reduzir a velocidade ao máximo, o que consome menos energia quando ocioso."
 
 [[tweak]]
 id = "power.nvme-idle-timeout-ac"

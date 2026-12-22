@@ -20,6 +20,7 @@ effect = "Os aplicativos podem rodar em segundo plano, e as Configurações não
 key = "off"
 label = "Bloqueados"
 effect = "Os aplicativos só funcionam enquanto você os usa. Notificações de email, mensagens e chamadas podem não chegar, e a Microsoft diz que alguns aplicativos, incluindo a Cortana e a Pesquisa, podem não funcionar como esperado."
+
 [[tweak]]
 id = "performance.game-recording"
 title = "Desativar gravação e transmissão de jogos"
@@ -40,6 +41,7 @@ effect = "O Windows atualiza a data do último acesso dos arquivos, o que custa 
 key = "off"
 label = "Desativado"
 effect = "O Windows para de atualizar essa data, reduzindo gravações no disco. Programas que a leem, como algumas ferramentas de backup, podem ver datas desatualizadas."
+
 [[tweak]]
 id = "performance.background-task-cpu-share"
 title = "Reservar menos tempo de CPU para tarefas em segundo plano"

@@ -29,6 +29,7 @@ effect = "Os arquivos recentes são listados, e quem usa sua conta pode vê-los.
 key = "off"
 label = "Ocultos"
 effect = "Os arquivos recentes não são listados."
+
 [[tweak]]
 id = "privacy.diagnostic-data-required"
 title = "Enviar apenas dados de diagnóstico obrigatórios"
@@ -154,9 +155,23 @@ side-effects = "As capturas já salvas para o Recall são excluídas, e desativa
 
 [[tweak]]
 id = "privacy.delivery-optimization-peering"
-title = "Desativar downloads ponto a ponto"
-summary = "O Windows baixa atualizações e aplicativos apenas dos servidores da Microsoft ou de um servidor de cache, sem compartilhá-los com outros PCs."
-side-effects = "Os downloads não podem usar outros PCs da sua rede como fonte, então uma conexão lenta com a internet pesa mais."
+title = "Downloads de atualizações de outros PCs"
+summary = "Define se o Windows baixa atualizações e aplicativos de outros PCs, e os compartilha com outros, além de usar os servidores da Microsoft."
+
+[[tweak.choice]]
+key = "off"
+label = "Só servidores da Microsoft"
+effect = "Os downloads vêm apenas dos servidores da Microsoft ou de um servidor de cache, então uma conexão lenta com a internet pesa mais com vários PCs."
+
+[[tweak.choice]]
+key = "local-network"
+label = "PCs da minha rede também"
+effect = "PCs na mesma conexão com a internet compartilham downloads, então cada atualização é baixada menos vezes."
+
+[[tweak.choice]]
+key = "internet"
+label = "PCs da internet também"
+effect = "Este PC também compartilha partes do que baixou com PCs na internet, o que usa sua banda de upload."
 
 [[tweak]]
 id = "privacy.click-to-do"

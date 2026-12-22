@@ -3,29 +3,69 @@
 
 [[tweak]]
 id = "power.disk-idle-timeout-ac"
-title = "Keep the hard disk on while plugged in"
-summary = "Hard disks stay powered while the PC is plugged in, so a sleeping disk no longer delays opening files."
-detail = '''Sets the disk idle timeout of every power plan to 0 on AC power. The value is the period of inactivity in seconds before the disk is powered down, and 0 means never. Subgroup GUID_DISK_SUBGROUP 0012ee47-9041-4b5d-9b77-535fba8b1442, setting 6738e2c4-e8a5-4a42-b16a-e040e769756e (powercfg alias DISKIDLE, a hidden setting). The battery (DC) value is left alone. Each plan keeps its own original value, which is put back when the tweak is turned off.'''
+title = "Hard disk sleep while plugged in"
+summary = "Decides how long a hard disk is idle before it powers down while the PC is plugged in."
+detail = '''Sets the disk idle timeout of every power plan on AC power. The value is the period of inactivity in seconds before the disk is powered down, and 0 means never. Subgroup GUID_DISK_SUBGROUP 0012ee47-9041-4b5d-9b77-535fba8b1442, setting 6738e2c4-e8a5-4a42-b16a-e040e769756e (powercfg alias DISKIDLE, a hidden setting). The battery (DC) value is left alone. Each plan keeps its own original value, which is put back when the tweak is turned off.'''
 level = "simple"
 category = "power"
-side-effects = "Drives draw idle power while the PC is plugged in."
 source = "https://learn.microsoft.com/windows-hardware/customize/power-settings/disk-settings-disk-idle-timeout"
 
 [[tweak.action]]
 power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4-e8a5-4a42-b16a-e040e769756e", ac = 0 }
 
+[[tweak.choice]]
+key = "never"
+label = "Never"
+effect = "The disk stays on, so opening files never waits for it to start. It draws power while idle."
+values = [0]
+
+[[tweak.choice]]
+key = "10-minutes"
+label = "After 10 minutes"
+effect = "The disk powers down after 10 idle minutes. The next file takes a moment longer to open."
+values = [600]
+
+[[tweak.choice]]
+key = "20-minutes"
+label = "After 20 minutes"
+effect = "The disk powers down after 20 idle minutes. The next file takes a moment longer to open."
+values = [1200]
+
+[[tweak.choice]]
+key = "60-minutes"
+label = "After 60 minutes"
+effect = "The disk powers down after 60 idle minutes. The next file takes a moment longer to open."
+values = [3600]
+
 [[tweak]]
 id = "power.core-parking-ac"
-title = "Keep all processor cores unparked while plugged in"
-summary = "Every CPU core stays available while the PC is plugged in instead of being put to sleep when idle, at the cost of higher idle power use."
-detail = '''Sets "Processor Performance Core Parking Min Cores" of every power plan to 100% on AC power. Subgroup GUID_PROCESSOR_SETTINGS_SUBGROUP 54533251-82be-4824-96c1-47b60b740d00, setting 0cc5b647-c1df-4637-891a-dec35c318583 (a hidden setting). The setting is the minimum percentage of logical processors that can be unparked at any time, and Microsoft documents that the core parking algorithm is disabled when it is not less than the maximum cores setting (ea062031-0e34-4ff1-9b6d-eb1059334028, range 0 to 100). The battery (DC) value is left alone. Each plan keeps its own original value, which is put back when the tweak is turned off.'''
+title = "Processor cores kept awake while plugged in"
+summary = "Decides how many processor cores Windows always keeps available, instead of putting them to sleep, while the PC is plugged in."
+detail = '''Sets "Processor Performance Core Parking Min Cores" of every power plan on AC power, to 100%, 50% or 10%. Subgroup GUID_PROCESSOR_SETTINGS_SUBGROUP 54533251-82be-4824-96c1-47b60b740d00, setting 0cc5b647-c1df-4637-891a-dec35c318583 (a hidden setting). The setting is the minimum percentage of logical processors that can be unparked at any time, and Microsoft documents that the core parking algorithm is disabled when it is not less than the maximum cores setting (ea062031-0e34-4ff1-9b6d-eb1059334028, range 0 to 100). The battery (DC) value is left alone. Each plan keeps its own original value, which is put back when the tweak is turned off.'''
 level = "advanced"
 category = "power"
-side-effects = "Higher idle power use and heat while plugged in."
 source = "https://learn.microsoft.com/previous-versions/windows/hardware/design/dn613985(v=vs.85)"
 
 [[tweak.action]]
 power = { subgroup = "54533251-82be-4824-96c1-47b60b740d00", setting = "0cc5b647-c1df-4637-891a-dec35c318583", ac = 100 }
+
+[[tweak.choice]]
+key = "100-percent"
+label = "All"
+effect = "No core is put to sleep. The PC uses more power and gets warmer when idle."
+values = [100]
+
+[[tweak.choice]]
+key = "50-percent"
+label = "At least half"
+effect = "Windows may put up to half of the cores to sleep."
+values = [50]
+
+[[tweak.choice]]
+key = "10-percent"
+label = "At least 10%"
+effect = "Windows may put most cores to sleep when there's little to do, which uses less power."
+values = [10]
 
 [[tweak]]
 id = "power.power-throttling"
@@ -43,16 +83,33 @@ registry = { scope = "machine", key = 'System\CurrentControlSet\Control\Power\Po
 
 [[tweak]]
 id = "power.processor-minimum-state-ac"
-title = "Keep the processor at full speed while plugged in"
-summary = "The processor doesn't slow down when idle while the PC is plugged in, at the cost of higher idle power use and heat."
-detail = '''Sets "Minimum Processor State" of every power plan to 100% on AC power. Subgroup GUID_PROCESSOR_SETTINGS_SUBGROUP 54533251-82be-4824-96c1-47b60b740d00, setting 893dee8e-2bef-41e0-89c6-b55d0929964c (powercfg alias PROCTHROTTLEMIN, not a hidden setting). Microsoft documents the setting as the minimum processor performance state, a percentage of the maximum processor frequency from 0 to 100, and excepts it, with Maximum Processor State, from its advice not to change processor power policy without the processor vendor. The page describes Windows 7; the Windows 10 and 11 reference lists the same alias and range, and says processor power profiles such as the Game Mode and battery saver profiles carry their own values. The battery (DC) value is left alone. Each plan keeps its own original value, which is put back when the tweak is turned off.'''
+title = "Minimum processor state while plugged in"
+summary = "Decides how far the processor may slow down when it's idle while the PC is plugged in."
+detail = '''Sets "Minimum Processor State" of every power plan on AC power. Subgroup GUID_PROCESSOR_SETTINGS_SUBGROUP 54533251-82be-4824-96c1-47b60b740d00, setting 893dee8e-2bef-41e0-89c6-b55d0929964c (powercfg alias PROCTHROTTLEMIN, not a hidden setting). Microsoft documents the setting as the minimum processor performance state, a percentage of the maximum processor frequency from 0 to 100, and excepts it, with Maximum Processor State, from its advice not to change processor power policy without the processor vendor. The page describes Windows 7; the Windows 10 and 11 reference lists the same alias and range, and says processor power profiles such as the Game Mode and battery saver profiles carry their own values. The battery (DC) value is left alone. Each plan keeps its own original value, which is put back when the tweak is turned off.'''
 level = "advanced"
 category = "power"
-side-effects = "Higher idle power use and heat while plugged in."
 source = "https://learn.microsoft.com/previous-versions/windows/hardware/design/dn613985(v=vs.85)"
 
 [[tweak.action]]
 power = { subgroup = "54533251-82be-4824-96c1-47b60b740d00", setting = "893dee8e-2bef-41e0-89c6-b55d0929964c", ac = 100 }
+
+[[tweak.choice]]
+key = "100-percent"
+label = "100%"
+effect = "The processor doesn't slow down. The PC uses more power and gets warmer when idle."
+values = [100]
+
+[[tweak.choice]]
+key = "50-percent"
+label = "50%"
+effect = "The processor may slow down to half its highest speed."
+values = [50]
+
+[[tweak.choice]]
+key = "5-percent"
+label = "5%"
+effect = "The processor may slow down as far as it can, which uses less power when idle."
+values = [5]
 
 [[tweak]]
 id = "power.nvme-idle-timeout-ac"

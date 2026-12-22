@@ -29,10 +29,32 @@ summary = "Edge ya no inicia sesión en tu perfil por su cuenta con la cuenta qu
 side-effects = "Se aplica cuando Edge se vuelve a abrir. Un perfil que ya tiene la sesión iniciada la mantiene."
 
 [[tweak]]
-id = "edge.tracking-prevention-strict"
-title = "Usar la prevención de seguimiento estricta en Edge"
-summary = "Edge bloquea la mayoría de los rastreadores entre sitios, más que con su nivel predeterminado, Equilibrada."
-side-effects = "Algunas partes de los sitios podrían no funcionar. El nivel no se puede cambiar en Edge mientras esto esté activado."
+id = "edge.tracking-prevention"
+title = "Prevención de seguimiento en Edge"
+summary = "Decide cuántos rastreadores bloquea Edge entre sitios."
+side-effects = "El nivel no se puede cambiar en Edge mientras esto esté activado."
+
+[[tweak.choice]]
+key = "strict"
+label = "Estricta"
+effect = "Edge bloquea los rastreadores dañinos y la mayoría de los rastreadores de todos los sitios. Algunas partes de los sitios podrían no funcionar."
+
+[[tweak.choice]]
+key = "balanced"
+label = "Equilibrada"
+effect = "Edge bloquea los rastreadores dañinos y los de sitios que no has visitado."
+
+[[tweak.choice]]
+key = "basic"
+label = "Básica"
+effect = "Edge bloquea solo los rastreadores dañinos. El contenido y los anuncios se personalizan."
+risk = "Los sitios pueden seguir lo que haces de un sitio a otro."
+
+[[tweak.choice]]
+key = "off"
+label = "Desactivada"
+effect = "Edge no bloquea ningún rastreador."
+risk = "Los sitios pueden seguir lo que haces de un sitio a otro, y no se bloquean los rastreadores que Edge sabe que son dañinos."
 
 [[tweak]]
 id = "edge.do-not-track"
@@ -53,6 +75,7 @@ effect = "La barra lateral está siempre ahí."
 key = "off"
 label = "Siempre oculta"
 effect = "La barra lateral no aparece nunca. El botón de Copilot de la barra de herramientas se mantiene."
+
 [[tweak]]
 id = "edge.copilot-address-bar"
 title = "Desactivar las sugerencias de Copilot en la barra de direcciones de Edge"
@@ -77,6 +100,7 @@ effect = "La barra de favoritos está siempre ahí."
 key = "off"
 label = "Siempre oculta"
 effect = "La barra de favoritos no aparece nunca. Tus favoritos siguen en el menú de favoritos."
+
 [[tweak]]
 id = "edge.shopping"
 title = "Desactivar las funciones de compras en Edge"
@@ -150,6 +174,7 @@ effect = "Edge prepara las páginas por adelantado, lo que contacta con sitios q
 key = "off"
 label = "Desactivado"
 effect = "Edge solo contacta con un sitio cuando lo abres. Las páginas pueden tardar un poco más en abrirse."
+
 [[tweak]]
 id = "edge.payment-method-query"
 title = "Impedir que los sitios consulten a Edge por tus métodos de pago guardados"
@@ -169,6 +194,7 @@ effect = "Edge se inicia cuando inicias sesión y vuelve a iniciarse en segundo 
 key = "off"
 label = "Desactivado"
 effect = "Edge no se inicia por adelantado. Aun así, se inicia cuando inicias sesión si se mantiene en segundo plano."
+
 [[tweak]]
 id = "edge.background-mode"
 title = "Edge en segundo plano"
@@ -183,6 +209,7 @@ effect = "Edge se inicia cuando inicias sesión y sigue en ejecución después d
 key = "off"
 label = "Se cierra por completo"
 effect = "Las extensiones y aplicaciones se detienen al cerrar la última ventana. Edge puede volver a iniciarse en segundo plano si el aumento de inicio está activado."
+
 [[tweak]]
 id = "edge.sleeping-tabs"
 title = "Pestañas en suspensión en Edge"
@@ -197,6 +224,7 @@ effect = "Las pestañas que no usas se suspenden, lo que ahorra tiempo de proces
 key = "off"
 label = "Desactivado"
 effect = "Las pestañas siguen activas. Edge aún puede suspender algunas cuando el PC se queda con poca memoria."
+
 [[tweak]]
 id = "edge.efficiency-mode"
 title = "Desactivar el ahorro de energía en Edge"

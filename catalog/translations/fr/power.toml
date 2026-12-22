@@ -2,15 +2,48 @@
 
 [[tweak]]
 id = "power.disk-idle-timeout-ac"
-title = "Garder le disque dur allumé sur secteur"
-summary = "Les disques durs restent alimentés quand le PC est sur secteur, donc un disque en veille ne retarde plus l'ouverture des fichiers."
-side-effects = "Les disques consomment de l'énergie au repos quand le PC est sur secteur."
+title = "Veille du disque dur sur secteur"
+summary = "Détermine au bout de combien de temps d'inactivité un disque dur s'éteint quand le PC est sur secteur."
+
+[[tweak.choice]]
+key = "never"
+label = "Jamais"
+effect = "Le disque reste allumé, donc l'ouverture de fichiers n'attend jamais son démarrage. Il consomme de l'énergie au repos."
+
+[[tweak.choice]]
+key = "10-minutes"
+label = "Après 10 minutes"
+effect = "Le disque s'éteint après 10 minutes d'inactivité. Le fichier suivant met un peu plus de temps à s'ouvrir."
+
+[[tweak.choice]]
+key = "20-minutes"
+label = "Après 20 minutes"
+effect = "Le disque s'éteint après 20 minutes d'inactivité. Le fichier suivant met un peu plus de temps à s'ouvrir."
+
+[[tweak.choice]]
+key = "60-minutes"
+label = "Après 60 minutes"
+effect = "Le disque s'éteint après 60 minutes d'inactivité. Le fichier suivant met un peu plus de temps à s'ouvrir."
 
 [[tweak]]
 id = "power.core-parking-ac"
-title = "Garder tous les cœurs du processeur actifs sur secteur"
-summary = "Chaque cœur du processeur reste disponible quand le PC est sur secteur au lieu d'être mis en veille au repos, au prix d'une consommation au repos plus élevée."
-side-effects = "Consommation et chaleur plus élevées au repos quand le PC est sur secteur."
+title = "Cœurs du processeur gardés actifs sur secteur"
+summary = "Détermine combien de cœurs du processeur Windows garde toujours disponibles, au lieu de les mettre en veille, quand le PC est sur secteur."
+
+[[tweak.choice]]
+key = "100-percent"
+label = "Tous"
+effect = "Aucun cœur n'est mis en veille. Le PC consomme plus d'énergie et chauffe davantage au repos."
+
+[[tweak.choice]]
+key = "50-percent"
+label = "Au moins la moitié"
+effect = "Windows peut mettre en veille jusqu'à la moitié des cœurs."
+
+[[tweak.choice]]
+key = "10-percent"
+label = "Au moins 10 %"
+effect = "Windows peut mettre en veille la plupart des cœurs quand il y a peu à faire, ce qui consomme moins d'énergie."
 
 [[tweak]]
 id = "power.power-throttling"
@@ -20,9 +53,23 @@ side-effects = "Consommation plus élevée et autonomie réduite sur les portabl
 
 [[tweak]]
 id = "power.processor-minimum-state-ac"
-title = "Garder le processeur à pleine vitesse sur secteur"
-summary = "Le processeur ne ralentit pas au repos quand le PC est sur secteur, au prix d'une consommation et d'une chaleur plus élevées au repos."
-side-effects = "Consommation et chaleur plus élevées au repos quand le PC est sur secteur."
+title = "État minimal du processeur sur secteur"
+summary = "Détermine jusqu'où le processeur peut ralentir au repos quand le PC est sur secteur."
+
+[[tweak.choice]]
+key = "100-percent"
+label = "100 %"
+effect = "Le processeur ne ralentit pas. Le PC consomme plus d'énergie et chauffe davantage au repos."
+
+[[tweak.choice]]
+key = "50-percent"
+label = "50 %"
+effect = "Le processeur peut ralentir jusqu'à la moitié de sa vitesse maximale."
+
+[[tweak.choice]]
+key = "5-percent"
+label = "5 %"
+effect = "Le processeur peut ralentir autant que possible, ce qui consomme moins d'énergie au repos."
 
 [[tweak]]
 id = "power.nvme-idle-timeout-ac"

@@ -1,10 +1,35 @@
 # Brazilian Portuguese (pt-BR) translations for catalog/tweaks/reliability.toml.
 
 [[tweak]]
-id = "reliability.crash-dump-automatic"
-title = "Gravar despejo automático de memória em falhas"
-summary = "Após uma falha do sistema, o Windows salva um despejo automático de memória que você pode usar para identificar a causa."
-side-effects = "Um arquivo de despejo é gravado no disco após cada falha."
+id = "reliability.crash-dump"
+title = "Despejo de memória após uma falha"
+summary = "Define o que o Windows salva no disco após uma falha do sistema, para identificar a causa."
+
+[[tweak.choice]]
+key = "automatic"
+label = "Automático"
+effect = "O Windows salva um despejo automático de memória, que contém a memória do próprio Windows."
+
+[[tweak.choice]]
+key = "small"
+label = "Pequeno"
+effect = "O Windows salva um arquivo pequeno para cada falha, com o mínimo que pode ajudar a encontrar a causa."
+
+[[tweak.choice]]
+key = "kernel"
+label = "Kernel"
+effect = "O Windows salva a memória do próprio Windows. O arquivo de paginação precisa ser grande o bastante para ela."
+
+[[tweak.choice]]
+key = "complete"
+label = "Completo"
+effect = "O Windows salva tudo o que está na memória, o que pode incluir seus documentos abertos e senhas. O arquivo de paginação precisa ser maior que a memória do PC."
+risk = "Quem puder ler o arquivo de despejo poderá ler o que estava na memória. Ele permanece no disco depois da falha."
+
+[[tweak.choice]]
+key = "none"
+label = "Nenhum"
+effect = "O Windows não salva nada, então fica mais difícil encontrar a causa de uma falha."
 
 [[tweak]]
 id = "reliability.long-paths"
@@ -21,9 +46,29 @@ side-effects = "As atualizações ficam incompletas até alguém reiniciar o PC,
 
 [[tweak]]
 id = "reliability.update-active-hours"
-title = "Restringir reinicializações de atualização ao período entre meia-noite e 6h"
-summary = "O Windows Update não reinicia o PC sozinho entre 6h e meia-noite, então as reinicializações por atualizações acontecem de madrugada."
-side-effects = "O horário ativo definido nas Configurações deixa de valer. Um PC desligado à noite demora mais para concluir atualizações que precisam de reinicialização."
+title = "Horário das reinicializações por atualizações"
+summary = "Define quando o Windows Update pode reiniciar o PC sozinho. As outras 18 horas do dia são o horário ativo, em que ele não reinicia."
+side-effects = "O horário ativo definido nas Configurações deixa de valer. Um PC desligado no horário escolhido demora mais para concluir atualizações que precisam de reinicialização."
+
+[[tweak.choice]]
+key = "0-to-6"
+label = "Da meia-noite às 6h"
+effect = "O Windows Update não reinicia o PC sozinho das 6h à meia-noite."
+
+[[tweak.choice]]
+key = "3-to-9"
+label = "Das 3h às 9h"
+effect = "O Windows Update não reinicia o PC sozinho das 9h às 3h."
+
+[[tweak.choice]]
+key = "9-to-15"
+label = "Das 9h às 15h"
+effect = "O Windows Update não reinicia o PC sozinho das 15h às 9h."
+
+[[tweak.choice]]
+key = "15-to-21"
+label = "Das 15h às 21h"
+effect = "O Windows Update não reinicia o PC sozinho das 21h às 15h."
 
 [[tweak]]
 id = "reliability.update-ask-before-download"
@@ -52,11 +97,32 @@ effect = "O Sensor de Armazenamento pode limpar alguns dos seus arquivos para li
 key = "off"
 label = "Desativado"
 effect = "O Sensor de Armazenamento nunca faz a limpeza, mesmo com o disco quase cheio, e não pode ser ativado nas Configurações."
+
 [[tweak]]
-id = "reliability.storage-sense-weekly"
-title = "Executar o Sensor de Armazenamento toda semana"
-summary = "O Sensor de Armazenamento faz a limpeza toda semana, e não só quando o disco fica com pouco espaço livre."
+id = "reliability.storage-sense-cadence"
+title = "Frequência do Sensor de Armazenamento"
+summary = "Define quando o Sensor de Armazenamento faz a limpeza."
 side-effects = "Os usuários não podem alterar a frequência do Sensor de Armazenamento enquanto a política estiver definida."
+
+[[tweak.choice]]
+key = "daily"
+label = "Todos os dias"
+effect = "O Sensor de Armazenamento faz a limpeza todos os dias."
+
+[[tweak.choice]]
+key = "weekly"
+label = "Toda semana"
+effect = "O Sensor de Armazenamento faz a limpeza toda semana."
+
+[[tweak.choice]]
+key = "monthly"
+label = "Todo mês"
+effect = "O Sensor de Armazenamento faz a limpeza todo mês."
+
+[[tweak.choice]]
+key = "low-space"
+label = "Com pouco espaço livre"
+effect = "O Sensor de Armazenamento só faz a limpeza quando o disco fica com pouco espaço livre."
 
 [[tweak]]
 id = "reliability.crash-no-auto-restart"
@@ -84,9 +150,29 @@ summary = "O Windows continua baixando atualizações para o modelo usado para p
 
 [[tweak]]
 id = "reliability.update-defer-feature"
-title = "Adiar atualizações de recursos do Windows por 30 dias"
-summary = "As grandes atualizações de recursos do Windows aguardam 30 dias antes de serem oferecidas, enquanto as atualizações mensais de segurança e qualidade continuam chegando no prazo."
-side-effects = "As grandes versões do Windows chegam 30 dias depois de a Microsoft publicá-las. Alguns recursos novos das atualizações mensais ficam desativados até a próxima grande versão. Sem efeito nas edições Home."
+title = "Adiamento das atualizações de recursos"
+summary = "Define quanto tempo as grandes atualizações de recursos do Windows aguardam antes de serem oferecidas. As atualizações mensais de segurança e qualidade continuam chegando no prazo."
+side-effects = "Alguns recursos novos das atualizações mensais ficam desativados até a próxima grande versão. Sem efeito nas edições Home."
+
+[[tweak.choice]]
+key = "30-days"
+label = "30 dias"
+effect = "As grandes versões do Windows chegam 30 dias depois de a Microsoft publicá-las."
+
+[[tweak.choice]]
+key = "90-days"
+label = "90 dias"
+effect = "As grandes versões do Windows chegam 90 dias depois de a Microsoft publicá-las."
+
+[[tweak.choice]]
+key = "180-days"
+label = "180 dias"
+effect = "As grandes versões do Windows chegam 180 dias depois de a Microsoft publicá-las."
+
+[[tweak.choice]]
+key = "365-days"
+label = "365 dias"
+effect = "As grandes versões do Windows chegam 365 dias depois de a Microsoft publicá-las."
 
 [[tweak]]
 id = "reliability.periodic-registry-backup"

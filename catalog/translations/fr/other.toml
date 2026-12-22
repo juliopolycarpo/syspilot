@@ -14,6 +14,7 @@ effect = "Les fenêtres et les surfaces laissent entrevoir ce qui se trouve derr
 key = "off"
 label = "Désactivé"
 effect = "Les fenêtres et les surfaces utilisent des couleurs unies."
+
 [[tweak]]
 id = "other.start-recommendations"
 title = "Masquer les recommandations dans Démarrer"
@@ -90,6 +91,7 @@ effect = "Démarrer les liste toujours. Windows 10 peut laisser le choix à Para
 key = "off"
 label = "Jamais affichées"
 effect = "Démarrer ne les liste jamais."
+
 [[tweak]]
 id = "other.start-more-pins"
 title = "Afficher plus d'épingles dans Démarrer"
@@ -109,6 +111,7 @@ effect = "Windows demande, ou ouvre l'application que vous avez choisie pour ce 
 key = "off"
 label = "Désactivé"
 effect = "Rien ne s'ouvre tant que vous ne l'ouvrez pas vous-même."
+
 [[tweak]]
 id = "other.lock-screen"
 title = "Ignorer l'écran de verrouillage"
@@ -128,6 +131,7 @@ effect = "Le bouton Xbox ouvre la Xbox Game Bar."
 key = "off"
 label = "Ne l'ouvre pas"
 effect = "Le bouton Xbox n'ouvre pas la Xbox Game Bar. Win+G l'ouvre toujours."
+
 [[tweak]]
 id = "other.password-reveal"
 title = "Masquer le bouton d'affichage du mot de passe"

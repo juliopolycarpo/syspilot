@@ -1,10 +1,35 @@
 # French (fr) translations for catalog/tweaks/reliability.toml.
 
 [[tweak]]
-id = "reliability.crash-dump-automatic"
-title = "Écrire une image mémoire automatique en cas de plantage"
-summary = "Après un plantage du système, Windows enregistre une image mémoire automatique qui vous permet d'en trouver la cause."
-side-effects = "Un fichier d'image mémoire est écrit sur le disque après chaque plantage."
+id = "reliability.crash-dump"
+title = "Image mémoire après un plantage"
+summary = "Détermine ce que Windows enregistre sur le disque après un plantage du système, pour en trouver la cause."
+
+[[tweak.choice]]
+key = "automatic"
+label = "Automatique"
+effect = "Windows enregistre une image mémoire automatique, qui contient la mémoire de Windows lui-même."
+
+[[tweak.choice]]
+key = "small"
+label = "Petite"
+effect = "Windows enregistre un petit fichier pour chaque plantage, avec le minimum utile pour en trouver la cause."
+
+[[tweak.choice]]
+key = "kernel"
+label = "Noyau"
+effect = "Windows enregistre la mémoire de Windows lui-même. Le fichier d'échange doit être assez grand pour la contenir."
+
+[[tweak.choice]]
+key = "complete"
+label = "Complète"
+effect = "Windows enregistre tout ce qui est en mémoire, ce qui peut inclure vos documents ouverts et vos mots de passe. Le fichier d'échange doit être plus grand que la mémoire du PC."
+risk = "Quiconque peut lire le fichier d'image mémoire peut lire ce qui était en mémoire. Il reste sur le disque après le plantage."
+
+[[tweak.choice]]
+key = "none"
+label = "Aucune"
+effect = "Windows n'enregistre rien, la cause d'un plantage est donc plus difficile à trouver."
 
 [[tweak]]
 id = "reliability.long-paths"
@@ -21,9 +46,29 @@ side-effects = "Les mises à jour restent inachevées jusqu'à ce que quelqu'un 
 
 [[tweak]]
 id = "reliability.update-active-hours"
-title = "Limiter les redémarrages de mise à jour à la plage de minuit à 6 h"
-summary = "Windows Update ne redémarre pas le PC de lui-même entre 6 h et minuit, donc les redémarrages pour les mises à jour ont lieu la nuit."
-side-effects = "Les heures d'activité définies dans Paramètres ne s'appliquent plus. Un PC éteint la nuit met plus de temps à terminer les mises à jour qui demandent un redémarrage."
+title = "Heures des redémarrages de mise à jour"
+summary = "Détermine quand Windows Update peut redémarrer le PC de lui-même. Les 18 autres heures de la journée sont des heures d'activité, pendant lesquelles il ne le fait pas."
+side-effects = "Les heures d'activité définies dans Paramètres ne s'appliquent plus. Un PC éteint aux heures choisies met plus de temps à terminer les mises à jour qui demandent un redémarrage."
+
+[[tweak.choice]]
+key = "0-to-6"
+label = "De minuit à 6 h"
+effect = "Windows Update ne redémarre pas le PC de lui-même de 6 h à minuit."
+
+[[tweak.choice]]
+key = "3-to-9"
+label = "De 3 h à 9 h"
+effect = "Windows Update ne redémarre pas le PC de lui-même de 9 h à 3 h."
+
+[[tweak.choice]]
+key = "9-to-15"
+label = "De 9 h à 15 h"
+effect = "Windows Update ne redémarre pas le PC de lui-même de 15 h à 9 h."
+
+[[tweak.choice]]
+key = "15-to-21"
+label = "De 15 h à 21 h"
+effect = "Windows Update ne redémarre pas le PC de lui-même de 21 h à 15 h."
 
 [[tweak]]
 id = "reliability.update-ask-before-download"
@@ -52,11 +97,32 @@ effect = "L'Assistant Stockage peut supprimer certains de vos fichiers pour lib�
 key = "off"
 label = "Désactivé"
 effect = "L'Assistant Stockage ne nettoie jamais, même quand le disque est presque plein, et ne peut pas être activé dans Paramètres."
+
 [[tweak]]
-id = "reliability.storage-sense-weekly"
-title = "Exécuter l'Assistant Stockage chaque semaine"
-summary = "L'Assistant Stockage nettoie chaque semaine, et pas seulement quand le disque manque d'espace libre."
+id = "reliability.storage-sense-cadence"
+title = "Fréquence de l'Assistant Stockage"
+summary = "Détermine quand l'Assistant Stockage nettoie."
 side-effects = "Les utilisateurs ne peuvent pas modifier la fréquence de l'Assistant Stockage tant que la stratégie est définie."
+
+[[tweak.choice]]
+key = "daily"
+label = "Chaque jour"
+effect = "L'Assistant Stockage nettoie chaque jour."
+
+[[tweak.choice]]
+key = "weekly"
+label = "Chaque semaine"
+effect = "L'Assistant Stockage nettoie chaque semaine."
+
+[[tweak.choice]]
+key = "monthly"
+label = "Chaque mois"
+effect = "L'Assistant Stockage nettoie chaque mois."
+
+[[tweak.choice]]
+key = "low-space"
+label = "Quand l'espace manque"
+effect = "L'Assistant Stockage ne nettoie que quand le disque manque d'espace libre."
 
 [[tweak]]
 id = "reliability.crash-no-auto-restart"
@@ -84,9 +150,29 @@ summary = "Windows continue de télécharger les mises à jour du modèle qu'il 
 
 [[tweak]]
 id = "reliability.update-defer-feature"
-title = "Différer les mises à jour de fonctionnalités Windows de 30 jours"
-summary = "Les mises à jour majeures de fonctionnalités Windows attendent 30 jours avant d'être proposées, tandis que les mises à jour mensuelles de sécurité et de qualité continuent d'arriver à temps."
-side-effects = "Les versions majeures de Windows arrivent 30 jours après leur publication par Microsoft. Certaines nouveautés des mises à jour mensuelles restent désactivées jusqu'à la prochaine version majeure. Sans effet sur les éditions Famille."
+title = "Report des mises à jour de fonctionnalités"
+summary = "Détermine combien de temps les mises à jour majeures de fonctionnalités Windows attendent avant d'être proposées. Les mises à jour mensuelles de sécurité et de qualité continuent d'arriver à temps."
+side-effects = "Certaines nouveautés des mises à jour mensuelles restent désactivées jusqu'à la prochaine version majeure. Sans effet sur les éditions Famille."
+
+[[tweak.choice]]
+key = "30-days"
+label = "30 jours"
+effect = "Les versions majeures de Windows arrivent 30 jours après leur publication par Microsoft."
+
+[[tweak.choice]]
+key = "90-days"
+label = "90 jours"
+effect = "Les versions majeures de Windows arrivent 90 jours après leur publication par Microsoft."
+
+[[tweak.choice]]
+key = "180-days"
+label = "180 jours"
+effect = "Les versions majeures de Windows arrivent 180 jours après leur publication par Microsoft."
+
+[[tweak.choice]]
+key = "365-days"
+label = "365 jours"
+effect = "Les versions majeures de Windows arrivent 365 jours après leur publication par Microsoft."
 
 [[tweak]]
 id = "reliability.periodic-registry-backup"

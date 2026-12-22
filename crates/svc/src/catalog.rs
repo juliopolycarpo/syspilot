@@ -17,6 +17,9 @@ pub const RENAMED: &[(&str, &str)] = &[
     ("performance.core-parking-ac", "power.core-parking-ac"),
     ("performance.power-throttling", "power.power-throttling"),
     ("performance.processor-minimum-state-ac", "power.processor-minimum-state-ac"),
+    ("reliability.storage-sense-weekly", "reliability.storage-sense-cadence"),
+    ("reliability.crash-dump-automatic", "reliability.crash-dump"),
+    ("edge.tracking-prevention-strict", "edge.tracking-prevention"),
 ];
 
 /// The retired entry that turned fast startup off. The Power page's fast

@@ -38,6 +38,7 @@ key = "off"
 label = "Blocked"
 effect = "Apps work only while you use them. Notifications for mail, messages and calls may not arrive, and Microsoft says some apps, including Cortana and Search, might not work as expected."
 values = [2]
+
 [[tweak]]
 id = "performance.game-recording"
 title = "Turn off game recording and broadcasting"
@@ -75,6 +76,7 @@ key = "off"
 label = "Off"
 effect = "Windows stops updating that date, which saves some disk writes. Programs that read it, such as some backup tools, may see stale dates."
 values = [2147483649]
+
 [[tweak]]
 id = "performance.background-task-cpu-share"
 title = "Reserve less CPU time for background tasks"

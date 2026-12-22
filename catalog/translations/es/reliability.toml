@@ -1,10 +1,35 @@
 # Spanish (es) translations for catalog/tweaks/reliability.toml.
 
 [[tweak]]
-id = "reliability.crash-dump-automatic"
-title = "Guardar un volcado de memoria automático tras un error del sistema"
-summary = "Después de un error del sistema, Windows guarda un volcado de memoria automático que puedes usar para encontrar la causa."
-side-effects = "Después de cada error del sistema se escribe un archivo de volcado en el disco."
+id = "reliability.crash-dump"
+title = "Volcado de memoria tras un error del sistema"
+summary = "Decide qué guarda Windows en el disco después de un error del sistema, para encontrar la causa."
+
+[[tweak.choice]]
+key = "automatic"
+label = "Automático"
+effect = "Windows guarda un volcado de memoria automático, que contiene la memoria del propio Windows."
+
+[[tweak.choice]]
+key = "small"
+label = "Pequeño"
+effect = "Windows guarda un archivo pequeño por cada error, con lo mínimo que puede ayudar a encontrar la causa."
+
+[[tweak.choice]]
+key = "kernel"
+label = "Kernel"
+effect = "Windows guarda la memoria del propio Windows. El archivo de paginación debe ser lo bastante grande para ella."
+
+[[tweak.choice]]
+key = "complete"
+label = "Completo"
+effect = "Windows guarda todo lo que hay en la memoria, lo que puede incluir tus documentos abiertos y contraseñas. El archivo de paginación debe ser mayor que la memoria del PC."
+risk = "Quien pueda leer el archivo de volcado podrá leer lo que había en la memoria. El archivo permanece en el disco después del error."
+
+[[tweak.choice]]
+key = "none"
+label = "Ninguno"
+effect = "Windows no guarda nada, así que es más difícil encontrar la causa de un error."
 
 [[tweak]]
 id = "reliability.long-paths"
@@ -21,9 +46,29 @@ side-effects = "Las actualizaciones quedan sin terminar hasta que alguien reinic
 
 [[tweak]]
 id = "reliability.update-active-hours"
-title = "Limitar los reinicios por actualizaciones al horario entre medianoche y las 6:00"
-summary = "Windows Update no reinicia el PC por su cuenta entre las 6:00 y la medianoche, así que los reinicios por actualizaciones ocurren de noche."
-side-effects = "Las horas activas que configuraste en Configuración dejan de aplicarse. Un PC que está apagado de noche tarda más en terminar las actualizaciones que necesitan un reinicio."
+title = "Horario de los reinicios por actualizaciones"
+summary = "Decide cuándo puede Windows Update reiniciar el PC por su cuenta. Las otras 18 horas del día son horas activas, en las que no lo hace."
+side-effects = "Las horas activas que configuraste en Configuración dejan de aplicarse. Un PC que está apagado en el horario elegido tarda más en terminar las actualizaciones que necesitan un reinicio."
+
+[[tweak.choice]]
+key = "0-to-6"
+label = "De medianoche a 6:00"
+effect = "Windows Update no reinicia el PC por su cuenta de 6:00 a medianoche."
+
+[[tweak.choice]]
+key = "3-to-9"
+label = "De 3:00 a 9:00"
+effect = "Windows Update no reinicia el PC por su cuenta de 9:00 a 3:00."
+
+[[tweak.choice]]
+key = "9-to-15"
+label = "De 9:00 a 15:00"
+effect = "Windows Update no reinicia el PC por su cuenta de 15:00 a 9:00."
+
+[[tweak.choice]]
+key = "15-to-21"
+label = "De 15:00 a 21:00"
+effect = "Windows Update no reinicia el PC por su cuenta de 21:00 a 15:00."
 
 [[tweak]]
 id = "reliability.update-ask-before-download"
@@ -52,11 +97,32 @@ effect = "Sensor de almacenamiento puede eliminar algunos de tus archivos para l
 key = "off"
 label = "Desactivado"
 effect = "Sensor de almacenamiento no limpia nunca, ni con el disco casi lleno, y no se puede activar en Configuración."
+
 [[tweak]]
-id = "reliability.storage-sense-weekly"
-title = "Ejecutar Sensor de almacenamiento cada semana"
-summary = "Sensor de almacenamiento limpia cada semana, y no solo cuando queda poco espacio libre en el disco."
+id = "reliability.storage-sense-cadence"
+title = "Frecuencia de Sensor de almacenamiento"
+summary = "Decide cuándo limpia Sensor de almacenamiento."
 side-effects = "Los usuarios no pueden cambiar la frecuencia de Sensor de almacenamiento mientras la directiva esté configurada."
+
+[[tweak.choice]]
+key = "daily"
+label = "Cada día"
+effect = "Sensor de almacenamiento limpia cada día."
+
+[[tweak.choice]]
+key = "weekly"
+label = "Cada semana"
+effect = "Sensor de almacenamiento limpia cada semana."
+
+[[tweak.choice]]
+key = "monthly"
+label = "Cada mes"
+effect = "Sensor de almacenamiento limpia cada mes."
+
+[[tweak.choice]]
+key = "low-space"
+label = "Con poco espacio libre"
+effect = "Sensor de almacenamiento solo limpia cuando queda poco espacio libre en el disco."
 
 [[tweak]]
 id = "reliability.crash-no-auto-restart"
@@ -84,9 +150,29 @@ summary = "Windows sigue descargando actualizaciones del modelo que usa para pre
 
 [[tweak]]
 id = "reliability.update-defer-feature"
-title = "Aplazar las actualizaciones de funciones de Windows 30 días"
-summary = "Las grandes actualizaciones de funciones de Windows esperan 30 días antes de ofrecerse, mientras que las actualizaciones mensuales de seguridad y calidad siguen llegando a tiempo."
-side-effects = "Las versiones principales de Windows llegan 30 días después de que Microsoft las publique. Algunas funciones nuevas de las actualizaciones mensuales quedan desactivadas hasta la próxima versión principal. No tiene efecto en las ediciones Home."
+title = "Aplazamiento de las actualizaciones de funciones"
+summary = "Decide cuánto esperan las grandes actualizaciones de funciones de Windows antes de ofrecerse. Las actualizaciones mensuales de seguridad y calidad siguen llegando a tiempo."
+side-effects = "Algunas funciones nuevas de las actualizaciones mensuales quedan desactivadas hasta la próxima versión principal. No tiene efecto en las ediciones Home."
+
+[[tweak.choice]]
+key = "30-days"
+label = "30 días"
+effect = "Las versiones principales de Windows llegan 30 días después de que Microsoft las publique."
+
+[[tweak.choice]]
+key = "90-days"
+label = "90 días"
+effect = "Las versiones principales de Windows llegan 90 días después de que Microsoft las publique."
+
+[[tweak.choice]]
+key = "180-days"
+label = "180 días"
+effect = "Las versiones principales de Windows llegan 180 días después de que Microsoft las publique."
+
+[[tweak.choice]]
+key = "365-days"
+label = "365 días"
+effect = "Las versiones principales de Windows llegan 365 días después de que Microsoft las publique."
 
 [[tweak]]
 id = "reliability.periodic-registry-backup"
