@@ -23,10 +23,11 @@
 //! meter like that would mislead, so on the models whose datasheet lists
 //! package C-state power ([`idle_power_floor_watts`]) the probe watches the
 //! counter for a moment and does not offer package power when it reads below
-//! the floor.
+//! the floor. Under load such a meter can pass that check, so every sample is
+//! held to the same floor, and the first one below it ends the readings.
 
 use std::fmt::Write as _;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use syspilot_proto::sensor::{DeviceClass, SensorKind};
 
@@ -176,6 +177,22 @@ struct PowerDomain {
     label: &'static str,
     register: u32,
     meter: EnergyMeter,
+    /// The power below which the meter is not believed, where there is a
+    /// source for one ([`idle_power_floor_watts`]).
+    floor_watts: Option<f64>,
+    /// The meter read below its floor once. What it reads under load is as
+    /// wrong as that, so it reports nothing until the next probe.
+    distrusted: bool,
+}
+
+impl PowerDomain {
+    /// The power since the last reading, or `None` when there is none yet or
+    /// the meter is not to be believed.
+    fn watts(&mut self, now: Instant, counter: u64) -> Option<f64> {
+        let watts = self.meter.watts(now, counter)?;
+        self.distrusted |= self.floor_watts.is_some_and(|floor| watts < floor);
+        (!self.distrusted).then_some(watts)
+    }
 }
 
 /// Temperatures and power of one Intel processor package.
@@ -325,10 +342,19 @@ impl IntelCpuProvider {
                     // enable the domain (the DRAM domain on the reference
                     // machine), and a constant 0 W would mislead.
                     Ok(counter) if counter & COUNTER_MASK != 0 => {
-                        if register == MSR_PKG_ENERGY_STATUS
+                        let floor = (register == MSR_PKG_ENERGY_STATUS)
+                            .then(|| {
+                                package_floor(
+                                    (identity.family, identity.model),
+                                    unit_register,
+                                    msr.as_mut(),
+                                    package_cpu,
+                                )
+                            })
+                            .flatten();
+                        if let Some(floor) = &floor
                             && let Some(reason) = untrustworthy_package_meter(
-                                (identity.family, identity.model),
-                                unit_register,
+                                floor,
                                 msr.as_mut(),
                                 clock.as_ref(),
                                 package_cpu,
@@ -344,6 +370,8 @@ impl IntelCpuProvider {
                             label,
                             register,
                             meter: EnergyMeter::new(joules_per_count),
+                            floor_watts: floor.map(|floor| floor.watts),
+                            distrusted: false,
                         });
                     }
                     Ok(_) => skipped.push(format!("{name} (counter reads 0)")),
@@ -403,35 +431,53 @@ pub fn idle_power_floor_watts(family: u32, model: u32, tdp_watts: f64) -> Option
     has_idle_power_floor(family, model).then_some(tdp_watts * IDLE_POWER_FLOOR_OF_TDP)
 }
 
-/// Why the package energy counter of the processor `(family, model)` is not
-/// to be believed, or `None` when it is, or when there is no way to tell.
-///
-/// Watches the counter for [`PLAUSIBILITY_WINDOW`], starting from the
-/// `(counter, joules_per_count)` already read, and compares the average
-/// power with [`idle_power_floor_watts`].
-fn untrustworthy_package_meter(
+/// The least power a processor's package meter is believed at.
+struct PackageFloor {
+    tdp_watts: f64,
+    watts: f64,
+}
+
+/// The floor of the processor `(family, model)`, from
+/// [`idle_power_floor_watts`] and the TDP it reports, or `None` when there is
+/// no way to tell.
+fn package_floor(
     (family, model): (u32, u32),
     unit_register: Option<u64>,
     msr: &mut dyn Msr,
-    clock: &dyn Clock,
     cpu: LogicalCpu,
-    (first_counter, joules_per_count): (u64, f64),
-) -> Option<String> {
+) -> Option<PackageFloor> {
     // Skip the TDP read where there is no rule to apply it to.
     if !has_idle_power_floor(family, model) {
         return None;
     }
     let unit_register = unit_register?;
     let tdp = tdp_watts(msr.read(cpu, MSR_PKG_POWER_INFO).ok()?, unit_register);
-    let floor = idle_power_floor_watts(family, model, tdp)?;
+    let watts = idle_power_floor_watts(family, model, tdp)?;
+    Some(PackageFloor { tdp_watts: tdp, watts })
+}
 
+/// Why the package energy counter is not to be believed, or `None` when it
+/// reads at least `floor`.
+///
+/// Watches the counter for [`PLAUSIBILITY_WINDOW`], starting from the
+/// `(counter, joules_per_count)` already read, and compares the average
+/// power with the floor.
+fn untrustworthy_package_meter(
+    floor: &PackageFloor,
+    msr: &mut dyn Msr,
+    clock: &dyn Clock,
+    cpu: LogicalCpu,
+    (first_counter, joules_per_count): (u64, f64),
+) -> Option<String> {
     let mut meter = EnergyMeter::new(joules_per_count);
     meter.watts(clock.now(), first_counter);
     clock.wait(PLAUSIBILITY_WINDOW);
     let counter = msr.read(cpu, MSR_PKG_ENERGY_STATUS).ok()?;
     let watts = meter.watts(clock.now(), counter)?;
-    (watts < floor)
-        .then(|| format!("reads {watts:.2} W, below the {floor:.1} W floor for a {tdp:.0} W part"))
+    let PackageFloor { tdp_watts, watts: least } = floor;
+    (watts < *least).then(|| {
+        format!("reads {watts:.2} W, below the {least:.1} W floor for a {tdp_watts:.0} W part")
+    })
 }
 
 impl Provider for IntelCpuProvider {
@@ -507,7 +553,7 @@ impl Provider for IntelCpuProvider {
 
         for (index, domain) in self.domains.iter_mut().enumerate() {
             let watts =
-                value(first_counter + index).and_then(|&counter| domain.meter.watts(now, counter));
+                value(first_counter + index).and_then(|&counter| domain.watts(now, counter));
             out.push(watts);
         }
     }
@@ -1167,6 +1213,33 @@ mod tests {
         clock.advance(Duration::from_secs(2));
         let watts = sample(&mut provider)[4].unwrap();
         assert!((watts - 16.0).abs() < 1e-9, "{watts}");
+    }
+
+    /// Regression test for #3: the reference machine's meter read 12 W under
+    /// load, which passes the probe, and 0.8 W afterwards.
+    #[test]
+    fn a_meter_that_passed_the_probe_under_load_reports_nothing_once_it_reads_below_the_floor() {
+        const TWO_SECONDS_AT_12_W: u64 = 24 * 16_384;
+        const TWO_SECONDS_AT_0_8_W: u64 = 26_214;
+        let probed = 1_000 + 3 * 16_384; // 12 W for the window of 250 ms
+        let loaded = probed + TWO_SECONDS_AT_12_W;
+        let idle = loaded + TWO_SECONDS_AT_0_8_W;
+        let loaded_again = idle + TWO_SECONDS_AT_12_W;
+        let counters = [1_000, probed, probed, loaded, idle, loaded_again];
+        let (mut provider, clock) = provider(0x4F, metered(&counters, Some(POWER_INFO_120_W)));
+        assert!(package_power_offered(&provider));
+        let readings: Vec<_> = (0..4)
+            .map(|_| {
+                let package = sample(&mut provider)[4];
+                clock.advance(Duration::from_secs(2));
+                package
+            })
+            .collect();
+        assert_eq!(
+            readings,
+            [None, Some(12.0), None, None],
+            "(package power at the first sample, loaded, idle and loaded again)"
+        );
     }
 
     #[test]
