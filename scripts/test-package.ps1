@@ -173,8 +173,9 @@ function New-TestPackage([string] $version) {
 # The sentence `$package` refuses an older version with, for a user whose
 # regional format has the language `$language` (an LCID). Windows Installer
 # opens the package without looking at what is installed (the 1), and runs the
-# actions that pick the sentence as its sequence would.
-function Get-DowngradeRefusal([string] $package, [int] $language) {
+# actions that pick the sentence as `$sequence` would: InstallUISequence with a
+# window, InstallExecuteSequence without one.
+function Get-DowngradeRefusal([string] $package, [int] $language, [string] $sequence) {
     $call = { param($on, $name, $kind, $with) $on.GetType().InvokeMember($name, $kind, $null, $on, $with) }
     $installer = New-Object -ComObject WindowsInstaller.Installer
     $installer.UILevel = 2
@@ -184,7 +185,7 @@ function Get-DowngradeRefusal([string] $package, [int] $language) {
         & $call $session 'Property' 'SetProperty' @('UserLanguageID', "$language") | Out-Null
         $database = & $call $session 'Database' 'GetProperty' @()
         $view = & $call $database 'OpenView' 'InvokeMethod' @(
-            'SELECT `Action`, `Condition` FROM `InstallExecuteSequence` WHERE `Sequence` < 100 AND `Sequence` > 0 ORDER BY `Sequence`')
+            "SELECT ``Action``, ``Condition`` FROM ``$sequence`` WHERE ``Sequence`` < 100 AND ``Sequence`` > 0 ORDER BY ``Sequence``")
         & $call $view 'Execute' 'InvokeMethod' @() | Out-Null
         while ($record = & $call $view 'Fetch' 'InvokeMethod' @()) {
             $action = & $call $record 'StringData' 'GetProperty' @(1)
@@ -246,10 +247,12 @@ try {
     $french = "Une version plus r$([char] 0xE9)cente de $instance est d$([char] 0xE9)j$([char] 0xE0) install$([char] 0xE9)e."
     $english = "A newer version of $instance is already installed."
     foreach ($case in @(
-            @(1033, $english), @(1046, $portuguese), @(2070, $english), @(1031, $english),
+            @(1033, $english), @(1046, $portuguese), @(2070, $portuguese), @(1031, $english),
             @(1034, $spanish), @(3082, $spanish), @(2058, $spanish),
             @(1036, $french), @(3084, $french))) {
-        Assert-Same "refusal of an older package for language $($case[0])" $case[1] (Get-DowngradeRefusal $first $case[0])
+        foreach ($sequence in 'InstallUISequence', 'InstallExecuteSequence') {
+            Assert-Same "refusal of an older package for language $($case[0]) in $sequence" $case[1] (Get-DowngradeRefusal $first $case[0] $sequence)
+        }
     }
 
     # 1. What the script installer of 0.1 left: its two scripts, its own
@@ -317,8 +320,10 @@ action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', n
     # newer one.
     Invoke-Installer 'older-package' @('/i', "`"$first`"") 1603
     # Whichever language this PC has, the refusal is one of the sentences and
-    # not the name of the property that holds it.
-    $said = Select-String -LiteralPath (Join-Path $logs 'older-package.log') -SimpleMatch $english, $portuguese, $spanish, $french -Quiet
+    # not the name of the property that holds it. The log also records the
+    # property being set, so only the message itself counts.
+    $refusals = $english, $portuguese, $spanish, $french | ForEach-Object { "Product: $instance -- $_" }
+    $said = Select-String -LiteralPath (Join-Path $logs 'older-package.log') -SimpleMatch $refusals -Quiet
     Assert-Same 'older package refused with its sentence' $true ([bool] $said)
 
     # 3. Removal, again with the app open.
