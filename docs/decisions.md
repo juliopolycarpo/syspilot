@@ -3971,3 +3971,23 @@ core parking stay catalog entries, where they already are.
 **Cost.** Protocol version 32. Nothing was tried on a hybrid Intel or a Ryzen
 processor; the setting for the faster cores follows Microsoft's description of
 the classes.
+
+## 104. The installer picks its one sentence with conditions, not transforms
+
+**Decision.** The package has one language, English, and one sentence of its
+own that a person reads: that a newer version is already installed. A property
+holds it, and four actions before `LaunchConditions` set it in English,
+Portuguese (Brazil), Spanish or French from `UserLanguageID`.
+`test-package.ps1` asks a built package for each of them.
+
+**Why.** Windows Installer's own way is a package per language with a
+transform for each one, embedded or chosen by a launcher. That is a build per
+language and a signature over all of them, for a sentence. The service's
+description and the Start menu entry are already in the user's language, from
+the string tables of the executables.
+
+**Not covered.** `UserLanguageID` follows the regional format, not the display
+language, so someone who reads Windows in one language with another's formats
+gets the sentence in the second. Windows Installer has no property for the
+display language. The names in the version resources ("SysPilot service") stay
+as they are: they are names, and Task Manager shows them as such.
