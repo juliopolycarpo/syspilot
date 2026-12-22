@@ -15,8 +15,8 @@ treated as a requirement.
 | Disk writes while idle                    | none            |
 
 *Idle* means: no client connected, logging off, nothing contested, no
-`interval` trigger in the profile, and the saved state read and saved. That is
-the state the service is in almost all the time.
+`interval` trigger in the profile, no saved process rule, and the saved state
+read and saved. That is the state the service is in almost all the time.
 
 ## How the design meets it
 
@@ -42,6 +42,10 @@ the state the service is in almost all the time.
 - **Notifications instead of polling.** Drift is detected by
   `RegNotifyChangeKeyValue`. The kernel wakes the service when a watched key
   changes and at no other time.
+- **Process rules follow events.** With a rule saved, Windows tells the service
+  when a process starts or stops, and each event can wake it. There is no
+  timer: it wakes as often as the PC starts and stops programs, and not
+  otherwise (measured below).
 - **Sensors on demand, in another process.** The service never reads hardware
   itself. When a client subscribes to sensor values it starts a *sensor
   worker* (`syspilot-sensors.exe`, next to the service), asks it for a
@@ -126,6 +130,21 @@ Executable size is checked in CI.
 | 2026-12-05 | with the built-in catalog as deflated `postcard` (decision 91), on a developer machine | not measured again | | 1.46 MiB (1,525,760 bytes) |
 | 2026-12-05 | the same, with `MMAgent` wired (decision 92) | not measured again | | 1.48 MiB (1,552,384 bytes) |
 | 2026-12-05 | the same with the review's fixes, as CI builds it | not measured again | | 1.49 MiB (1,560,064 bytes) |
+
+What a kept process rule costs, measured on 2026-12-22 on a GitHub runner with
+an installed test instance (`main` at `71a75e4`), 180 seconds each. Process
+events are the starts and stops Windows reported in that time.
+
+| State | Process events | Context switches | Processor time | Private memory |
+| --- | --- | --- | --- | --- |
+| no rule | 143 | 0 | 0 ms | 1.61 MB |
+| a kept rule, its program not running | 37 | 24 | 16 ms | 1.67 MB |
+| the same, its program running | 49 | 37 | 0 ms | 1.73 MB |
+| the same, with a process started every half second | 740 | 375 | 0 ms | 1.67 MB |
+
+The switches are split about evenly between the thread that receives the events
+and the event loop. Processor time is counted in steps of about 16 ms, so 0
+means less than one step.
 
 The size depends on how it is built. The budget's measure is CI's:
 `cargo build --release --workspace --locked`, checked in the step "Check the
