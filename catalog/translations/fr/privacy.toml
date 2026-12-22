@@ -1,5 +1,8 @@
 # French (fr) translations for catalog/tweaks/privacy.toml.
 
+[section]
+"App permissions" = "Autorisations des applications"
+
 [[tweak]]
 id = "privacy.advertising-id"
 title = "Désactiver l'identifiant de publicité"
@@ -196,6 +199,90 @@ summary = "Windows cesse d'envoyer des identifiants matériels à Microsoft pour
 side-effects = "Les appareils connectés affichent des icônes et des noms génériques au lieu des métadonnées fournies par le fabricant."
 
 [[tweak]]
+id = "privacy.paint-ai"
+title = "Désactiver les fonctionnalités d'IA dans Paint"
+summary = "Paint ne propose plus Cocréateur, Image Creator ni le remplissage génératif."
+side-effects = "Sans effet sur les éditions Famille."
+
+[[tweak]]
+id = "privacy.notepad-ai"
+title = "Désactiver les fonctionnalités d'IA dans le Bloc-notes"
+summary = "Le Bloc-notes ne propose plus d'écrire, de réécrire ou de résumer du texte avec l'IA."
+
+[[tweak]]
+id = "privacy.lock-screen-notifications"
+title = "Masquer les notifications sur l'écran de verrouillage"
+summary = "Personne ne peut lire les messages, les e-mails ou les rappels des applications quand le PC est verrouillé."
+side-effects = "Les alarmes et les appels des applications n'apparaissent pas non plus sur l'écran de verrouillage. Sans effet sur les éditions Famille."
+
+[[tweak]]
+id = "privacy.settings-online-tips"
+title = "Désactiver les conseils en ligne dans Paramètres"
+summary = "Paramètres ne contacte plus Microsoft pour obtenir des conseils et de l'aide."
+
+[[tweak]]
+id = "privacy.font-streaming"
+title = "Ne plus télécharger de polices à la demande"
+summary = "Windows ne contacte plus Microsoft pour obtenir des polices absentes du PC."
+side-effects = "Le texte qui utilise une telle police s'affiche dans une autre."
+
+[[tweak]]
+id = "privacy.offline-maps"
+title = "Ne plus mettre à jour les cartes hors connexion"
+summary = "Windows ne télécharge ni ne met plus à jour les données cartographiques de lui-même."
+side-effects = "Les cartes que vous avez téléchargées pour une utilisation hors connexion deviennent obsolètes. La page Cartes hors connexion de Paramètres peut devenir indisponible."
+
+[[tweak]]
 id = "privacy.app-diagnostic-info"
 title = "Empêcher les applications de lire les diagnostics d'applications"
 summary = "Les applications du Microsoft Store ne peuvent pas lire les informations de diagnostic sur les autres applications exécutées sur ce PC."
+
+[[tweak]]
+id = "privacy.app-camera"
+title = "Bloquer l'accès des applications à la caméra"
+summary = "Les applications du Microsoft Store ne peuvent pas utiliser la caméra."
+side-effects = "La caméra et les appels vidéo de ces applications cessent de fonctionner. Dans les versions plus récentes de Windows, les applications de bureau peuvent aussi perdre l'accès à la caméra."
+
+[[tweak]]
+id = "privacy.app-microphone"
+title = "Bloquer l'accès des applications au microphone"
+summary = "Les applications du Microsoft Store ne peuvent pas utiliser le microphone."
+side-effects = "Les appels, l'enregistrement du son et la dictée de ces applications cessent de fonctionner. Dans les versions plus récentes de Windows, les applications de bureau peuvent aussi perdre l'accès au microphone."
+
+[[tweak]]
+id = "privacy.app-voice-activation"
+title = "Empêcher les applications d'écouter un mot d'activation"
+summary = "Les applications du Microsoft Store ne peuvent pas écouter un mot clé pour démarrer à la voix, même quand le PC est verrouillé."
+
+[[tweak]]
+id = "privacy.app-contacts-calendar"
+title = "Bloquer l'accès aux contacts, au calendrier et aux tâches"
+summary = "Les applications du Microsoft Store ne peuvent pas lire les contacts, le calendrier et les tâches que Windows conserve."
+side-effects = "Les applications de messagerie et de calendrier peuvent ne rien afficher."
+
+[[tweak]]
+id = "privacy.app-messages-calls"
+title = "Bloquer l'accès aux e-mails, aux messages et aux appels"
+summary = "Les applications du Microsoft Store ne peuvent pas lire ni envoyer d'e-mails et de SMS, voir l'historique des appels ou passer des appels."
+side-effects = "Mobile connecté et les applications de messagerie peuvent perdre des fonctionnalités."
+
+[[tweak]]
+id = "privacy.app-notifications"
+title = "Empêcher les applications de lire vos notifications"
+summary = "Les applications du Microsoft Store ne peuvent pas lire les notifications des autres. Elles peuvent toujours afficher les leurs."
+
+[[tweak]]
+id = "privacy.app-account-info"
+title = "Bloquer l'accès aux informations de votre compte"
+summary = "Les applications du Microsoft Store ne peuvent pas lire votre nom, votre photo et d'autres détails de votre compte Windows."
+
+[[tweak]]
+id = "privacy.app-devices"
+title = "Bloquer l'accès aux appareils connectés et à proximité"
+summary = "Les applications du Microsoft Store ne peuvent pas utiliser les appareils approuvés, que vous avez connectés ou qui sont fournis avec le PC, ni échanger de données avec des appareils sans fil à proximité."
+side-effects = "Les applications fournies avec un appareil, comme une montre ou un casque, peuvent ne plus fonctionner avec lui."
+
+[[tweak]]
+id = "privacy.app-radios"
+title = "Empêcher les applications de gérer le Bluetooth et le Wi-Fi"
+summary = "Les applications du Microsoft Store ne peuvent pas activer ou désactiver les radios comme le Bluetooth."

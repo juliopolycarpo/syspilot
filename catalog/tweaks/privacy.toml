@@ -442,13 +442,245 @@ source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-wi
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\Device Metadata', name = "PreventDeviceMetadataFromNetwork", data = { dword = 1 } }
 
 [[tweak]]
+id = "privacy.paint-ai"
+title = "Turn off AI features in Paint"
+summary = "Paint no longer offers Cocreator, Image Creator and generative fill."
+detail = '''Policies: Computer Configuration > Administrative Templates > Windows Components > Paint. Sets DisableCocreator, DisableGenerativeFill and DisableImageCreator (REG_DWORD) under HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\Paint to 1. Applies to Windows 11 22H2 from build 22621.4870 and 24H2 from build 26100.3360.'''
+level = "simple"
+category = "privacy"
+side-effects = "No effect on Home editions."
+min-build = 22621
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Microsoft\Windows\CurrentVersion\Policies\Paint', name = "DisableCocreator", data = { dword = 1 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Microsoft\Windows\CurrentVersion\Policies\Paint', name = "DisableGenerativeFill", data = { dword = 1 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Microsoft\Windows\CurrentVersion\Policies\Paint', name = "DisableImageCreator", data = { dword = 1 } }
+
+[[tweak]]
+id = "privacy.notepad-ai"
+title = "Turn off AI features in Notepad"
+summary = "Notepad no longer offers to write, rewrite or summarize text with AI."
+detail = '''Policy: DisableAIFeaturesInNotepad. Sets HKLM\SOFTWARE\Policies\WindowsNotepad\DisableAIFeatures (REG_DWORD) to 1. Microsoft gives the value as 1 and doesn't state its type. Applies to Windows 11 22H2 and later with Notepad 11.2503.16.0 or later.'''
+level = "simple"
+category = "privacy"
+min-build = 22621
+source = "https://learn.microsoft.com/windows/client-management/manage-notepad"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\WindowsNotepad', name = "DisableAIFeatures", data = { dword = 1 } }
+
+[[tweak]]
+id = "privacy.lock-screen-notifications"
+title = "Hide app notifications on the lock screen"
+summary = "Nobody can read your messages, mail or reminders from apps while the PC is locked."
+detail = '''Policy: Computer Configuration > Administrative Templates > System > Logon > Turn off app notifications on the lock screen. Sets HKLM\Software\Policies\Microsoft\Windows\System\DisableLockScreenAppNotifications (REG_DWORD) to 1 (enabled). The cited page names the value and says what enabling the policy does; Logon.admx, the policy's definition in Windows, gives 1 for enabled. Applies to Windows 10 1703 and later and Windows 11.'''
+level = "simple"
+category = "privacy"
+side-effects = "Alarms and calls from apps don't show on the lock screen either. No effect on Home editions."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowslogon#disablelockscreenappnotifications"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\System', name = "DisableLockScreenAppNotifications", data = { dword = 1 } }
+
+[[tweak]]
+id = "privacy.settings-online-tips"
+title = "Turn off online tips in Settings"
+summary = "Settings no longer contacts Microsoft for tips and help."
+detail = '''Policy: Computer Configuration > Administrative Templates > Control Panel > Allow Online Tips, disabled. Sets HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\AllowOnlineTips (REG_DWORD) to 0. Applies to Windows 10 1709 and later and Windows 11. Microsoft lists the policy for the Pro, Enterprise and Education editions.'''
+level = "simple"
+category = "privacy"
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer', name = "AllowOnlineTips", data = { dword = 0 } }
+
+[[tweak]]
+id = "privacy.font-streaming"
+title = "Stop downloading fonts on demand"
+summary = "Windows no longer contacts Microsoft to get fonts that aren't on the PC."
+detail = '''Policy: Computer Configuration > Administrative Templates > Network > Fonts > Enable Font Providers, disabled. Sets HKLM\Software\Policies\Microsoft\Windows\System\EnableFontProviders (REG_DWORD) to 0. Microsoft describes these as fonts that are included in Windows but not stored on the device. Applies to Windows 10 1607 and later and Windows 11.'''
+level = "advanced"
+category = "privacy"
+side-effects = "Text that uses such a font is shown in another one."
+reboot = "restart"
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\System', name = "EnableFontProviders", data = { dword = 0 } }
+
+[[tweak]]
+id = "privacy.offline-maps"
+title = "Stop updating offline maps"
+summary = "Windows no longer downloads or updates map data by itself."
+detail = '''Policies: Computer Configuration > Administrative Templates > Windows Components > Maps > Turn off Automatic Download and Update of Map Data, and Turn off unsolicited network traffic on the Offline Maps settings page. Sets AutoDownloadAndUpdateMapData and AllowUntriggeredNetworkTrafficOnSettingsPage (REG_DWORD) under HKLM\Software\Policies\Microsoft\Windows\Maps to 0. Applies to Windows 10 1607 and later and Windows 11.'''
+level = "advanced"
+category = "privacy"
+side-effects = "Maps you downloaded for use without a connection get out of date. The Offline maps page in Settings may be unavailable."
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Maps', name = "AutoDownloadAndUpdateMapData", data = { dword = 0 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Maps', name = "AllowUntriggeredNetworkTrafficOnSettingsPage", data = { dword = 0 } }
+
+[[tweak]]
 id = "privacy.app-diagnostic-info"
 title = "Block apps from reading app diagnostic info"
 summary = "Microsoft Store apps can't read diagnostic information about other apps running on this PC."
 detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > App Privacy > Let Windows apps get diagnostic information about other apps, set to Force Deny. Sets HKLM\Software\Policies\Microsoft\Windows\AppPrivacy\LetAppsGetDiagnosticInfo (REG_DWORD) to 2 (Force Deny).'''
 level = "advanced"
 category = "privacy"
+section = "App permissions"
 source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsGetDiagnosticInfo", data = { dword = 2 } }
+
+[[tweak]]
+id = "privacy.app-camera"
+title = "Block apps from the camera"
+summary = "Microsoft Store apps can't use the camera."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > App Privacy > Let Windows apps access the camera, set to Force Deny. Sets HKLM\Software\Policies\Microsoft\Windows\AppPrivacy\LetAppsAccessCamera (REG_DWORD) to 2 (Force Deny). The user can't change it in Settings. The policy is for Windows apps, which come from Microsoft Store. In newer versions of Windows, its definition (AppPrivacy.admx) also covers desktop apps, which it identifies by namespace. An app that is open has to be restarted. Applies to Windows 10 1607 and later and Windows 11. Microsoft lists the policy for the Pro, Enterprise and Education editions.'''
+level = "advanced"
+category = "privacy"
+section = "App permissions"
+side-effects = "Camera and video calls in those apps stop working. In newer versions of Windows, desktop apps may lose the camera too."
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsAccessCamera", data = { dword = 2 } }
+
+[[tweak]]
+id = "privacy.app-microphone"
+title = "Block apps from the microphone"
+summary = "Microsoft Store apps can't use the microphone."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > App Privacy > Let Windows apps access the microphone, set to Force Deny. Sets HKLM\Software\Policies\Microsoft\Windows\AppPrivacy\LetAppsAccessMicrophone (REG_DWORD) to 2 (Force Deny). The user can't change it in Settings. The policy is for Windows apps, which come from Microsoft Store. In newer versions of Windows, its definition (AppPrivacy.admx) also covers desktop apps, which it identifies by namespace. An app that is open has to be restarted. Applies to Windows 10 1607 and later and Windows 11. Microsoft lists the policy for the Pro, Enterprise and Education editions.'''
+level = "advanced"
+category = "privacy"
+section = "App permissions"
+side-effects = "Calls, sound recording and dictation in those apps stop working. In newer versions of Windows, desktop apps may lose the microphone too."
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsAccessMicrophone", data = { dword = 2 } }
+
+[[tweak]]
+id = "privacy.app-voice-activation"
+title = "Stop apps from listening for a wake word"
+summary = "Microsoft Store apps can't listen for a keyword to start by voice, also while the PC is locked."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > App Privacy > Let Windows apps activate with voice, and Let Windows apps activate with voice while the system is locked, set to Force Deny. Sets LetAppsActivateWithVoice and LetAppsActivateWithVoiceAboveLock (REG_DWORD) under HKLM\Software\Policies\Microsoft\Windows\AppPrivacy to 2 (Force Deny). The user can't change it in Settings. The policies are for Windows apps, which come from Microsoft Store; Microsoft doesn't say that they apply to desktop apps. Microsoft says the policies also apply to Cortana. Applies to Windows 10 1903 and later and Windows 11. Microsoft lists the policy for the Pro, Enterprise and Education editions.'''
+level = "advanced"
+category = "privacy"
+section = "App permissions"
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsActivateWithVoice", data = { dword = 2 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsActivateWithVoiceAboveLock", data = { dword = 2 } }
+
+[[tweak]]
+id = "privacy.app-contacts-calendar"
+title = "Block apps from contacts, calendar and tasks"
+summary = "Microsoft Store apps can't read the contacts, calendar and tasks Windows keeps."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > App Privacy > Let Windows apps access contacts, Let Windows apps access the calendar, and Let Windows apps access Tasks, set to Force Deny. Sets LetAppsAccessContacts, LetAppsAccessCalendar and LetAppsAccessTasks (REG_DWORD) under HKLM\Software\Policies\Microsoft\Windows\AppPrivacy to 2 (Force Deny). The user can't change it in Settings. The policies are for Windows apps, which come from Microsoft Store; Microsoft doesn't say that they apply to desktop apps. An app that is open has to be restarted. Applies to Windows 10 1703 and later and Windows 11. Microsoft lists the policy for the Pro, Enterprise and Education editions.'''
+level = "advanced"
+category = "privacy"
+section = "App permissions"
+side-effects = "Mail and calendar apps may show nothing."
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsAccessContacts", data = { dword = 2 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsAccessCalendar", data = { dword = 2 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsAccessTasks", data = { dword = 2 } }
+
+[[tweak]]
+id = "privacy.app-messages-calls"
+title = "Block apps from email, messages and calls"
+summary = "Microsoft Store apps can't read or send email and text messages, see the call history or make phone calls."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > App Privacy > Let Windows apps access email, access messaging, access call history, and make phone calls, set to Force Deny. Sets LetAppsAccessEmail, LetAppsAccessMessaging, LetAppsAccessCallHistory and LetAppsAccessPhone (REG_DWORD) under HKLM\Software\Policies\Microsoft\Windows\AppPrivacy to 2 (Force Deny). The user can't change it in Settings. The policies are for Windows apps, which come from Microsoft Store; Microsoft doesn't say that they apply to desktop apps. An app that is open has to be restarted. Applies to Windows 10 1607 and later and Windows 11. Microsoft lists the policy for the Pro, Enterprise and Education editions.'''
+level = "advanced"
+category = "privacy"
+section = "App permissions"
+side-effects = "Phone Link and mail apps may lose features."
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsAccessEmail", data = { dword = 2 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsAccessMessaging", data = { dword = 2 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsAccessCallHistory", data = { dword = 2 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsAccessPhone", data = { dword = 2 } }
+
+[[tweak]]
+id = "privacy.app-notifications"
+title = "Block apps from reading your notifications"
+summary = "Microsoft Store apps can't read the notifications of other apps. They can still show their own."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > App Privacy > Let Windows apps access notifications, set to Force Deny. Sets HKLM\Software\Policies\Microsoft\Windows\AppPrivacy\LetAppsAccessNotifications (REG_DWORD) to 2 (Force Deny). The user can't change it in Settings. The policies are for Windows apps, which come from Microsoft Store; Microsoft doesn't say that they apply to desktop apps. An app that is open has to be restarted. Applies to Windows 10 1703 and later and Windows 11. Microsoft lists the policy for the Pro, Enterprise and Education editions.'''
+level = "advanced"
+category = "privacy"
+section = "App permissions"
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsAccessNotifications", data = { dword = 2 } }
+
+[[tweak]]
+id = "privacy.app-account-info"
+title = "Block apps from your account information"
+summary = "Microsoft Store apps can't read your name, picture and other account details from Windows."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > App Privacy > Let Windows apps access account information, set to Force Deny. Sets HKLM\Software\Policies\Microsoft\Windows\AppPrivacy\LetAppsAccessAccountInfo (REG_DWORD) to 2 (Force Deny). The user can't change it in Settings. The policies are for Windows apps, which come from Microsoft Store; Microsoft doesn't say that they apply to desktop apps. An app that is open has to be restarted. Applies to Windows 10 1607 and later and Windows 11. Microsoft lists the policy for the Pro, Enterprise and Education editions.'''
+level = "advanced"
+category = "privacy"
+section = "App permissions"
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsAccessAccountInfo", data = { dword = 2 } }
+
+[[tweak]]
+id = "privacy.app-devices"
+title = "Block apps from connected and nearby devices"
+summary = "Microsoft Store apps can't use trusted devices, which you connected or came with the PC, or exchange data with wireless devices nearby."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > App Privacy > Let Windows apps access trusted devices, and Let Windows apps communicate with unpaired devices, set to Force Deny. Sets LetAppsAccessTrustedDevices and LetAppsSyncWithDevices (REG_DWORD) under HKLM\Software\Policies\Microsoft\Windows\AppPrivacy to 2 (Force Deny). The user can't change it in Settings. The policies are for Windows apps, which come from Microsoft Store; Microsoft doesn't say that they apply to desktop apps. An app that is open has to be restarted. Applies to Windows 10 1607 and later and Windows 11. Microsoft lists the policy for the Pro, Enterprise and Education editions.'''
+level = "advanced"
+category = "privacy"
+section = "App permissions"
+side-effects = "Apps that come with a device, such as a watch or a headset, may stop working with it."
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsAccessTrustedDevices", data = { dword = 2 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsSyncWithDevices", data = { dword = 2 } }
+
+[[tweak]]
+id = "privacy.app-radios"
+title = "Stop apps from switching Bluetooth and Wi-Fi"
+summary = "Microsoft Store apps can't turn radios such as Bluetooth on or off."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > App Privacy > Let Windows apps control radios, set to Force Deny. Sets HKLM\Software\Policies\Microsoft\Windows\AppPrivacy\LetAppsAccessRadios (REG_DWORD) to 2 (Force Deny). The user can't change it in Settings. The policies are for Windows apps, which come from Microsoft Store; Microsoft doesn't say that they apply to desktop apps. An app that is open has to be restarted. Applies to Windows 10 1607 and later and Windows 11. Microsoft lists the policy for the Pro, Enterprise and Education editions.'''
+level = "advanced"
+category = "privacy"
+section = "App permissions"
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppPrivacy', name = "LetAppsAccessRadios", data = { dword = 2 } }
