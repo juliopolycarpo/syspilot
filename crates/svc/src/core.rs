@@ -864,10 +864,11 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                 profile.choices.insert(id.clone(), key.to_owned());
             }
         }
+        let clashing = self.clashes_in(&profile);
         for TweakChange { id, .. } in changes {
             let refused = if profile.enabled.contains(id) {
                 requirement_refusal(&self.catalog, &profile, id)
-                    .or_else(|| self.clash_involving(&profile, id))
+                    .or_else(|| clash_involving(&clashing, id))
             } else {
                 None
             };
@@ -890,28 +891,16 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             None => profile.custom.push(custom),
         }
         // A custom action that is off sets nothing, so it clashes with nothing.
-        if enabled && let Some(refused) = self.clash_involving(&profile, &id) {
+        if enabled && let Some(refused) = clash_involving(&self.clashes_in(&profile), &id) {
             return refused;
         }
         self.commit(profile, effects)
     }
 
-    /// The refusal for `profile` if the entry `id` in it sets a value that
-    /// another entry that is on sets to other data. Only the entries the
-    /// change is about count: a pair the stored profile already holds, which
-    /// the enforcer sets aside, doesn't stop an unrelated change.
-    fn clash_involving(&self, profile: &Profile, id: &str) -> Option<Response> {
-        let claimants = claimants_of(&self.catalog, profile, self.os_build);
-        clashes(&claimants).into_iter().find_map(|clash| {
-            let subject_first = if clash.first_id == id {
-                true
-            } else if clash.second_id == id {
-                false
-            } else {
-                return None;
-            };
-            Some(error(ErrorCode::Invalid, clash_reason(clash, subject_first)))
-        })
+    /// The pairs of entries that `profile` has on and that set one value to
+    /// different data.
+    fn clashes_in(&self, profile: &Profile) -> Vec<Clash> {
+        clashes(&claimants_of(&self.catalog, profile, self.os_build))
     }
 
     fn remove_custom(&mut self, id: &str, effects: &mut Effects) -> Response {
@@ -1160,6 +1149,16 @@ fn claimants_of<'a>(
         actions: Cow::Borrowed(std::slice::from_ref(&custom.action)),
     });
     tweaks.chain(customs).collect()
+}
+
+/// The refusal for a change to the entry `id` if it is in one of `clashing`.
+/// Only the entries the change is about count: a pair the stored profile
+/// already holds, which the enforcer sets aside, doesn't stop an unrelated
+/// change.
+fn clash_involving(clashing: &[Clash], id: &str) -> Option<Response> {
+    let clash = clashing.iter().find(|clash| clash.first_id == id || clash.second_id == id)?;
+    let subject_first = clash.first_id == id;
+    Some(error(ErrorCode::Invalid, clash_reason(clash.clone(), subject_first)))
 }
 
 fn entry_names(tweaks: &[&Tweak]) -> Vec<EntryName> {

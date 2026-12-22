@@ -738,9 +738,6 @@ impl Enforcer {
             changed |= reconciled;
             late = found;
         }
-        // A power plan can be deleted at any time, and its units would only
-        // fail from then on.
-        changed |= self.forget_deleted_plans();
         // A plan made outside SysPilot, in Control Panel or with powercfg,
         // has no unit until one is applied. A change under the plans key,
         // a wake and "Apply again" each give it one, so that it gets the
@@ -752,6 +749,13 @@ impl Enforcer {
             }),
             TriggerEvent::Boot | TriggerEvent::Logon { .. } | TriggerEvent::Timer => false,
         };
+        // A power plan can be deleted at any time, and its units would only
+        // fail from then on. A change elsewhere doesn't look for that: the
+        // deletion is a change under the plans key. Boot and sign-in look
+        // when they reconcile.
+        if plans_may_be_new || matches!(event, TriggerEvent::Timer) {
+            changed |= self.forget_deleted_plans();
+        }
         if plans_may_be_new {
             changed |= self.apply_missing(true);
         }
@@ -3752,6 +3756,24 @@ mod tests {
 
     /// Regression test for #606: a plan that went away between the listing and
     /// the read left a Failed line for every power tweak.
+    #[test]
+    fn a_change_that_is_not_about_the_plans_does_not_list_them() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        let plans = fixture.plans_watch();
+        let elsewhere = WatchSpec { key: r"SOFTWARE\SysPilot-Test".into(), ..plans.clone() };
+        let mut listings = |event: TriggerEvent| {
+            let before = fixture.fake.power.listings();
+            fixture.enforcer.trigger(&event);
+            fixture.fake.power.listings() - before
+        };
+        assert_eq!(listings(TriggerEvent::Change(elsewhere)), 0, "(change elsewhere): listings");
+        assert!(
+            listings(TriggerEvent::Change(plans)) > 0,
+            "(change under the plans key): expected the plans listed"
+        );
+    }
+
     #[test]
     fn a_plan_deleted_after_it_was_listed_leaves_no_failure() {
         let mut fixture = PowerFixture::new();
