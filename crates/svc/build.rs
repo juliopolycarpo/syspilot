@@ -23,7 +23,6 @@ const CATALOG_FILES: &[&str] = &[
 const BEST_COMPRESSION: u8 = 10;
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
     syspilot_resource::embed("SysPilot service", "syspilot-svc", Some("assets/strings.rc"));
     pack_catalog();
 }

@@ -13,9 +13,10 @@
 //! program, and a test build compiles no resource compiler glue.
 
 mod read;
+// Without the feature only the tests of this crate build it.
+#[cfg(any(feature = "write", test))]
 mod write;
 
 pub use read::{assert_version_resource, resource_string, version_string};
 #[cfg(feature = "write")]
 pub use write::embed;
-pub use write::script;
