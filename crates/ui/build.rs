@@ -14,7 +14,6 @@ fn profile_directory(out_dir: &Path) -> Option<&Path> {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets");
     windows_reactor_setup::as_self_contained();
 

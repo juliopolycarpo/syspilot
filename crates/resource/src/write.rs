@@ -16,12 +16,17 @@ const TEMPLATE: &str = include_str!("../assets/version.rc");
 ///
 /// Call it from a build script, which cargo runs in the package's folder and
 /// with the `CARGO_PKG_VERSION` and `OUT_DIR` variables set. A failure ends
-/// the build with a message that names the value.
+/// the build with a message that names the value. It tells cargo to run the
+/// build script again when `build.rs` or `extra_script` changes, so a build
+/// script names only the other files it reads.
 ///
 /// Only with the `write` feature, which a build script's dependency on this
 /// crate turns on: it brings in `embed-resource`, which a test has no use for.
 #[cfg(feature = "write")]
 pub fn embed(description: &str, binary: &str, extra_script: Option<&str>) {
+    // Without a `rerun-if-changed` line cargo runs a build script again after
+    // a change to any file of the package.
+    println!("cargo:rerun-if-changed=build.rs");
     let version = std::env::var("CARGO_PKG_VERSION")
         .expect("(CARGO_PKG_VERSION): expected cargo to set it for the build script");
     let out_dir = std::path::PathBuf::from(
@@ -63,7 +68,7 @@ pub fn embed(description: &str, binary: &str, extra_script: Option<&str>) {
 /// such as `0.4.0`: the installer's ProductVersion must be numeric and SysPilot
 /// has no pre-releases, so a `-rc.1` or `+build` suffix is refused. The
 /// numeric form for FILEVERSION has the three numbers and a zero.
-pub fn script(description: &str, binary: &str, version: &str) -> Result<String, String> {
+fn script(description: &str, binary: &str, version: &str) -> Result<String, String> {
     for (what, value) in [("description", description), ("binary", binary), ("version", version)] {
         // Both would end or escape the string they are written into.
         if value.is_empty() || value.contains(['"', '\\']) {
@@ -106,13 +111,6 @@ fn version_numbers(version: &str) -> Result<String, String> {
 
 /// The line that pulls another script into the generated one. The path has
 /// forward slashes: a backslash starts an escape in a resource script.
-#[cfg_attr(
-    not(any(feature = "write", test)),
-    expect(
-        dead_code,
-        reason = "only `embed` calls it, and that needs the `write` feature; its test builds without it"
-    )
-)]
 fn include_line(script: &Path) -> String {
     format!("\n#include \"{}\"\n", script.display().to_string().replace('\\', "/"))
 }

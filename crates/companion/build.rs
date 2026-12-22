@@ -3,7 +3,6 @@
 //! and a version resource naming it for the taskbar.
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets");
     println!("cargo:rerun-if-changed=../ui/assets/syspilot.ico");
 
