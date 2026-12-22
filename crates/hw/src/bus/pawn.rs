@@ -412,7 +412,6 @@ pub struct PawnSuperIo {
     bank_select_armed: Option<u16>,
 }
 
-/// Index of the Nuvoton bank-select register in the hardware monitor.
 /// Logical-device-select configuration register.
 const LOGICAL_DEVICE_SELECT_REGISTER: u64 = 0x07;
 /// ITE leaves configuration mode by writing this value to register `0x02`.
