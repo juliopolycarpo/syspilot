@@ -201,8 +201,8 @@ const DEVICES: [(&str, DeviceClass); 6] = [
 
 const WAVES: [Wave; 25] = [
     wave(0, "cpu0.load", "Total", SensorKind::Load, false, (18.0, 14.0, 23.0)),
-    wave(0, "cpu0.package.temp", "Package", SensorKind::Temperature, true, (52.0, 9.0, 31.0)),
-    wave(0, "cpu0.package.power", "Package power", SensorKind::Power, true, (38.0, 22.0, 23.0)),
+    wave(0, "cpu.package.temp", "Package", SensorKind::Temperature, true, (52.0, 9.0, 31.0)),
+    wave(0, "cpu.package.power", "Package power", SensorKind::Power, true, (38.0, 22.0, 23.0)),
     wave(0, "cpu0.frequency", "Clock", SensorKind::Frequency, false, (4300.0, 600.0, 17.0)),
     wave(0, "cpu0.core0.temp", "Core 1", SensorKind::Temperature, true, (50.0, 10.0, 19.0)),
     wave(0, "cpu0.core1.temp", "Core 2", SensorKind::Temperature, true, (49.0, 8.0, 27.0)),
@@ -615,13 +615,13 @@ fn fans(scenario: Scenario) -> FanStatus {
                 availability: FanAvailability::Controllable,
                 board: board.into(),
                 channels: vec![
-                    following(fan_channel(1, "CPU fan", &cpu_curve, &["cpu0.package.temp"]), 46),
+                    following(fan_channel(1, "CPU fan", &cpu_curve, &["cpu.package.temp"]), 46),
                     following(
                         fan_channel(
                             2,
                             "Rear fan",
                             &case_curve,
-                            &["board.temp1", "cpu0.package.temp"],
+                            &["board.temp1", "cpu.package.temp"],
                         ),
                         42,
                     ),
@@ -641,7 +641,7 @@ fn fans(scenario: Scenario) -> FanStatus {
             // As the board catalog lists them: curves on the first two, none
             // on the third. Nothing is followed.
             channels: vec![
-                fan_channel(1, "Fan 1 (unverified)", &cpu_curve, &["cpu0.package.temp"]),
+                fan_channel(1, "Fan 1 (unverified)", &cpu_curve, &["cpu.package.temp"]),
                 fan_channel(2, "Fan 2 (unverified)", &case_curve, &["board.temp1"]),
                 fan_channel(3, "Fan 3 (unverified)", &[], &[]),
             ],

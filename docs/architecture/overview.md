@@ -101,8 +101,11 @@ sensor providers when someone needs values and tells subscribers what changed.
 %ProgramData%\SysPilot\
   profile.toml          what is enabled, custom actions, logging, tuning and
                         power settings
+  profile.rejected.toml a copy of a profile.toml that couldn't be used
   state\applied.toml    snapshots of every value before it was changed
+  state\applied.rejected.toml  a copy of one that couldn't be used
   state\history.toml    recent enforcement events
+  state\process-rules.state  the process rules and what they changed
   state\tuning-applying present from before tuning values are set until the
                         machine has run with them for a minute
   state\tuning-told.toml  the failure and the give-up of a tuned card last

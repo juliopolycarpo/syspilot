@@ -20,39 +20,8 @@ The first frame on a connection must be `Hello { protocol }`. The service
 answers `Hello(Welcome { protocol, version, elevated })`, or
 `Error(ProtocolMismatch)` if the versions differ. `PROTOCOL_VERSION` is bumped
 whenever a message changes shape; there is no negotiation, the app and the
-service are released together. Version 2 added `ServiceStatus.fans`; version 3
-added `Profile.updates`, `ServiceStatus.update` and the three update requests;
-version 4 added `Profile.tuning`, `ServiceStatus.tuning` and the three tuning
-requests; version 5 added `Profile.power`, `ServiceStatus.power`, the `power`
-catalog category and the two power requests; version 6 added the `edge`
-catalog category and `Tweak.section`; version 7 added `Profile.region`,
-`ServiceStatus.region`, the `region` catalog category and the `ChangeRegion`
-and `ApplyRegion` requests; version 8 added the tuning state `HeldMoved`;
-version 9 made `ActionState::NotApplicable` carry an `Inapplicable` reason
-that the app words in its own language, instead of English text; version 10 made
-`NotEnforceable` carry a `SystemError` and `Failed` a `Failure`, for the same
-reason; version 11 made `RegionStatus.problems` a list of `RegionProblem`s and
-`ClockStatus.problem` a `JobFailure`; version 12 made `PowerStatus.problems` a
-list of `PowerProblem`s; version 13 answers a refused request with
-`Refused(Refusal)`, its reason as data, and keeps `Error` for the connection;
-version 14 made `UpdateState::Failed` carry an `UpdateFailure`; version 15
-made `ServiceStatus.problems` a list of `StatusProblem`; version 16 gave
-each `Feature` a `FeatureProblem` and `FanAvailability::ReadOnly` a
-`FanReadOnly` reason; version 17 added `RefusalReason::TuningValues`; version 18 gave
-`HistoryEvent` a `HistoryNote`; version 19 added the power settings'
-notes; version 20 the time and language settings' notes;
-version 21 the tuning notes. Version 22 made a fan channel's
-problem a `FanProblem`. Version 23 added memory management (`MMAgent`)
-settings, status, requests and history notes; version 24 the
-`MmAgentProblem::Unsupported` problem. Version 25 gave a catalog entry
-`requires`, the IDs of the entries it does nothing without. Version 26
-added `SetTweaks`, the `Requires` and `RequiredBy` refusals and
-`Inapplicable::RequirementOff`. Version 27 adds `ProcessRules` and
-`ChangeProcess` and the `ProcessRules` reply. Version 28 adds `keep` to each saved
-rule and the paused process identities to the report. Version 29 sends the
-catalog without its descriptions. Version 30 gives a catalog entry its
-choices, adds `ChangeTweaks` and `Inapplicable::ChoiceMissing`, and reports
-the choice kept in `EntryStatus.choice`; the profile gains `choices`.
+service are released together. [Decisions](decisions.md) names the version a
+change came with where the change was a design choice.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first
@@ -178,13 +147,15 @@ The profile and the history are privileged to read, not only to write: custom
 actions can contain command lines, and the history shows what changed on the
 machine.
 
-A history line's `id` is the tweak or custom action it is about, or one of three
+A history line's `id` is the tweak or custom action it is about, or one of these
 reserved forms for what a part of the service did on its own:
 
 - `power` for the power settings: switching plans with the power source,
   putting settings back, holding them back.
 - `region` for the time and language settings: putting settings back, holding
   them back, syncing the clock.
+- `mmagent` for the memory management settings: putting settings back, holding
+  them back.
 - `tuning:<device key>` for the tuning of one device (`tuning:gpu.amd-699f.bus-3`,
   keys as in `TuningDevice.key`): setting values again after a restart, a
   wake, a sign-in or a change by something else, giving up when something
@@ -321,7 +292,7 @@ either way. The app sends it with every reload while its Tuning page is open;
 | `hardware`     | Whether it has a battery, a lid, a power button and a sleep button, and whether its processor has two kinds of cores. The app hides settings for what is not there. |
 | `hibernation`, `fast_startup` | Whether each is on, or `None` when the service could not read it. `None` is not off: the app shows "Unknown" in place of the switch and says it couldn't be read, and `syspilot-svc status` prints `unknown`. `fast_startup` is Windows' own value, which it keeps while hibernation is off, so a reader treats it as off then. |
 | `held_back`    | The kept settings stopped being put back because something else keeps changing them. |
-| `problem`      | Why something could not be read or applied, in words, one line for each failure: first why the plan for the power source was not switched on, then what the last attempt to keep the settings could not put back (as `"Turn off the screen after" couldn't be put back in plan "Balanced": …`), then each read that failed (a plan setting last, as `The "Turn off the screen after" setting of "Balanced" couldn't be read: …`). A setting a plan doesn't have is no failure. The plan, hibernation and fast startup are always named; only plan settings, the kept ones that could not be put back and the ones that could not be read, are named up to three and the rest counted (`And 5 more power settings couldn't be read`; a single failure over three is named, not counted); a sentence that comes up twice is told once. |
+| `problems`     | Why something could not be read or applied, a list of `PowerProblem`: first why the plan for the power source was not switched on, then what the last attempt to keep the settings could not put back, then each read that failed. A setting a plan doesn't have is no failure. The app and the command line word each one. |
 
 `ChangePower` carries one `PowerChange`, done at once:
 
@@ -351,7 +322,7 @@ change.
 | `user`           | The asking user's language settings, a `UserRegionStatus`; `None` when the service doesn't know who asks or that user isn't signed in. |
 | `clock`          | A `ClockStatus`: `syncing` (a sync is under way or waiting to be tried again), `synced_unix` (when the last one worked, `None` since the service started) and `problem` (why the last one didn't work). |
 | `held_back`      | The kept settings stopped being put back because something else keeps changing them. |
-| `problem`        | What went wrong reading or keeping the settings, if it is still so.   |
+| `problems`       | What went wrong reading or keeping the settings, if it is still so: a list of `RegionProblem`. |
 
 `UserRegionStatus` holds `languages` (preferred first, each with its
 keyboards), `default_keyboard`, `display_language` (`None` follows the language

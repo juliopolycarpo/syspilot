@@ -392,7 +392,7 @@ pub const SENSOR_STACKED_COLUMN: f64 = 130.0;
 pub const SENSOR_HIDE_COLUMN: f64 = 44.0;
 
 /// The least width the name of a reading gets in a Sensors row laid out in one
-/// line. Its key, such as `cpu0.package.power`, is one word of 111 px, which
+/// line. Its key, such as `cpu.package.power`, is one word of 111 px, which
 /// the row breaks by letter when the column is narrower; the rest is room for
 /// a longer one.
 pub const SENSOR_NAME_MIN: f64 = 160.0;

@@ -3754,8 +3754,6 @@ mod tests {
         );
     }
 
-    /// Regression test for #606: a plan that went away between the listing and
-    /// the read left a Failed line for every power tweak.
     #[test]
     fn a_change_that_is_not_about_the_plans_does_not_list_them() {
         let mut fixture = PowerFixture::new();
@@ -3774,6 +3772,8 @@ mod tests {
         );
     }
 
+    /// Regression test for #606: a plan that went away between the listing and
+    /// the read left a Failed line for every power tweak.
     #[test]
     fn a_plan_deleted_after_it_was_listed_leaves_no_failure() {
         let mut fixture = PowerFixture::new();
