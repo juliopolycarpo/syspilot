@@ -94,5 +94,17 @@ opt-level = "z"
 [profile.release.package.serde_core]
 opt-level = "z"
 
+[profile.release.package.serde]
+opt-level = "z"
+
+[profile.release.package.postcard]
+opt-level = "z"
+
+[profile.release.package.toml_writer]
+opt-level = "z"
+
+[profile.release.package.toml_datetime]
+opt-level = "z"
+
 [profile.dev]
 debug = "line-tables-only"

@@ -3825,18 +3825,22 @@ do not qualify this event-driven implementation or establish daily
 wake-ups. The host regression checks that the throttle leaves the wait
 unchanged and only a process event consumes an eligible check.
 
-## 99. Build serde_core for size in release
+## 99. Build the serialization crates for size in release
 
 The process restoration and event checks put the service over the
 1,572,864-byte limit. On Windows x64 with Rust 1.100.0, the locked
 standalone release build at `dd44392` measured 1,574,400 bytes.
 Setting only `serde_core` to `opt-level = "z"` reduced it to 1,565,696.
 Adding the same override for `serde`, `postcard`, `toml_writer` and
-`toml_datetime` together produced 1,561,088. The single override fits
-the budget and keeps those four packages at their defaults.
+`toml_datetime` together produced 1,561,088. The single override fit
+the budget, so those four packages kept their defaults.
+
+The four followed on 2026-12-21, when CI's build of `6d15e8f` left 3,072 bytes
+and the next catalog entries and power settings needed more. The standalone
+release build of `c344fe1` goes from 1,573,888 bytes to 1,564,672 with them.
 
 This revisits decision 26 with the current compiler and dependencies.
-The package override affects all release binaries that use serde_core.
+The package overrides affect all release binaries that use these crates.
 Serialization throughput may change. These measurements cover executable
 size only.
 
