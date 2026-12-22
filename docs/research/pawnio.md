@@ -365,25 +365,27 @@ NCT6779D and later:
 8. Voltage step per count, from `adc_lsb` in the Linux `it87` driver (mainline
    `drivers/hwmon/it87.c`, and Frank Crawford's out-of-tree `it87`): 12 mV
    (`FEAT_12MV_ADC`), 10.9 mV (`FEAT_10_9MV_ADC`), 11 mV (`FEAT_11MV_ADC`) or
-   16 mV without one. Mainline has no IT8625E, IT8655E, IT8665E, IT8686E,
-   IT8688E or IT8696E, so for those the out-of-tree driver alone backs the
-   value. The IT8613E is 11 mV in both drivers; LibreHardwareMonitor says
+   16 mV without one. Mainline has no IT8625E, IT8655E, IT8665E, IT8688E or
+   IT8696E, so for those the out-of-tree driver alone backs the value. The IT8613E is 11 mV in both drivers; LibreHardwareMonitor says
    12 mV. The IT8790E (12 mV mainline, 10.9 mV out-of-tree), IT8792E and
    IT87952E (10.9 mV mainline, 11 mV out-of-tree) are disputed and kept as they
    were. With a scaling feature the driver doubles inputs 7 (VSB) and 8 (Vbat),
    which the chip feeds through an internal divider (the converter's full
    scale, 3.06 V at 12 mV, is below a 3.3 V rail). It doubles input 9 too on
    a chip with `FEAT_AVCC3` (`it87_find` marks it internal: the IT8603E,
-   IT8613E, IT8622E and IT8689E), and input 3 when bit 0 of configuration
-   register `0x2C` of the GPIO device says AVCC is routed to it (the IT8620E
+   IT8613E, IT8622E, IT8686E and IT8689E), and input 3 when bit 0 of
+   configuration register `0x2C` of the GPIO device says AVCC is routed to it.
+   On the IT8686E that bit is about input 9, which is skipped without it. For
+   input 3 the bit counts on these chips (the IT8620E
    and IT8628E have their own branch for it; the IT8721F, IT8728F, IT8771E,
    IT8772E, IT8792E and IT87952E take the same bit in the shared branch).
    No other input is doubled: inputs 7 and 8 are marked internal by feature
    and chip type alone, not by a register.
    SysPilot doubles 7 and 8 on the chips the drivers scale, except the
    IT8790E, whose step is disputed, and the IT8631E and IT8638E, which neither
-   driver has (#226). It doubles 9 on the IT8613E and IT8689E, and 3 on the
-   IT8620E, IT8628E, IT8721F, IT8728F, IT8771E, IT8772E, IT8792E and IT87952E
+   driver has (#226). It doubles 9 on the IT8613E and IT8689E, and on the
+   IT8686E when detection reads that bit set (it hides 9 there otherwise). It
+   doubles 3 on the IT8620E, IT8628E, IT8721F, IT8728F, IT8771E, IT8772E, IT8792E and IT87952E
    when detection reads that bit set (a read of the GPIO device inside the
    configuration-mode guard). It leaves 3 as the converter reports it on the
    other chips (the IT8613E and IT8689E have no such bit in mainline, the

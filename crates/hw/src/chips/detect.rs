@@ -106,11 +106,11 @@ pub enum Detected {
         version: u8,
         /// Base of the monitor's index/data ports.
         base: u16,
-        /// Whether the pin-selection register routes AVCC to voltage input 3,
+        /// Whether the pin-selection register routes AVCC to a voltage input,
         /// which then reads double. Read only on the chips that have the
         /// register's meaning checked ([`it87xx::Chip::reads_avcc_pin_select`]);
         /// `false` on the rest.
-        avcc_on_vin3: bool,
+        avcc_routed: bool,
     },
     /// A chip that answered but cannot be read.
     Unsupported {
@@ -329,9 +329,9 @@ fn scan_ite(io: &mut dyn SuperIo, slot: SuperIoSlot) -> Result<Option<Detected>,
     let version = mode.config_read(it87xx::VERSION_REGISTER)? & 0x0F;
     // Read only, like the rest of the scan. Selecting the GPIO device moves the
     // selection off the monitor, which nothing below needs.
-    let avcc_on_vin3 = if chip.reads_avcc_pin_select() {
+    let avcc_routed = if chip.reads_avcc_pin_select() {
         mode.select_logical_device(it87xx::GPIO_LOGICAL_DEVICE)?;
-        it87xx::avcc_is_on_vin3(mode.config_read(it87xx::PIN_SELECT_REGISTER)?)
+        it87xx::avcc_is_routed(mode.config_read(it87xx::PIN_SELECT_REGISTER)?)
     } else {
         false
     };
@@ -348,7 +348,7 @@ fn scan_ite(io: &mut dyn SuperIo, slot: SuperIoSlot) -> Result<Option<Detected>,
     }
     match it87xx::verify(io, base, chip)? {
         it87xx::Verification::Verified => {
-            Ok(Some(Detected::Ite { slot, chip, version, base, avcc_on_vin3 }))
+            Ok(Some(Detected::Ite { slot, chip, version, base, avcc_routed }))
         }
         it87xx::Verification::Rejected(reason) => Ok(Some(unsupported(reason))),
     }
@@ -480,6 +480,7 @@ mod tests {
     fn an_ite_chip_is_found_after_the_nuvoton_unlock_gets_no_answer() {
         let mut fixture = Fixture::new();
         ite_slot(&mut fixture, PRIMARY, 0x8686, 0x0290, 0x90, 0x1B);
+        set_config(&mut fixture, PRIMARY, 0x07, 0x2C, 0x00);
         empty_slot(&mut fixture, SECONDARY);
         let (detection, writes) = run(fixture);
         assert_eq!(
@@ -489,7 +490,7 @@ mod tests {
                 chip: it87xx::Chip::It8686E,
                 version: 5,
                 base: 0x0290,
-                avcc_on_vin3: false,
+                avcc_routed: false,
             }]
         );
         assert!(writes.contains(&SuperIoWrite::Exit(Unlock::Ite)), "{writes:?}");
@@ -515,10 +516,17 @@ mod tests {
             })
             .collect();
         let avcc = match detection.chips.first() {
-            Some(Detected::Ite { avcc_on_vin3, .. }) => Some(*avcc_on_vin3),
+            Some(Detected::Ite { avcc_routed, .. }) => Some(*avcc_routed),
             _ => None,
         };
         (avcc, devices)
+    }
+
+    /// On the IT8686E the bit is about input 9.
+    #[test]
+    fn an_it8686e_reports_whether_its_pin_select_bit_routes_avcc() {
+        assert_eq!(ite_pin_select(0x8686, 0x01), (Some(true), vec![0x04, 0x07]));
+        assert_eq!(ite_pin_select(0x8686, 0xFE), (Some(false), vec![0x04, 0x07]));
     }
 
     #[test]
@@ -551,9 +559,9 @@ mod tests {
     #[test]
     fn a_chip_whose_pin_select_bit_is_not_checked_is_not_asked() {
         // These select the monitor and nothing else, whatever the register holds: the
-        // IT8686E is out-of-tree only, the IT8613E and IT8689E have no such bit in
+        // IT8688E is out-of-tree only, the IT8613E and IT8689E have no such bit in
         // mainline, and the IT8790E is left unscaled.
-        for id in [0x8686, 0x8613, 0x8689, 0x8790] {
+        for id in [0x8688, 0x8613, 0x8689, 0x8790] {
             assert_eq!(
                 ite_pin_select(id, 0x01),
                 (Some(false), vec![0x04]),
@@ -732,6 +740,7 @@ mod tests {
     fn an_ite_monitor_with_a_foreign_vendor_id_is_rejected() {
         let mut fixture = Fixture::new();
         ite_slot(&mut fixture, PRIMARY, 0x8686, 0x0290, 0x23, 0x1B);
+        set_config(&mut fixture, PRIMARY, 0x07, 0x2C, 0x00);
         empty_slot(&mut fixture, SECONDARY);
         let (detection, _) = run(fixture);
         let [Detected::Unsupported { reason, .. }] = detection.chips.as_slice() else {

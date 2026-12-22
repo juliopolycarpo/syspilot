@@ -74,8 +74,9 @@ const AVCC_VIN3_INPUT: u16 = 1 << 3;
 pub const GPIO_LOGICAL_DEVICE: u8 = 0x07;
 /// Super I/O configuration register "pin selection 2" (`IT87_SIO_PINX2_REG`).
 pub const PIN_SELECT_REGISTER: u8 = 0x2C;
-/// Bit of [`PIN_SELECT_REGISTER`] that puts AVCC on voltage input 3.
-const PIN_SELECT_AVCC_ON_VIN3: u8 = 0x01;
+/// Bit of [`PIN_SELECT_REGISTER`] that routes AVCC to a voltage input: input 9
+/// on the IT8686E, input 3 on the other chips that have the bit.
+const PIN_SELECT_AVCC: u8 = 0x01;
 
 /// The chips this module knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -232,10 +233,15 @@ impl Chip {
         self.spec_with(false)
     }
 
-    /// The spec of the chip when [`PIN_SELECT_REGISTER`] does (`avcc_on_vin3`)
-    /// or does not put AVCC on voltage input 3.
-    fn spec_with(self, avcc_on_vin3: bool) -> Spec {
-        Spec { doubled_inputs: self.doubled_inputs(avcc_on_vin3), ..self.base_spec() }
+    /// The spec of the chip when [`PIN_SELECT_REGISTER`] does (`avcc_routed`)
+    /// or does not route AVCC to a voltage input. Without it the IT8686E has no
+    /// input 9: both Linux drivers skip it.
+    fn spec_with(self, avcc_routed: bool) -> Spec {
+        let mut spec = self.base_spec();
+        if self == Self::It8686E && !avcc_routed {
+            spec.voltages = 9;
+        }
+        Spec { doubled_inputs: self.doubled_inputs(avcc_routed), ..spec }
     }
 
     /// Whether detection has to read [`PIN_SELECT_REGISTER`]: the chips for
@@ -243,7 +249,8 @@ impl Chip {
     /// when its bit 0 is set, and whose converter the driver scales. The IT8620E
     /// and IT8628E have a branch of their own; the IT8721F, IT8728F, IT8771E,
     /// IT8772E, IT8792E and IT87952E fall to the shared branch, which reads
-    /// the same register of the same GPIO device. Left out: the chips without
+    /// the same register of the same GPIO device. On the IT8686E the bit says
+    /// that input 9 is AVCC, in both Linux drivers. Left out: the chips without
     /// that bit in mainline (IT8613E and IT8689E read no such register), the
     /// IT8790E (unscaled here, its gain is disputed) and the out-of-tree-only
     /// chips, which nobody has checked against a board.
@@ -252,6 +259,7 @@ impl Chip {
             self,
             Self::It8620E
                 | Self::It8628E
+                | Self::It8686E
                 | Self::It8721F
                 | Self::It8728F
                 | Self::It8771E
@@ -263,13 +271,14 @@ impl Chip {
 
     /// Whether the chip has the AVCC3 feature: input 9 is AVCC behind the
     /// divider. Mainline `it87` sets `FEAT_AVCC3` on the IT8603E, IT8613E,
-    /// IT8622E and IT8689E, of which this module knows two.
+    /// IT8622E, IT8686E and IT8689E, of which this module knows three. The
+    /// IT8686E has the input only when [`PIN_SELECT_REGISTER`] says so.
     fn has_avcc3(self) -> bool {
-        matches!(self, Self::It8613E | Self::It8689E)
+        matches!(self, Self::It8613E | Self::It8686E | Self::It8689E)
     }
 
     /// The inputs that read double, as a bit set (see [`Spec::doubled_inputs`]).
-    fn doubled_inputs(self, avcc_on_vin3: bool) -> u16 {
+    fn doubled_inputs(self, avcc_routed: bool) -> u16 {
         if !self.has_internal_rails() {
             return 0;
         }
@@ -277,7 +286,7 @@ impl Chip {
         if self.has_avcc3() {
             inputs |= AVCC3_INPUT;
         }
-        if avcc_on_vin3 && self.reads_avcc_pin_select() {
+        if avcc_routed && self.reads_avcc_pin_select() && self != Self::It8686E {
             inputs |= AVCC_VIN3_INPUT;
         }
         inputs
@@ -285,7 +294,7 @@ impl Chip {
 
     /// Whether inputs 7 and 8 read half their rail. The Linux `it87` driver
     /// doubles them for every chip with a 12, 10.9 or 11 mV converter. Mainline
-    /// has no IT8625E, IT8655E, IT8665E, IT8686E, IT8688E or IT8696E, so for those
+    /// has no IT8625E, IT8655E, IT8665E, IT8688E or IT8696E, so for those
     /// the out-of-tree driver alone backs it. The older 16 mV chips stay
     /// unscaled, and so do the IT8631E and IT8638E (in neither driver) and the
     /// IT8790E, whose own gain the drivers dispute.
@@ -391,9 +400,9 @@ pub fn identify(id: u16) -> Option<Chip> {
     })
 }
 
-/// Whether the value of [`PIN_SELECT_REGISTER`] puts AVCC on voltage input 3.
-pub fn avcc_is_on_vin3(pin_select: u8) -> bool {
-    pin_select & PIN_SELECT_AVCC_ON_VIN3 != 0
+/// Whether the value of [`PIN_SELECT_REGISTER`] routes AVCC to a voltage input.
+pub fn avcc_is_routed(pin_select: u8) -> bool {
+    pin_select & PIN_SELECT_AVCC != 0
 }
 
 /// Reads one monitor register. `None` when the address port did not read
@@ -563,11 +572,12 @@ impl It87xx {
     }
 
     /// Tells the reader what detection read from [`PIN_SELECT_REGISTER`]:
-    /// whether bit 0 puts AVCC on voltage input 3, which then reads double.
+    /// whether bit 0 routes AVCC to a voltage input, which then reads double.
     /// It counts only on the chips [`Chip::reads_avcc_pin_select`] names.
     #[must_use]
-    pub fn with_avcc_on_vin3(mut self, avcc_on_vin3: bool) -> Self {
-        self.spec = self.chip.spec_with(avcc_on_vin3);
+    pub fn with_avcc_routed(mut self, avcc_routed: bool) -> Self {
+        self.spec = self.chip.spec_with(avcc_routed);
+        self.wanted = self.everything_present();
         self
     }
 
@@ -1008,7 +1018,7 @@ mod tests {
         };
         assert_eq!(counts(Chip::It8613E), (10, 3, 5, 4));
         assert_eq!(counts(Chip::It8620E), (9, 6, 5, 5));
-        assert_eq!(counts(Chip::It8686E), (10, 6, 6, 5));
+        assert_eq!(counts(Chip::It8686E), (9, 6, 6, 5), "(IT8686E without AVCC on input 9)");
         assert_eq!(counts(Chip::It8688E), (10, 6, 6, 5));
         assert_eq!(counts(Chip::It8792E), (9, 3, 3, 3));
         assert_eq!(counts(Chip::It8712F), (9, 3, 5, 3));
@@ -1031,7 +1041,7 @@ mod tests {
     /// Volts per count for each chip, from the `FEAT_12MV_ADC`,
     /// `FEAT_10_9MV_ADC` and `FEAT_11MV_ADC` bits of the Linux `it87` drivers
     /// (`adc_lsb`), and whether inputs 7 and 8 are doubled (`in_scaled`).
-    /// Mainline has no IT8625E, IT8655E, IT8665E, IT8686E, IT8688E or IT8696E:
+    /// Mainline has no IT8625E, IT8655E, IT8665E, IT8688E or IT8696E:
     /// for those the out-of-tree driver alone backs the row. Chips the drivers
     /// dispute or lack are noted on their rows.
     const GAIN_AND_DIVIDER: [(Chip, f64, bool); 25] = [
@@ -1070,8 +1080,10 @@ mod tests {
     ];
 
     /// The chips of this module that mainline `it87` gives `FEAT_AVCC3`
-    /// (the IT8603E, IT8613E, IT8622E and IT8689E): input 9 is AVCC behind
-    /// the divider, and `it87_find` marks it internal.
+    /// (the IT8603E, IT8613E, IT8622E and IT8689E) whatever the pin selection
+    /// says: input 9 is AVCC behind the divider, and `it87_find` marks it
+    /// internal. The IT8686E follows its pin selection, see
+    /// `vin9_of_the_it8686e_follows_the_avcc_pin_select_bit`.
     const AVCC3_CHIPS: [Chip; 2] = [Chip::It8613E, Chip::It8689E];
 
     #[test]
@@ -1169,29 +1181,48 @@ mod tests {
         );
     }
 
-    /// The IT8686E has no `FEAT_AVCC3` in the driver this table follows, so
-    /// its VIN9 stays as the converter reports it.
+    /// Only the out-of-tree driver gives the IT8688E `FEAT_AVCC3`, so its VIN9
+    /// stays as the converter reports it (#408).
     #[test]
     fn vin9_is_not_doubled_on_a_chip_without_the_avcc3_feature() {
-        let chip = It87xx::new(Chip::It8686E, 0, BASE);
+        let chip = It87xx::new(Chip::It8688E, 0, BASE);
         let mut io = replay(&registers(&[(SHARED_INPUT_SELECT, 0), (0x2F, 100)]));
         let volts = chip.read_voltages(&mut io).unwrap();
         assert!(
             volts[9].is_some_and(|volts| (volts - 1.2).abs() < 1e-9),
-            "(IT8686E VIN9 at 100 counts): expected 1.2 V | received: {:?}",
+            "(IT8688E VIN9 at 100 counts): expected 1.2 V | received: {:?}",
             volts[9]
         );
     }
 
-    /// The chips whose own branch of mainline `it87_find` reads the bit.
+    /// Regression test for #408: VIN9 of an IT8686E showed half of AVCC, and
+    /// was shown on a board that doesn't route AVCC there. VIN3 is never AVCC on
+    /// this chip.
+    #[test]
+    fn vin9_of_the_it8686e_follows_the_avcc_pin_select_bit() {
+        for (avcc_routed, expected) in [(true, Some(3.3)), (false, None)] {
+            let mut chip = It87xx::new(Chip::It8686E, 0, BASE).with_avcc_routed(avcc_routed);
+            let mut io = replay(&registers(&[(SHARED_INPUT_SELECT, 0), (0x23, 100), (0x2F, 0x89)]));
+            let channels = chip.discover(&mut io).unwrap();
+            let values = chip.read(&mut io).unwrap();
+            let volts = |key: &str| {
+                let position = channels.iter().position(|channel| channel.key == key)?;
+                values[position].map(|volts| (volts * 10.0).round() / 10.0)
+            };
+            assert_eq!(volts("board.vin9"), expected, "(IT8686E VIN9, AVCC bit {avcc_routed})");
+            assert_eq!(volts("board.vin3"), Some(1.2), "(IT8686E VIN3, AVCC bit {avcc_routed})");
+        }
+    }
+
+    /// The chips whose own branch of mainline `it87_find` reads the bit for input 3.
     const AVCC_PIN_SELECT_OWN_BRANCH: [Chip; 2] = [Chip::It8620E, Chip::It8628E];
     /// The scaled chips that fall to the shared branch of `it87_find`, which
     /// reads the same register of the same GPIO device.
     const AVCC_PIN_SELECT_SHARED_BRANCH: [Chip; 6] =
         [Chip::It8721F, Chip::It8728F, Chip::It8771E, Chip::It8772E, Chip::It8792E, Chip::It87952E];
 
-    fn vin3_at_100_counts(chip_kind: Chip, avcc_on_vin3: bool) -> f64 {
-        let chip = It87xx::new(chip_kind, 0, BASE).with_avcc_on_vin3(avcc_on_vin3);
+    fn vin3_at_100_counts(chip_kind: Chip, avcc_routed: bool) -> f64 {
+        let chip = It87xx::new(chip_kind, 0, BASE).with_avcc_routed(avcc_routed);
         let mut io = replay(&registers(&[(0x23, 100)]));
         chip.read_voltages(&mut io).unwrap()[3].unwrap_or(f64::NAN)
     }
@@ -1225,19 +1256,19 @@ mod tests {
         }
     }
 
-    /// A chip whose meaning of the bit is not checked here keeps the converter's
-    /// reading, even when told the bit is set.
+    /// Input 3 keeps the converter's reading on a chip whose meaning of the bit
+    /// is not checked here, and on the IT8686E, where the bit is about input 9.
     #[test]
-    fn the_avcc_pin_select_bit_is_ignored_on_the_chips_that_do_not_read_it() {
+    fn the_avcc_pin_select_bit_leaves_input_3_alone_on_the_other_chips() {
         for chip_kind in Chip::ALL {
-            if chip_kind.reads_avcc_pin_select() {
+            if chip_kind.reads_avcc_pin_select() && chip_kind != Chip::It8686E {
                 continue;
             }
             let gain = chip_kind.spec().gain;
             let received = vin3_at_100_counts(chip_kind, true);
             assert!(
                 (received - 100.0 * gain).abs() < 1e-9,
-                "({} VIN3 told AVCC is on it): expected {} V, the bit is not read there | \
+                "({} VIN3 told AVCC is on it): expected {} V, the bit is not about input 3 there | \
                  received: {received} V",
                 chip_kind.name(),
                 100.0 * gain
@@ -1247,31 +1278,32 @@ mod tests {
 
     #[test]
     fn the_pin_select_bit_is_bit_zero() {
-        assert!(avcc_is_on_vin3(0x01));
-        assert!(avcc_is_on_vin3(0xFF));
-        assert!(!avcc_is_on_vin3(0x00));
-        assert!(!avcc_is_on_vin3(0xFE));
+        assert!(avcc_is_routed(0x01));
+        assert!(avcc_is_routed(0xFF));
+        assert!(!avcc_is_routed(0x00));
+        assert!(!avcc_is_routed(0xFE));
     }
 
     #[test]
-    fn only_the_chips_mainline_marks_input_3_for_read_the_pin_select_register() {
+    fn only_the_chips_whose_bit_mainline_reads_are_asked_for_the_pin_selection() {
         let reading: Vec<_> =
             Chip::ALL.iter().filter(|c| c.reads_avcc_pin_select()).map(|c| c.name()).collect();
         assert_eq!(
             reading,
             [
-                "IT8620E", "IT8628E", "IT8721F", "IT8728F", "IT8771E", "IT8772E", "IT8792E",
-                "IT87952E"
+                "IT8620E", "IT8628E", "IT8686E", "IT8721F", "IT8728F", "IT8771E", "IT8772E",
+                "IT8792E", "IT87952E"
             ]
         );
         let listed: Vec<Chip> = AVCC_PIN_SELECT_OWN_BRANCH
             .iter()
             .chain(&AVCC_PIN_SELECT_SHARED_BRANCH)
+            .chain(&[Chip::It8686E])
             .copied()
             .collect();
         assert!(
             Chip::ALL.iter().all(|chip| chip.reads_avcc_pin_select() == listed.contains(chip)),
-            "(pin-select chips): expected the two branch lists to match the chips read | \
+            "(pin-select chips): expected the two input 3 lists and the IT8686E to match the chips read | \
              received: {listed:?}"
         );
     }
@@ -1446,7 +1478,7 @@ mod tests {
     /// while the BIOS had them off.
     #[test]
     fn a_voltage_byte_is_not_published_as_a_temperature() {
-        let mut chip = It87xx::new(Chip::It8686E, 0, BASE);
+        let mut chip = It87xx::new(Chip::It8686E, 0, BASE).with_avcc_routed(true);
         // Nothing selected for 0x2C to 0x2E; each of 0x2C to 0x2F holds 100.
         let mut io = replay(&registers(&[
             (SHARED_INPUT_SELECT, 0),
@@ -1458,13 +1490,13 @@ mod tests {
         let got = temperature_and_shared_voltage_readings(&mut chip, &mut io);
         assert_eq!(
             got,
-            [("board.vin9".to_owned(), Some(100.0 * 0.012))],
+            [("board.vin9".to_owned(), Some(100.0 * 0.012 * 2.0))],
             "(IT8686E with registers 0x2C to 0x2F at 100): expected only voltage input 9 | \
              received: {got:?}"
         );
         // Even with all three registers configured as temperatures, 0x2F is
         // not one of them.
-        let mut chip = It87xx::new(Chip::It8686E, 0, BASE);
+        let mut chip = It87xx::new(Chip::It8686E, 0, BASE).with_avcc_routed(true);
         let mut io = replay(&registers(&[(SHARED_INPUT_SELECT, 0b10_10_10), (0x2F, 100)]));
         let keys: Vec<String> = temperature_and_shared_voltage_readings(&mut chip, &mut io)
             .into_iter()
@@ -1574,7 +1606,7 @@ mod tests {
         let expect = |temperatures: usize, voltages: Vec<String>| -> Vec<String> {
             temps(temperatures).chain(voltages).collect()
         };
-        assert_eq!(keys(Chip::It8686E), expect(3, vins(10)));
+        assert_eq!(keys(Chip::It8686E), expect(3, vins(9)), "(IT8686E without AVCC on input 9)");
         assert_eq!(keys(Chip::It8688E), expect(3, vins(10)));
         assert_eq!(keys(Chip::It8628E), expect(3, vins(10)));
         assert_eq!(keys(Chip::It8620E), expect(3, vins(9)), "(IT8620E has no input 9)");
@@ -1661,7 +1693,7 @@ mod tests {
 
     #[test]
     fn voltages_scale_by_the_chip_gain_and_drop_zero_and_clipped() {
-        let chip = It87xx::new(Chip::It8686E, 0, BASE);
+        let chip = It87xx::new(Chip::It8688E, 0, BASE);
         let mut io = replay(&registers(&[(0x20, 100), (0x21, 0), (0x22, 0xFF), (0x2F, 255 - 1)]));
         let volts = chip.read_voltages(&mut io).unwrap();
         assert_eq!(volts.len(), 13, "(voltage slots): inputs 10 to 12 exist on this chip");
