@@ -115,6 +115,13 @@ pub enum ModuleError {
 }
 
 impl ModuleError {
+    /// Whether the cause can go away by itself: a module file that can't be
+    /// read for now, or a driver that didn't open or load it. A file that is
+    /// missing or refused stays so.
+    pub fn can_pass(&self) -> bool {
+        matches!(self, Self::Unreadable { .. } | Self::Failed { .. })
+    }
+
     /// The cause in plain words, as it appears in a feature's detail.
     pub fn plain(&self) -> String {
         match self {
@@ -1131,6 +1138,21 @@ mod tests {
             classify_load_error(module, Error::AlreadyLoaded),
             ModuleError::Failed { .. }
         ));
+    }
+
+    #[test]
+    fn only_an_unreadable_file_or_a_failed_load_can_pass() {
+        let module = Module::LpcIo;
+        let reason = || "busy".to_owned();
+        for (error, expected) in [
+            (ModuleError::Unreadable { module, reason: reason() }, true),
+            (ModuleError::Failed { module, reason: reason() }, true),
+            (ModuleError::FileMissing { module }, false),
+            (ModuleError::Refused { module }, false),
+            (ModuleError::Rejected { module, reason: reason() }, false),
+        ] {
+            assert_eq!(error.can_pass(), expected, "({error:?}): expected {expected}");
+        }
     }
 
     #[test]

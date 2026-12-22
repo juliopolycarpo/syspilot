@@ -86,7 +86,7 @@
 //! on a panic there. The process has to install [`install_panic_release`];
 //! this crate does not install a hook by itself.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError, TryLockError};
@@ -1102,7 +1102,8 @@ impl ManagedChannel {
 
     /// Crash recovery of one channel.
     fn recover(&mut self, store: &mut dyn OriginalStore, out: &mut Vec<Event>) {
-        let stored = match store.load(&self.plan.id) {
+        let loaded = self.original.get().map(Some);
+        let stored = match loaded.map_or_else(|| store.load(&self.plan.id), Ok) {
             Ok(stored) => stored,
             Err(error) => {
                 self.problem(out, FanStep::ReadingStoredOriginal, error);
@@ -1299,6 +1300,19 @@ impl FanController {
     #[must_use]
     fn with_release_clock(mut self, clock: Box<dyn ReleaseClock>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Hands [`FanController::recover`] the records already loaded from the
+    /// store, by channel id, so that it doesn't depend on loading them again.
+    #[must_use]
+    pub(super) fn with_loaded_originals(
+        self,
+        mut originals: BTreeMap<String, ControlSnapshot>,
+    ) -> Self {
+        for channel in &self.channels {
+            channel.original.set(originals.remove(&channel.plan.id));
+        }
         self
     }
 

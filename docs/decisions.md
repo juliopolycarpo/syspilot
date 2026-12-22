@@ -913,6 +913,24 @@ once to hold a channel that didn't come back at full duty, and returns. When
 the old session still has such a channel, the worker keeps it, steps it with
 the ticks it already gets, and opens the new plan once the channel is back.
 
+A failed open is reported on the channels of the enabled curves and of the
+stored originals, so it shows with no curve enabled; when the store can't be
+read it is reported on every channel of the board's entry. When the cause can
+pass (the bus lock is held or can't be had, the driver reported a bus fault, a
+device that isn't ready or a status it has no name for, the store or the driver
+module couldn't be read, or the module couldn't be loaded) the worker keeps the
+plan and reports the recorded channels as release pending, since a crashed
+worker may have left one in manual mode. It steps with no session and tries
+again after 1, 2, 4 and up to 32 skipped steps. A try on a damaged store only
+reads the file; a try that gets further also loads a driver module. A newer plan
+replaces the waiting one and is tried at once. A retry isn't made while
+suspended, and the first step after the resume makes one; a newer plan, and a
+plan that waited for the old session to let go, still open while suspended, and
+the session is suspended at once. A missing or refused module and a board or
+chip that doesn't allow control are not retried. Every record is loaded before
+the bus is opened and the recovery uses what was loaded, so a store that fails
+fails the open and not the recovery.
+
 **Why.** Another monitoring tool can hold the ISA bus mutex for longer than the
 100 ms one bus wait. The restore then failed once, the session was dropped and
 nothing retried: opening the next session needs the same mutex, so no session

@@ -14,21 +14,22 @@
 //! A session is only possible with a [`ControlGrant`], which only a validated
 //! catalog entry yields, so no code path here reaches a board nobody tried.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use syspilot_pawnio::Error as DriverError;
 use syspilot_proto::message::{FanPhase, FanProblem, FanRuntime};
 use syspilot_proto::profile::FanCurve;
 
-use crate::bus::{BusLocks, SuperIo};
+use crate::bus::{BusError, BusLocks, SuperIo};
 use crate::chips::Detected;
 
 use super::board::{BoardChannel, ControlGrant};
 use super::curve::{Curve, CurvePoint, Readings, TemperatureSource};
 use super::failsafe::{
     ChannelEvent, ChannelPlan, Event, FailSafePolicy, FanChannel, FanController, OriginalStore,
-    PanicRelease, Phase, Tuning, install_panic_release, remove_panic_release,
+    PanicRelease, Phase, StoreError, Tuning, install_panic_release, remove_panic_release,
 };
 use super::layout::channel_key;
 use super::nct677x::{Nct677xChannel, Nct677xFanBus};
@@ -38,11 +39,21 @@ use super::nct677x::{Nct677xChannel, Nct677xFanBus};
 pub struct SessionError {
     expected: String,
     received: String,
+    /// See [`SessionError::can_pass`].
+    can_pass: bool,
 }
 
 impl SessionError {
     fn new(expected: impl Into<String>, received: impl Into<String>) -> Self {
-        Self { expected: expected.into(), received: received.into() }
+        Self { expected: expected.into(), received: received.into(), can_pass: false }
+    }
+
+    /// Whether the cause can go away by itself, so that a caller should try
+    /// again later: the bus lock held or not to be had, a driver call that
+    /// failed for now or for a reason it doesn't name, or a store that
+    /// couldn't be read.
+    pub fn can_pass(&self) -> bool {
+        self.can_pass
     }
 }
 
@@ -93,6 +104,29 @@ fn phase_of(phase: Phase) -> FanPhase {
 
 fn percent(duty: f64) -> u8 {
     duty.round().clamp(0.0, 100.0) as u8
+}
+
+/// The channel keys of every channel `store` holds an original for: what a
+/// session would hand back, for a caller that could not open one and has to
+/// say which channels wait. A record that names no pwm output keeps its id.
+pub fn recorded_channel_keys(store: &mut dyn OriginalStore) -> Result<Vec<String>, StoreError> {
+    let ids = store.channels()?;
+    Ok(ids.into_iter().map(|id| pwm_of_id(&id).map_or(id, channel_key)).collect())
+}
+
+/// Whether a bus that failed to open may open later: another program holds
+/// it or its mutex couldn't be had, or the driver reported a bus fault, a
+/// device that isn't ready, or a status it has no name for. One that lasts
+/// costs a try every 32 steps.
+fn can_pass(error: &BusError) -> bool {
+    match error {
+        BusError::Contended(_) | BusError::Lock { .. } => true,
+        BusError::Driver(driver) => {
+            driver.is_bus_fault()
+                || matches!(driver, DriverError::NotReady { .. } | DriverError::Status { .. })
+        }
+        BusError::Os { .. } | BusError::Rejected { .. } => false,
+    }
 }
 
 /// The plan for one curve on one channel. The board entry's minimum duty is
@@ -151,9 +185,15 @@ impl FanSession {
         mut store: Box<dyn OriginalStore>,
     ) -> Result<Option<Self>, SessionError> {
         let enabled: Vec<&FanCurve> = curves.iter().filter(|curve| curve.enabled).collect();
-        let stored = store.channels().map_err(|error| {
-            SessionError::new("the stored originals to be listed", error.to_string())
-        })?;
+        // A file another program holds for a moment is read on a later try.
+        let unreadable = |expected: &str, error: StoreError| {
+            let mut failure = SessionError::new(expected, error.to_string());
+            failure.can_pass = true;
+            failure
+        };
+        let stored = store
+            .channels()
+            .map_err(|error| unreadable("the stored originals to be listed", error))?;
         let mut tracked = Vec::new();
         let mut planned: Vec<(ChannelPlan, &BoardChannel)> = Vec::new();
         let mut sources = BTreeSet::new();
@@ -252,8 +292,21 @@ impl FanSession {
             ));
         }
         let follows_curves = !planned.is_empty();
-        let bus = Nct677xFanBus::open(detected, grant, io, locks)
-            .map_err(|error| SessionError::new("the fan bus to open", error.to_string()))?;
+        // Every record the recovery needs, before the bus is opened: a
+        // recovery that couldn't load one would have to leave a manual channel
+        // blocked for the whole session.
+        let mut originals = BTreeMap::new();
+        for (plan, _) in planned.iter().chain(&restored) {
+            let original = store
+                .load(plan.id())
+                .map_err(|error| unreadable("the stored originals to be read", error))?;
+            originals.extend(original.map(|original| (plan.id().to_owned(), original)));
+        }
+        let bus = Nct677xFanBus::open(detected, grant, io, locks).map_err(|error| {
+            let mut failure = SessionError::new("the fan bus to open", error.to_string());
+            failure.can_pass = can_pass(&error);
+            failure
+        })?;
         let mut channels: Vec<(ChannelPlan, Box<dyn FanChannel>)> = Vec::new();
         for (plan, channel) in planned.into_iter().chain(restored) {
             let io = Nct677xChannel::new(bus.clone(), channel)
@@ -261,7 +314,8 @@ impl FanSession {
             channels.push((plan, Box::new(io)));
         }
         let controller = FanController::new(FailSafePolicy::default(), store, channels)
-            .map_err(|error| SessionError::new("a valid controller", error.to_string()))?;
+            .map_err(|error| SessionError::new("a valid controller", error.to_string()))?
+            .with_loaded_originals(originals);
         let panic_release = controller.panic_release();
         let mut session = Self {
             controller,
@@ -433,7 +487,7 @@ mod tests {
     use crate::bus::{BusKind, FakeBusLocks, Fixture, SuperIoSlot};
     use crate::chips::nct67xx::Chip;
     use crate::fan::board::BoardCatalog;
-    use crate::fan::failsafe::{ControlSnapshot, StoreError, serialize_panic_hook_tests};
+    use crate::fan::failsafe::{ControlSnapshot, serialize_panic_hook_tests};
     use syspilot_proto::profile::CurvePoint as ProfilePoint;
 
     const BASE: u16 = 0x0A20;
@@ -643,6 +697,46 @@ may-stop = false
             last = session.tick(&readings(cpu), 1.0);
         }
         last
+    }
+
+    #[test]
+    fn only_a_failure_that_can_go_away_says_to_try_again() {
+        let mut rig = Rig::crashed_on_pwm3();
+        rig.locks.set_held_by_another_program(&[BusKind::Isa]);
+        let failure = rig.start(&[curve("board.pwm1")]).map(|_| ()).unwrap_err();
+        assert!(failure.can_pass(), "(busy bus): expected a retry | received: {failure}");
+        assert!(rig.fan_writes().is_empty(), "(busy bus): expected nothing written");
+
+        let failure = Rig::new().start(&[curve("board.pwm9")]).map(|_| ()).unwrap_err();
+        assert!(!failure.can_pass(), "(no such channel): expected no retry | received: {failure}");
+    }
+
+    #[test]
+    fn a_held_bus_and_a_bus_fault_can_pass_and_a_refusal_cannot() {
+        let fault = syspilot_pawnio::Error::Timeout { function: "ioctl_x".into() };
+        assert!(can_pass(&BusError::Contended(BusKind::Isa)));
+        assert!(can_pass(&BusError::Driver(fault)));
+        assert!(can_pass(&BusError::Lock { bus: BusKind::Isa, win32: 8 }));
+        for error in [
+            DriverError::NotReady { function: "ioctl_x".into() },
+            DriverError::Status { operation: "ioctl_x".into(), status: 0xC000_009A },
+        ] {
+            let error = BusError::Driver(error);
+            assert!(can_pass(&error), "(bus open): expected a retry | received: {error}");
+        }
+        assert!(!can_pass(&BusError::rejected("open", "a chip", "none")));
+    }
+
+    #[test]
+    fn the_recorded_channels_are_named_as_the_status_names_them() {
+        let mut store = MemoryOriginalStore::default();
+        for id in ["pwm3", "other"] {
+            store.save(id, &ControlSnapshot { registers: Vec::new() }).unwrap();
+        }
+        assert_eq!(
+            recorded_channel_keys(&mut store),
+            Ok(vec!["board.pwm3".to_owned(), "other".to_owned()])
+        );
     }
 
     #[test]
@@ -1159,6 +1253,71 @@ may-stop = false
             error.starts_with("(fan session): expected the stored originals to be listed")
                 && error.contains("an injected list failure"),
             "{error}"
+        );
+    }
+
+    /// A store that lists its records, loads `loads_left` of them and then
+    /// can't load any.
+    struct UnloadableStore {
+        inner: MemoryOriginalStore,
+        loads_left: usize,
+    }
+
+    impl OriginalStore for UnloadableStore {
+        fn load(&mut self, channel: &str) -> Result<Option<ControlSnapshot>, StoreError> {
+            let Some(left) = self.loads_left.checked_sub(1) else {
+                return Err(StoreError("an injected load failure".into()));
+            };
+            self.loads_left = left;
+            self.inner.load(channel)
+        }
+        fn save(&mut self, channel: &str, original: &ControlSnapshot) -> Result<(), StoreError> {
+            self.inner.save(channel, original)
+        }
+        fn clear(&mut self, channel: &str) -> Result<(), StoreError> {
+            self.inner.clear(channel)
+        }
+        fn channels(&mut self) -> Result<Vec<String>, StoreError> {
+            self.inner.channels()
+        }
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_loaded_fails_the_open_before_the_bus_and_can_pass() {
+        let mut rig = Rig::crashed_on_pwm3();
+        let grant = rig.catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
+        let failure = FanSession::start(
+            &grant,
+            &detected(),
+            &[],
+            Box::new(rig.io.take().unwrap()),
+            rig.locks.clone(),
+            Box::new(UnloadableStore { inner: rig.store.clone(), loads_left: 0 }),
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert!(failure.can_pass(), "(unloadable record): expected a retry | received: {failure}");
+        assert!(rig.io_log.lock().unwrap().is_empty(), "the bus was not even opened");
+    }
+
+    #[test]
+    fn the_recovery_restores_the_record_that_was_loaded_before_the_bus() {
+        let mut rig = Rig::crashed_on_pwm3();
+        let grant = rig.catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
+        // One load works: the one before the bus is opened.
+        FanSession::start(
+            &grant,
+            &detected(),
+            &[],
+            Box::new(rig.io.take().unwrap()),
+            rig.locks.clone(),
+            Box::new(UnloadableStore { inner: rig.store.clone(), loads_left: 1 }),
+        )
+        .unwrap();
+        let writes = rig.fan_writes();
+        assert!(
+            writes.ends_with(&[(0x309, BIOS_DUTY), (0x302, BIOS_MODE)]),
+            "(recovery): expected the record restored | received: {writes:?}"
         );
     }
 
