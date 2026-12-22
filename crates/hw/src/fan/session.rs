@@ -1061,7 +1061,9 @@ may-stop = false
         // real restart would find in the registers. The replay bus holds the
         // fixture, so the check is on what the recovery writes.
         let before = rig.fan_writes().len();
-        let mut next = Rig::new();
+        let mut manual = chip_fixture();
+        manual.set(superio_hwm_key(SuperIoSlot::Primary, 0x01, 0x02), u64::from(BIOS_MODE & 0x0F));
+        let mut next = Rig::over(manual);
         next.store = rig.store.clone();
         let restarted = next.start(&[curve("board.pwm1")]).unwrap();
         let restored = next.fan_writes();
@@ -1073,6 +1075,28 @@ may-stop = false
         );
         assert_eq!(restarted.runtime()[0].phase, FanPhase::Bios);
         assert!(next.store.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_recorded_channel_in_an_automatic_mode_is_not_written_and_its_record_goes() {
+        // The crash came after the takeover's duty write and before its mode
+        // write: the record is there and the BIOS still runs the channel.
+        let mut fixture = chip_fixture();
+        fixture.set(superio_hwm_key(SuperIoSlot::Primary, 0x03, 0x09), 0x10);
+        let mut rig = Rig::over(fixture);
+        rig.store.0.lock().unwrap().push((
+            "pwm3".into(),
+            ControlSnapshot { registers: vec![(0x309, BIOS_DUTY), (0x302, BIOS_MODE)] },
+        ));
+        let session = rig.start(&[]).unwrap();
+        assert!(
+            rig.fan_writes().is_empty(),
+            "(channel in an automatic mode): expected nothing written | received: {:?}",
+            rig.fan_writes()
+        );
+        assert!(rig.store.0.lock().unwrap().is_empty(), "the record is cleared");
+        assert_eq!(session.runtime()[0].phase, FanPhase::Bios);
+        assert!(!session.has_work());
     }
 
     #[test]
