@@ -286,9 +286,10 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         self.parts.logger.close();
         self.tuning.stopping();
         self.stop_sampling();
-        // Ends the sensor worker and waits for it. An installer replaces
-        // the worker's file as soon as the service reports itself stopped,
-        // which it cannot while the worker still runs.
+        // Ends the sensor worker and waits for it, within a limit. An
+        // installer replaces the worker's file as soon as the service reports
+        // itself stopped, which it cannot while the worker still runs. Only
+        // one stuck in a driver call does, and a stop must not wait for that.
         self.hub = None;
         // The pipe outlives the loop until the process exits; requests
         // that still arrive must fail instead of waiting for an answer.

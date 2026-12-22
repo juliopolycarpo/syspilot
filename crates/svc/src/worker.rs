@@ -36,6 +36,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const SAMPLE_TIMEOUT: Duration = Duration::from_millis(750);
 /// How long a worker gets to exit by itself before it is terminated.
 const EXIT_GRACE: Duration = Duration::from_secs(2);
+/// How long a terminated worker may take to be gone before it is left to
+/// [`KILLED_WORKERS`]. The event loop waits for it too.
+const KILL_GRACE: Duration = Duration::from_millis(250);
 /// How long after a worker failed a new one is started. Long enough for a
 /// machine that is resuming or overloaded to settle.
 const RESTART_DELAY: Duration = Duration::from_secs(5);
@@ -173,6 +176,73 @@ pub(crate) fn ended_within(process: &Child, time: Duration) -> bool {
     unsafe { WaitForSingleObject(process.as_raw_handle(), milliseconds) == WAIT_OBJECT_0 }
 }
 
+/// Children that were terminated and not seen to have ended.
+///
+/// `TerminateProcess` doesn't complete while the process has a driver call
+/// pending. Waiting for that could take forever, and starting another child
+/// meanwhile would have two of them on the same bus or card, so what starts
+/// the next one asks [`KilledChildren::settle`] first.
+#[derive(Default)]
+pub(crate) struct KilledChildren(Mutex<Vec<Child>>);
+
+impl KilledChildren {
+    const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn children(&self) -> MutexGuard<'_, Vec<Child>> {
+        // What the list holds stays consistent whichever thread panicked.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Remembers `child`, which was terminated and may still run.
+    pub(crate) fn keep(&self, child: Child) {
+        self.children().push(child);
+    }
+
+    /// Forgets the children that have ended, waiting up to `grace` for each,
+    /// and fails if one still runs. `name` is what the failure calls them.
+    pub(crate) fn settle(&self, name: &str, grace: Duration) -> Result<(), String> {
+        let mut children = self.children();
+        children.retain(|child| !ended_within(child, grace));
+        if children.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "({name}): expected the last {name} ended before another starts | received: it is \
+             still running after it was told to end"
+        ))
+    }
+
+    /// How many children are remembered.
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> usize {
+        self.children().len()
+    }
+}
+
+/// The sensor workers that outlasted their termination.
+static KILLED_WORKERS: KilledChildren = KilledChildren::new();
+
+/// Waits up to `exit_grace` for `process` to exit by itself, then has `kill`
+/// terminate it. One that still runs `kill_grace` later is left to `killed`:
+/// the event loop runs this, and must not wait for a driver.
+fn end_process(
+    mut process: Child,
+    exit_grace: Duration,
+    kill: impl FnOnce(&mut Child),
+    kill_grace: Duration,
+    killed: &KilledChildren,
+) {
+    if ended_within(&process, exit_grace) {
+        return;
+    }
+    kill(&mut process);
+    if !ended_within(&process, kill_grace) {
+        killed.keep(process);
+    }
+}
+
 /// The two ends of a started worker.
 pub struct WorkerLink {
     /// Where sample requests are written. Dropping it ends the worker.
@@ -195,6 +265,7 @@ pub struct ProcessSpawner;
 
 impl WorkerSpawner for ProcessSpawner {
     fn spawn(&self) -> io::Result<WorkerLink> {
+        KILLED_WORKERS.settle("sensor worker", Duration::ZERO).map_err(io::Error::other)?;
         // In the service's job: a worker stuck in a bus or driver read does
         // not see its input close, and must not outlive a service that ended
         // without stopping it, or the next one would share the bus with it.
@@ -377,13 +448,12 @@ impl Drop for Worker {
         // The end of its input is the worker's signal to finish what it is
         // doing and exit, which lets it leave buses and devices tidy.
         self.requests = None;
-        let Some(mut process) = self.process.take() else { return };
-        // One wait on the process, not a look every 10 ms: the loop this
-        // runs on is otherwise woken 200 times by a worker that is stuck.
-        if !ended_within(&process, EXIT_GRACE) {
-            let _ = process.kill();
+        if let Some(process) = self.process.take() {
+            let kill = |process: &mut Child| {
+                let _ = process.kill();
+            };
+            end_process(process, EXIT_GRACE, kill, KILL_GRACE, &KILLED_WORKERS);
         }
-        let _ = process.wait();
     }
 }
 
@@ -474,8 +544,9 @@ struct WorkerProvider {
 }
 
 impl WorkerProvider {
+    /// Presents `sensors`, read by the worker `link` holds or will start.
     fn new(
-        worker: Worker,
+        link: Link,
         sensors: &SensorList,
         spawner: Arc<dyn WorkerSpawner>,
         restart_delay: Duration,
@@ -485,7 +556,7 @@ impl WorkerProvider {
         let needs_driver = sensors.sensors.iter().map(|sensor| sensor.driver).collect();
         let specs = specs_of(sensors);
         Self {
-            link: Link::Live(worker),
+            link,
             spawner,
             restart_delay,
             sample_timeout,
@@ -705,9 +776,41 @@ impl WorkerHardware {
         }
     }
 
+    /// The last report, if it still describes the machine and lists sensors.
+    fn known_sensors(&self) -> Option<&SensorList> {
+        let (_, probed) = self.report.as_ref().filter(|_| self.report_is_current())?;
+        (!probed.sensors.sensors.is_empty()).then_some(&probed.sensors)
+    }
+
+    /// The providers when no worker could be had: the sensors last reported,
+    /// for which one is started later, as after a worker that failed. A start
+    /// can fail for a while, as it does until a stuck worker is gone. None
+    /// when no sensor is known.
+    fn providers_to_come(&self) -> Vec<Box<dyn Provider>> {
+        self.known_sensors().map_or_else(Vec::new, |sensors| {
+            vec![self.provider(WorkerProvider::down(self.restart_delay), sensors)]
+        })
+    }
+
+    fn provider(&self, link: Link, sensors: &SensorList) -> Box<dyn Provider> {
+        Box::new(WorkerProvider::new(
+            link,
+            sensors,
+            self.spawner.clone(),
+            self.restart_delay,
+            self.sample_timeout,
+            self.fans.clone(),
+        ))
+    }
+
     /// Stores a report, or the fact that none could be made. Either way
     /// the next question is answered from memory until the driver changes.
+    /// A failure doesn't replace a report that lists sensors: the machine
+    /// still has them.
     fn remember(&mut self, outcome: Result<Probed, String>) {
+        if outcome.is_err() && self.known_sensors().is_some() {
+            return;
+        }
         let installed = (self.installed_driver)();
         let probed = outcome.unwrap_or_else(|error| {
             Probed::nothing(match &installed {
@@ -776,7 +879,7 @@ impl Hardware for WorkerHardware {
 
     fn providers(&mut self) -> Vec<Box<dyn Provider>> {
         if std::mem::take(&mut self.failed) {
-            return Vec::new();
+            return self.providers_to_come();
         }
         // A worker that already reported, or else one that is waited for.
         let started = match self.ready.take() {
@@ -785,20 +888,17 @@ impl Hardware for WorkerHardware {
         };
         match started {
             Ok((worker, probed)) => {
-                let provider = WorkerProvider::new(
-                    worker,
-                    &probed.sensors,
-                    self.spawner.clone(),
-                    self.restart_delay,
-                    self.sample_timeout,
-                    self.fans.clone(),
-                );
+                let providers = if probed.sensors.sensors.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![self.provider(Link::Live(worker), &probed.sensors)]
+                };
                 self.remember(Ok(probed));
-                if provider.specs.is_empty() { Vec::new() } else { vec![Box::new(provider)] }
+                providers
             }
             Err(error) => {
                 self.remember(Err(error));
-                Vec::new()
+                self.providers_to_come()
             }
         }
     }
@@ -915,6 +1015,58 @@ mod tests {
         assert!(!outside_ended, "(process outside the job): expected it still running");
     }
 
+    /// `sort`, which stays until its input ends or it is terminated.
+    fn child_that_stays() -> (Child, ChildStdin) {
+        let (process, input, _output) = spawn_piped(Path::new("sort"), "sort")
+            .unwrap_or_else(|error| panic!("(sort): expected it started | received: {error}"));
+        (process, input)
+    }
+
+    /// Regression: after the kill the event loop waited without a limit, for
+    /// as long as a worker stuck in a driver call took to end.
+    #[test]
+    fn a_worker_that_outlasts_its_kill_is_not_waited_for_and_blocks_the_next_one() {
+        let killed = KilledChildren::new();
+        let (process, input) = child_that_stays();
+        let before = Instant::now();
+        let short = Duration::from_millis(50);
+        // A kill that doesn't take, as with a driver call pending.
+        end_process(process, short, |_| {}, short, &killed);
+        let waited = before.elapsed();
+        let refused = killed.settle("sensor worker", Duration::ZERO);
+
+        // The end of its input lets it go, as the end of the call would.
+        drop(input);
+        let let_through = killed.settle("sensor worker", Duration::from_secs(10));
+        assert!(
+            waited < Duration::from_secs(3),
+            "(wait for a process that stays): expected about 0.1 s | received: {waited:?}"
+        );
+        assert_eq!(
+            refused,
+            Err("(sensor worker): expected the last sensor worker ended before another starts \
+                 | received: it is still running after it was told to end"
+                .to_owned())
+        );
+        assert_eq!(let_through, Ok(()), "(after it ended): expected the next one let through");
+        assert_eq!(killed.count(), 0, "(after it ended): expected it forgotten");
+    }
+
+    #[test]
+    fn a_process_that_ends_in_time_is_not_remembered() {
+        let killed = KilledChildren::new();
+        let patience = Duration::from_secs(10);
+        let (exits, input) = child_that_stays();
+        drop(input);
+        let not_needed = |_: &mut Child| panic!("(process that exits): expected no kill");
+        end_process(exits, patience, not_needed, patience, &killed);
+
+        let (stays, _input) = child_that_stays();
+        let kill = |process: &mut Child| process.kill().unwrap();
+        end_process(stays, Duration::ZERO, kill, patience, &killed);
+        assert_eq!(killed.count(), 0, "(processes that ended): expected none remembered");
+    }
+
     #[test]
     fn the_service_has_one_job_for_all_its_workers() {
         let first = service_job().unwrap_or_else(|error| {
@@ -992,6 +1144,8 @@ mod tests {
         OnlyFirstStopsAnswering,
         /// Cannot be started.
         FailsToStart,
+        /// The second worker cannot be started; the others work.
+        OnlySecondFailsToStart,
         /// Starts and ends without a report.
         EndsAtOnce,
         /// Starts and never reports or ends.
@@ -1028,10 +1182,13 @@ mod tests {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "no executable"));
             }
             let earlier = self.started.fetch_add(1, Ordering::Relaxed);
+            if self.behaviour == Behaviour::OnlySecondFailsToStart && earlier == 1 {
+                return Err(io::Error::other("the last one is still running"));
+            }
             let (request_reader, request_writer) = io::pipe()?;
             let (frame_reader, mut frame_writer) = io::pipe()?;
             let works = match self.behaviour {
-                Behaviour::Works => true,
+                Behaviour::Works | Behaviour::OnlySecondFailsToStart => true,
                 Behaviour::OnlyFirstStopsAnswering => earlier > 0,
                 Behaviour::StopsAnswering
                 | Behaviour::FailsToStart
@@ -1615,6 +1772,35 @@ mod tests {
 
         let (mut absent, _) = hardware(Behaviour::FailsToStart);
         assert_eq!(absent.driver().state, DriverState::Missing, "no driver, nothing to fail");
+    }
+
+    /// Regression: a start refused while a stuck worker was still running
+    /// left the machine without sensors after that worker was gone, because
+    /// the refusal replaced the report and nothing tried again.
+    #[test]
+    fn a_start_that_fails_for_a_while_keeps_the_sensors_and_is_tried_again() {
+        for waited_for in [true, false] {
+            let (mut hardware, _started) = hardware(Behaviour::OnlySecondFailsToStart);
+            hardware.restart_delay = Duration::ZERO;
+            drop(hardware.providers());
+
+            if !waited_for {
+                assert!(!hardware.providers_pending(), "(refused start): expected none pending");
+            }
+            let mut providers = hardware.providers();
+            assert_eq!(providers.len(), 1, "(refused start): expected the known sensors listed");
+            assert_eq!(hardware.driver().state, DriverState::Ready { version: "2.2.0".into() });
+            let mut values = Vec::new();
+            poll_until(Instant::now() + PATIENCE, "worker provider", || {
+                values.clear();
+                providers[0].sample(&mut values);
+                if values == FAKE_VALUES {
+                    Ok(())
+                } else {
+                    Err(format!("expected values from a later worker | received: {values:?}"))
+                }
+            });
+        }
     }
 
     #[test]

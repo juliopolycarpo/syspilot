@@ -3350,8 +3350,8 @@ tidy: a service that ends hard gets no tidy exit from its worker either way.
 the event loop the job failed, and keeps the process handle. The next job, on
 its own thread, first waits up to 2 s for that process to be gone. If it still
 runs, the job fails without starting a tuner: "(tuner): expected the last tuner
-ended before another starts | received: it is still running 2 s after it was
-told to end". The failure is a failed look or apply like any other, so the
+ended before another starts | received: it is still running after it was told to
+end". The failure is a failed look or apply like any other, so the
 rounds of looks try again later.
 
 **Why.** `Tuning` counts a job as over when the failure arrives, which is at the
@@ -3368,6 +3368,14 @@ bound on the job's thread was dropped too: one stuck tuner would hold every
 later job for good, with no failure to show. A job object for the tuner would not help: ending the job is
 the same `TerminateProcess` on the same stuck process (decision 82 keeps the
 sensor worker as the only process in the service's job).
+
+**The sensor worker too.** It is ended on the event loop, which used to wait for
+its end without a limit. It now waits 250 ms after the kill and keeps the handle
+in the same way (`KilledChildren` in `crates/svc/src/worker.rs`). A worker is not
+started while an earlier one still runs, for the same reason: they would share
+the bus. That start counts as failed, so it is tried again after the usual delay.
+The handles are the service's own: a service that stops while a worker is stuck
+no longer waits for it either, and the next one doesn't know of it.
 
 **Cost.** One handle kept until the next job, and 1,536 bytes in
 `syspilot-svc.exe` (1,487,360 to 1,488,896 in a local release build, after

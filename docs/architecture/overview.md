@@ -151,7 +151,10 @@ The split keeps the resident service small (see the
 [overhead budget](overhead.md)) and keeps its event loop out of reach of a
 bus or driver that stalls: a worker that does not answer within 750 ms is
 dropped, its sensors read nothing, and a new worker is started in the
-background after 5 s (doubling up to a minute if that one fails too).
+background after 5 s (doubling up to a minute if that one fails too). The
+dropped worker gets 2 s to exit before it is terminated. One stuck in a driver
+call can outlast that; the loop doesn't wait for it, and no new worker starts
+until it is gone (decision 83).
 
 Whether the PawnIO driver is installed is checked on every status request, so
 installing it while the service runs is picked up without a restart.
