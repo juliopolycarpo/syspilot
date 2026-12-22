@@ -4,7 +4,7 @@
 id = "updates.active-hours"
 title = "Horário das reinicializações por atualizações"
 summary = "Define quando o Windows Update pode reiniciar o PC sozinho. As outras 18 horas do dia são o horário ativo, em que ele não reinicia."
-side-effects = "O horário ativo definido nas Configurações deixa de valer. Um PC desligado no horário escolhido demora mais para concluir atualizações que precisam de reinicialização."
+side-effects = "O horário ativo definido nas Configurações deixa de valer. Um PC desligado no horário escolhido demora mais para concluir atualizações que precisam de reinicialização. Sem efeito nas edições Home."
 
 [[tweak.choice]]
 key = "0-to-6"
@@ -30,7 +30,7 @@ effect = "O Windows Update não reinicia o PC sozinho das 21h às 15h."
 id = "updates.defer-feature"
 title = "Adiamento das atualizações de recursos"
 summary = "Define quanto tempo as grandes atualizações de recursos do Windows aguardam antes de serem oferecidas. As atualizações mensais de segurança e qualidade continuam chegando no prazo."
-side-effects = "Alguns recursos novos das atualizações mensais ficam desativados até a próxima grande versão. Sem efeito nas edições Home."
+side-effects = "Alguns recursos novos das atualizações mensais ficam desativados até a próxima grande versão. As atualizações opcionais também podem parar, a menos que \"Atualizações opcionais\" esteja definido. Sem efeito nas edições Home."
 
 [[tweak.choice]]
 key = "30-days"
@@ -57,7 +57,7 @@ id = "updates.defer-quality"
 title = "Adiamento das atualizações mensais"
 summary = "Define quanto tempo as atualizações mensais de segurança e qualidade aguardam antes de serem oferecidas, para que problemas em uma delas apareçam antes."
 risk = "As correções de segurança chegam com o atraso que você escolher, deixando falhas conhecidas abertas neste PC por mais tempo."
-side-effects = "Alguns recursos novos das atualizações mensais ficam desativados até a próxima grande versão. Sem efeito nas edições Home."
+side-effects = "Alguns recursos novos das atualizações mensais ficam desativados até a próxima grande versão. As atualizações opcionais também podem parar, a menos que \"Atualizações opcionais\" esteja definido. Sem efeito nas edições Home."
 
 [[tweak.choice]]
 key = "3-days"
@@ -83,7 +83,7 @@ effect = "As atualizações mensais chegam 30 dias depois de a Microsoft public�
 id = "updates.optional-updates"
 title = "Atualizações opcionais"
 summary = "Define como o Windows recebe atualizações opcionais, que trazem correções e recursos novos antes da atualização mensal."
-side-effects = "Sem efeito nas edições Home."
+side-effects = "Com uma opção automática, você não pode alterar o recebimento das atualizações mais recentes nas Configurações. Sem efeito nas edições Home."
 
 [[tweak.choice]]
 key = "ask"
@@ -92,19 +92,19 @@ effect = "Você escolhe as atualizações opcionais nas Configurações e pode a
 
 [[tweak.choice]]
 key = "all"
-label = "Automáticas, com recursos"
+label = "Automáticas, com novidades"
 effect = "As atualizações opcionais são instaladas sozinhas, com recursos que a Microsoft ainda está distribuindo."
 
 [[tweak.choice]]
 key = "updates-only"
-label = "Automáticas, sem recursos"
+label = "Automáticas, sem novidades"
 effect = "As atualizações opcionais são instaladas sozinhas, sem recursos que a Microsoft ainda está distribuindo."
 
 [[tweak]]
 id = "updates.exclude-drivers"
 title = "Excluir drivers do Windows Update"
 summary = "O Windows Update para de instalar atualizações de driver junto com atualizações de qualidade, evitando que um driver problemático chegue sem aviso."
-side-effects = "Você precisa instalar as atualizações de drivers por conta própria, incluindo correções de segurança em drivers, obtendo-as no site do fabricante do PC ou do dispositivo. Alguns recursos novos das atualizações mensais podem ficar desativados até a próxima grande versão do Windows."
+side-effects = "Você precisa instalar as atualizações de drivers por conta própria, incluindo correções de segurança em drivers, obtendo-as no site do fabricante do PC ou do dispositivo. Alguns recursos novos das atualizações mensais podem ficar desativados até a próxima grande versão do Windows. Sem efeito nas edições Home."
 
 [[tweak]]
 id = "updates.new-features"

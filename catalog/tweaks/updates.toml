@@ -8,7 +8,7 @@ summary = "Decides when Windows Update may restart the PC by itself. The other 1
 detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Update > Turn off auto-restart for updates during active hours, enabled with 18 active hours, the longest range Windows accepts by default, that end when the chosen restart hours begin. Sets three REG_DWORD values under HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate: SetActiveHours to 1 (active hours on) and ActiveHoursStart and ActiveHoursEnd to the hours (both 0 to 23), such as 6 and 0 for restarts between midnight and 6 AM. Microsoft's restart guide lists this policy among the restart policies that apply to Windows 11; without it, active hours run from 8 AM to 5 PM or follow what the user set. The Policy CSP reference says that with the policy on the PC won't automatically restart after updates during active hours, and that it has no effect while "No auto-restart with logged-on users for scheduled automatic updates installations" is on, which "Turn off automatic restart while someone is signed in" sets.'''
 level = "simple"
 category = "updates"
-side-effects = "The active hours you set in Settings no longer apply. A PC that is off during the hours you pick takes longer to finish updates that need a restart."
+side-effects = "The active hours you set in Settings no longer apply. A PC that is off during the hours you pick takes longer to finish updates that need a restart. No effect on Home editions."
 source = "https://learn.microsoft.com/windows/deployment/update/waas-restart#registry-keys-used-to-manage-restart"
 
 [[tweak.action]]
@@ -51,7 +51,7 @@ summary = "Decides how long major Windows feature updates wait before they're of
 detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Update > Manage updates offered from Windows Update > Select when Preview Builds and Feature Updates are received, enabled with the chosen deferral. Sets two REG_DWORD values under HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate: DeferFeatureUpdates to 1 and DeferFeatureUpdatesPeriodInDays to the number of days (range 0 to 365 on the General Availability Channel). Microsoft lists the policy for the Pro, Enterprise and Education editions. Windows 11 keeps some features that arrive in monthly updates turned off on PCs whose updates are managed by policies, which Microsoft describes as those that use Windows Update for Business or WSUS to decide which updates are offered; a deferral is such a policy. Those features stay off until the next annual feature update (learn.microsoft.com/windows/whats-new/temporary-enterprise-feature-control).'''
 level = "simple"
 category = "updates"
-side-effects = "Some new features in monthly updates stay off until the next major release. No effect on Home editions."
+side-effects = "Some new features in monthly updates stay off until the next major release. Optional updates may stop too, unless \"Optional updates\" is set. No effect on Home editions."
 source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-update#deferfeatureupdatesperiodindays"
 
 [[tweak.action]]
@@ -93,7 +93,7 @@ level = "advanced"
 category = "updates"
 direction = "weakens"
 risk = "Security fixes arrive later by the days you pick, so known flaws stay open on this PC for longer."
-side-effects = "Some new features in monthly updates stay off until the next major release. No effect on Home editions."
+side-effects = "Some new features in monthly updates stay off until the next major release. Optional updates may stop too, unless \"Optional updates\" is set. No effect on Home editions."
 source = "https://learn.microsoft.com/windows/deployment/update/waas-configure-wufb"
 
 [[tweak.action]]
@@ -133,7 +133,7 @@ summary = "Decides how Windows gets optional updates, which bring fixes and new 
 detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Update > Manage updates offered from Windows Update > Enable optional updates. Sets two REG_DWORD values under HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate: AllowOptionalContent to 3 (users can select which optional updates to receive), 1 (receive them automatically, including gradual feature rollouts) or 2 (receive them automatically, without the rollouts), and SetAllowOptionalContent to 1. The cited page lists the first value. The second turns the policy on: the Policy CSP reference names it (learn.microsoft.com/windows/client-management/mdm/policy-csp-update#allowoptionalcontent) and WindowsUpdate.admx writes both. Applies to Windows 11 22H2 with KB5029351 and later, and to Windows 10 22H2 with KB5032278 and later. Automatic optional updates follow the delay set for monthly updates.'''
 level = "advanced"
 category = "updates"
-side-effects = "No effect on Home editions."
+side-effects = "With an automatic choice, you can't change \"Get the latest updates as soon as they're available\" in Settings. No effect on Home editions."
 source = "https://learn.microsoft.com/windows/deployment/update/waas-configure-wufb"
 
 [[tweak.action]]
@@ -167,7 +167,7 @@ summary = "Windows Update stops installing driver updates together with quality 
 detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Update > Manage updates offered from Windows Update > Do not include drivers with Windows Updates. Sets HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate\ExcludeWUDriversInQualityUpdate (REG_DWORD) to 1 (exclude Windows Update drivers). Applies to Windows 10 1607 and later and Windows 11. Windows 11 keeps some features that arrive in monthly updates turned off on PCs whose updates are managed by policies, which Microsoft describes as those that use Windows Update for Business or WSUS to decide which updates are offered. Microsoft lists this policy among the Windows Update for Business ones but doesn't say whether it is enough on its own (learn.microsoft.com/windows/whats-new/temporary-enterprise-feature-control).'''
 level = "advanced"
 category = "updates"
-side-effects = "You have to install driver updates yourself, including security fixes in drivers, from the PC maker or the device maker. Some new features in monthly updates may stay off until the next major Windows release."
+side-effects = "You have to install driver updates yourself, including security fixes in drivers, from the PC maker or the device maker. Some new features in monthly updates may stay off until the next major Windows release. No effect on Home editions."
 source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-update#excludewudriversinqualityupdate"
 
 [[tweak.action]]

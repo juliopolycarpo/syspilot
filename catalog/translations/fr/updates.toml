@@ -4,7 +4,7 @@
 id = "updates.active-hours"
 title = "Heures des redémarrages de mise à jour"
 summary = "Détermine quand Windows Update peut redémarrer le PC de lui-même. Les 18 autres heures de la journée sont des heures d'activité, pendant lesquelles il ne le fait pas."
-side-effects = "Les heures d'activité définies dans Paramètres ne s'appliquent plus. Un PC éteint aux heures choisies met plus de temps à terminer les mises à jour qui demandent un redémarrage."
+side-effects = "Les heures d'activité définies dans Paramètres ne s'appliquent plus. Un PC éteint aux heures choisies met plus de temps à terminer les mises à jour qui demandent un redémarrage. Sans effet sur les éditions Famille."
 
 [[tweak.choice]]
 key = "0-to-6"
@@ -30,7 +30,7 @@ effect = "Windows Update ne redémarre pas le PC de lui-même de 21 h à 15 h."
 id = "updates.defer-feature"
 title = "Report des mises à jour de fonctionnalités"
 summary = "Détermine combien de temps les mises à jour majeures de fonctionnalités Windows attendent avant d'être proposées. Les mises à jour mensuelles de sécurité et de qualité continuent d'arriver à temps."
-side-effects = "Certaines nouveautés des mises à jour mensuelles restent désactivées jusqu'à la prochaine version majeure. Sans effet sur les éditions Famille."
+side-effects = "Certaines nouveautés des mises à jour mensuelles restent désactivées jusqu'à la prochaine version majeure. Les mises à jour facultatives peuvent aussi cesser, sauf si « Mises à jour facultatives » est défini. Sans effet sur les éditions Famille."
 
 [[tweak.choice]]
 key = "30-days"
@@ -57,7 +57,7 @@ id = "updates.defer-quality"
 title = "Report des mises à jour mensuelles"
 summary = "Détermine combien de temps les mises à jour mensuelles de sécurité et de qualité attendent avant d'être proposées, pour que leurs problèmes éventuels apparaissent d'abord."
 risk = "Les correctifs de sécurité arrivent avec le retard choisi, donc les failles connues restent ouvertes plus longtemps sur ce PC."
-side-effects = "Certaines nouveautés des mises à jour mensuelles restent désactivées jusqu'à la prochaine version majeure. Sans effet sur les éditions Famille."
+side-effects = "Certaines nouveautés des mises à jour mensuelles restent désactivées jusqu'à la prochaine version majeure. Les mises à jour facultatives peuvent aussi cesser, sauf si « Mises à jour facultatives » est défini. Sans effet sur les éditions Famille."
 
 [[tweak.choice]]
 key = "3-days"
@@ -83,7 +83,7 @@ effect = "Les mises à jour mensuelles arrivent 30 jours après leur publication
 id = "updates.optional-updates"
 title = "Mises à jour facultatives"
 summary = "Détermine comment Windows reçoit les mises à jour facultatives, qui apportent des correctifs et des nouveautés avant la mise à jour mensuelle."
-side-effects = "Sans effet sur les éditions Famille."
+side-effects = "Avec un choix automatique, vous ne pouvez pas modifier dans Paramètres la réception des mises à jour les plus récentes. Sans effet sur les éditions Famille."
 
 [[tweak.choice]]
 key = "ask"
@@ -104,7 +104,7 @@ effect = "Les mises à jour facultatives s'installent d'elles-mêmes, sans les n
 id = "updates.exclude-drivers"
 title = "Exclure les pilotes de Windows Update"
 summary = "Windows Update n'installe plus les mises à jour de pilotes avec les mises à jour qualité, donc une mauvaise mise à jour de pilote ne peut pas arriver sans prévenir."
-side-effects = "Vous devez installer vous-même les mises à jour de pilotes, y compris leurs correctifs de sécurité, auprès du fabricant du PC ou de celui du périphérique. Certaines nouveautés des mises à jour mensuelles peuvent rester désactivées jusqu'à la prochaine version majeure de Windows."
+side-effects = "Vous devez installer vous-même les mises à jour de pilotes, y compris leurs correctifs de sécurité, auprès du fabricant du PC ou de celui du périphérique. Certaines nouveautés des mises à jour mensuelles peuvent rester désactivées jusqu'à la prochaine version majeure de Windows. Sans effet sur les éditions Famille."
 
 [[tweak]]
 id = "updates.new-features"

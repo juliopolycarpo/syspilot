@@ -3924,8 +3924,9 @@ enforcer path beside the catalog's, for values the catalog already keeps,
 restores and puts back.
 
 Waiting for monthly updates delays security fixes, so that entry weakens, and
-asks first. Any of these policies can make Windows treat the PC as managed
-and hold back new features, so the page has the policy that turns those on.
+asks first. A delay also makes Windows treat the PC as managed and hold back
+new features, so the page has the policy that turns those on. Microsoft
+doesn't say whether the other policies do the same.
 
 **Not covered.** Pausing updates: the policy takes a start date and ends after
 35 days, so a kept value would stop meaning anything, and Settings pauses

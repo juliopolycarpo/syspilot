@@ -114,7 +114,7 @@ Microsoft documents `NoAutoUpdate` = 1 as "Automatic Updates is disabled" in
 The catalog leaves this out on purpose: security fixes wait until you install
 them, so a PC you don't keep an eye on stays open to flaws that already have
 a fix. "Ask before downloading Windows updates" in the catalog holds the same
-value at 0; don't turn both on, or they will contest it.
+value at 0, so SysPilot refuses to turn both on: turn that one off first.
 
 ## Turn off optional Windows updates
 
@@ -136,8 +136,8 @@ lists `AllowOptionalContent`, where 1 to 3 are the ways to receive them and
 anything else means no optional updates. `WindowsUpdate.admx` shows that the
 policy writes both values, and only the first when it's turned off. No page
 says so, which is why "Optional updates" on the Windows Update page has no
-such choice. It writes the same value as this recipe; don't turn both on, or
-they will contest it.
+such choice. It writes the same value as this recipe, so SysPilot refuses to
+turn both on: set "Optional updates" to "Leave alone" first.
 
 ## Stay on one version of Windows
 

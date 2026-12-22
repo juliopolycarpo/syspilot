@@ -4,7 +4,7 @@
 id = "updates.active-hours"
 title = "Horario de los reinicios por actualizaciones"
 summary = "Decide cuándo puede Windows Update reiniciar el PC por su cuenta. Las otras 18 horas del día son horas activas, en las que no lo hace."
-side-effects = "Las horas activas que configuraste en Configuración dejan de aplicarse. Un PC que está apagado en el horario elegido tarda más en terminar las actualizaciones que necesitan un reinicio."
+side-effects = "Las horas activas que configuraste en Configuración dejan de aplicarse. Un PC que está apagado en el horario elegido tarda más en terminar las actualizaciones que necesitan un reinicio. No tiene efecto en las ediciones Home."
 
 [[tweak.choice]]
 key = "0-to-6"
@@ -30,7 +30,7 @@ effect = "Windows Update no reinicia el PC por su cuenta de 21:00 a 15:00."
 id = "updates.defer-feature"
 title = "Aplazamiento de las actualizaciones de funciones"
 summary = "Decide cuánto esperan las grandes actualizaciones de funciones de Windows antes de ofrecerse. Las actualizaciones mensuales de seguridad y calidad siguen llegando a tiempo."
-side-effects = "Algunas funciones nuevas de las actualizaciones mensuales quedan desactivadas hasta la próxima versión principal. No tiene efecto en las ediciones Home."
+side-effects = "Algunas funciones nuevas de las actualizaciones mensuales quedan desactivadas hasta la próxima versión principal. Las actualizaciones opcionales también pueden dejar de llegar, salvo que \"Actualizaciones opcionales\" esté configurado. No tiene efecto en las ediciones Home."
 
 [[tweak.choice]]
 key = "30-days"
@@ -57,7 +57,7 @@ id = "updates.defer-quality"
 title = "Aplazamiento de las actualizaciones mensuales"
 summary = "Decide cuánto esperan las actualizaciones mensuales de seguridad y calidad antes de ofrecerse, para que los problemas de alguna aparezcan antes."
 risk = "Las correcciones de seguridad llegan con el retraso que elijas, así que las vulnerabilidades conocidas siguen abiertas en este PC durante más tiempo."
-side-effects = "Algunas funciones nuevas de las actualizaciones mensuales quedan desactivadas hasta la próxima versión principal. No tiene efecto en las ediciones Home."
+side-effects = "Algunas funciones nuevas de las actualizaciones mensuales quedan desactivadas hasta la próxima versión principal. Las actualizaciones opcionales también pueden dejar de llegar, salvo que \"Actualizaciones opcionales\" esté configurado. No tiene efecto en las ediciones Home."
 
 [[tweak.choice]]
 key = "3-days"
@@ -83,7 +83,7 @@ effect = "Las actualizaciones mensuales llegan 30 días después de que Microsof
 id = "updates.optional-updates"
 title = "Actualizaciones opcionales"
 summary = "Decide cómo recibe Windows las actualizaciones opcionales, que traen correcciones y funciones nuevas antes de la actualización mensual."
-side-effects = "No tiene efecto en las ediciones Home."
+side-effects = "Con una opción automática, no puedes cambiar en Configuración la recepción de las actualizaciones más recientes. No tiene efecto en las ediciones Home."
 
 [[tweak.choice]]
 key = "ask"
@@ -92,19 +92,19 @@ effect = "Eliges las actualizaciones opcionales en Configuración, donde tambié
 
 [[tweak.choice]]
 key = "all"
-label = "Automáticas, con funciones"
+label = "Automáticas, con novedades"
 effect = "Las actualizaciones opcionales se instalan solas, con funciones que Microsoft todavía está distribuyendo."
 
 [[tweak.choice]]
 key = "updates-only"
-label = "Automáticas, sin funciones"
+label = "Automáticas, sin novedades"
 effect = "Las actualizaciones opcionales se instalan solas, sin funciones que Microsoft todavía está distribuyendo."
 
 [[tweak]]
 id = "updates.exclude-drivers"
 title = "Excluir los controladores de Windows Update"
 summary = "Windows Update deja de instalar actualizaciones de controladores junto con las actualizaciones de calidad, así que una actualización de controlador defectuosa no puede llegar sin aviso."
-side-effects = "Tienes que instalar tú mismo las actualizaciones de controladores, incluidas las correcciones de seguridad, desde el fabricante del PC o del dispositivo. Es posible que algunas funciones nuevas de las actualizaciones mensuales queden desactivadas hasta la próxima versión principal de Windows."
+side-effects = "Tienes que instalar tú mismo las actualizaciones de controladores, incluidas las correcciones de seguridad, desde el fabricante del PC o del dispositivo. Es posible que algunas funciones nuevas de las actualizaciones mensuales queden desactivadas hasta la próxima versión principal de Windows. No tiene efecto en las ediciones Home."
 
 [[tweak]]
 id = "updates.new-features"

@@ -66,7 +66,7 @@ Windows.
 | `summary`      | yes              | What the user will notice, in plain words, ending with a period. Shown at both levels.       |
 | `detail`       | Advanced entries | The mechanism: policy name, key, value, what each value means, which editions honor it.      |
 | `level`        | yes              | `simple` or `advanced`.                                                                      |
-| `category`     | yes              | `performance`, `power`, `privacy`, `security`, `reliability`, `other`, `edge` or `region`. Must match the file. |
+| `category`     | yes              | `performance`, `power`, `privacy`, `security`, `reliability`, `other`, `edge`, `region` or `updates`. Must match the file. |
 | `section`      | Edge entries     | Heading the entry is listed under on its page, in sentence case. Required for Edge entries; the `region` entries use it too, and other categories can. The entries of a section follow each other in the file. |
 | `direction`    | security entries | `hardens` or `weakens`. Allowed on other categories when it is meaningful.                   |
 | `risk`         | weakening        | The danger in plain words, ending with a period.                                             |
