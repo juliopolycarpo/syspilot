@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use syspilot_proto::Instance;
 use syspilot_proto::catalog::Category;
-use syspilot_proto::message::Request;
+use syspilot_proto::message::{Keep, Request, TweakChange};
 use syspilot_proto::power::PowerChange;
 use syspilot_proto::profile::{CustomAction, LoggingConfig, UpdateMode};
 use syspilot_proto::region::RegionChoices;
@@ -308,7 +308,9 @@ pub enum Dialog {
     Weakens {
         /// Tweak ID.
         id: String,
-        /// Tweak title.
+        /// What is kept of it when the user agrees.
+        keep: Keep,
+        /// Tweak title, with the choice when it is the choice that weakens.
         title: String,
         /// The risk, from the catalog.
         risk: String,
@@ -344,7 +346,9 @@ pub enum Dialog {
     Together {
         /// Tweak ID.
         id: String,
-        /// Whether the entries are turned on.
+        /// What is kept of the tweak when the user agrees.
+        keep: Keep,
+        /// Whether the other entries are turned on.
         on: bool,
         /// Tweak title.
         title: String,
@@ -364,33 +368,57 @@ pub enum Flipped {
     Ask(Dialog),
 }
 
-/// What turning the tweak `id` on or off leads to, from what `snapshot`
-/// reports: a question when it weakens the PC, when entries it requires are
-/// off, or when entries that are on require it. The service refuses the
-/// last two when asked for the tweak alone, so the app asks to change them
-/// together.
+/// What turning the tweak `id` on or off leads to; see [`tweak_change`].
 pub fn tweak_flip(snapshot: &Snapshot, id: &str, on: bool, language: Language) -> Flipped {
+    let keep = if on { Keep::Default } else { Keep::LeaveAlone };
+    tweak_change(snapshot, id, keep, language)
+}
+
+/// What asking to `keep` something of the tweak `id` leads to, from what
+/// `snapshot` reports: a question when it weakens the PC, when entries it
+/// requires are off, or when entries that are on require it. The service
+/// refuses the last two when asked for the tweak alone, so the app asks to
+/// change them together.
+pub fn tweak_change(snapshot: &Snapshot, id: &str, keep: Keep, language: Language) -> Flipped {
     let catalog = &snapshot.catalog;
-    let alone = Flipped::Send(Request::SetTweak { id: id.to_owned(), enabled: on });
+    let alone = Flipped::Send(keep_request(id, &keep));
     let Some(tweak) = catalog.get(id) else { return alone };
-    if on && tweak.weakens() {
-        return Flipped::Ask(Dialog::Weakens {
-            id: id.to_owned(),
-            title: model::tweak_title(tweak, language),
-            risk: model::tweak_risk(tweak, language).unwrap_or_default(),
-        });
-    }
-    let enabled = model::enabled_entry_ids(snapshot);
-    let others = if on {
-        catalog.unmet_requirements(&enabled, id)
-    } else {
-        catalog.enabled_dependents(&enabled, id)
+    let choice = match &keep {
+        Keep::LeaveAlone => None,
+        Keep::Default => tweak.default_choice(),
+        Keep::Choice(key) => tweak.choice(key),
     };
+    if keep != Keep::LeaveAlone {
+        let title = model::tweak_title(tweak, language);
+        let at_risk = choice
+            .and_then(|choice| {
+                let risk = model::choice_risk(tweak, choice, language)?;
+                let label = model::choice_label(tweak, choice, language);
+                Some((format!("{title}{} {label}", syspilot_text::format::colon(language)), risk))
+            })
+            .or_else(|| {
+                let risk = tweak.weakens().then(|| model::tweak_risk(tweak, language))?;
+                Some((title, risk.unwrap_or_default()))
+            });
+        if let Some((title, risk)) = at_risk {
+            return Flipped::Ask(Dialog::Weakens { id: id.to_owned(), keep, title, risk });
+        }
+    }
+    let (enabled, kept) = (model::enabled_entry_ids(snapshot), model::kept_choices(snapshot));
+    let mut on = keep != Keep::LeaveAlone;
+    let mut others = if on { catalog.unmet_requirements(&enabled, &kept, id) } else { Vec::new() };
+    // What others build on is the default choice: any other one leaves them
+    // with nothing to do, as turning the entry off does.
+    if others.is_empty() && (!on || choice != tweak.default_choice()) {
+        on = false;
+        others = catalog.enabled_dependents(&enabled, id);
+    }
     if others.is_empty() {
         return alone;
     }
     Flipped::Ask(Dialog::Together {
         id: id.to_owned(),
+        keep,
         on,
         title: model::tweak_title(tweak, language),
         others: others.iter().map(|other| other.id.clone()).collect(),
@@ -442,10 +470,25 @@ impl Dialog {
     }
 }
 
-/// The one change that turns the tweak `id` and `others` on or off.
-fn together_request(id: &str, on: bool, mut others: Vec<String>) -> Request {
-    others.push(id.to_owned());
-    Request::SetTweaks { ids: others, enabled: on }
+/// The request that keeps `keep` of the tweak `id` and changes nothing else.
+fn keep_request(id: &str, keep: &Keep) -> Request {
+    match keep {
+        Keep::LeaveAlone => Request::SetTweak { id: id.to_owned(), enabled: false },
+        Keep::Default => Request::SetTweak { id: id.to_owned(), enabled: true },
+        Keep::Choice(_) => {
+            Request::ChangeTweaks(vec![TweakChange { id: id.to_owned(), keep: keep.clone() }])
+        }
+    }
+}
+
+/// The one change that keeps `keep` of the tweak `id` and turns `others` on
+/// or off.
+fn together_request(id: &str, keep: Keep, on: bool, others: Vec<String>) -> Request {
+    let with_it = if on { Keep::Default } else { Keep::LeaveAlone };
+    let mut changes: Vec<TweakChange> =
+        others.into_iter().map(|id| TweakChange { id, keep: with_it.clone() }).collect();
+    changes.push(TweakChange { id: id.to_owned(), keep });
+    Request::ChangeTweaks(changes)
 }
 
 /// The name under which a device's tuning switch waits for the service, in
@@ -520,6 +563,8 @@ pub enum Message {
     Filter(String),
     /// A tweak switch was flipped.
     Toggle(String, bool),
+    /// A line of the list of a tweak's choices was picked, by its ID.
+    Choose(String, Option<usize>),
     /// A custom action switch was flipped.
     ToggleCustom(String, bool),
     /// "Apply again" on an entry.
@@ -673,6 +718,9 @@ pub struct App {
     pub filter: String,
     /// Switch positions the user chose that the service has not confirmed.
     pub pending: HashMap<String, bool>,
+    /// What the user last picked from a tweak's list of choices, by the
+    /// tweak's ID. It counts only while [`Self::pending`] has the ID.
+    picked: HashMap<String, Keep>,
     /// The question being asked, if any.
     pub dialog: Option<Dialog>,
     /// A message about the last thing that went wrong (or right).
@@ -984,6 +1032,13 @@ impl App {
         })
     }
 
+    /// The callback of the list of the choices of the tweak `id`, the same one
+    /// on every draw.
+    pub fn choose_from(&self, id: &str, context: &ViewContext<Self>) -> Callback<Option<usize>> {
+        self.presses
+            .choose(id, |id| context.callback(move |line| Message::Choose(id.clone(), line)))
+    }
+
     /// Where a tweak's switch should stand: the user's choice while a request
     /// is under way, otherwise what the service reports.
     pub fn switch_position(&self, id: &str) -> bool {
@@ -991,6 +1046,25 @@ impl App {
         self.pending.get(id).copied().unwrap_or_else(|| {
             self.snapshot.states.iter().any(|status| status.id == id && status.enabled)
         })
+    }
+
+    /// The line the list of `id`'s choices should stand at: the user's pick
+    /// while a request is under way, otherwise what the service reports.
+    pub fn choice_line(&self, id: &str) -> Option<usize> {
+        let tweak = self.snapshot.catalog.get(id)?;
+        let picked = self.pending.contains_key(id).then(|| self.picked.get(id)).flatten();
+        match picked {
+            Some(Keep::LeaveAlone) => Some(0),
+            Some(Keep::Choice(key)) => model::choice_line(tweak, Some(key)),
+            Some(Keep::Default) | None => {
+                let status = self.snapshot.states.iter().find(|status| status.id == id);
+                match status.filter(|status| status.enabled) {
+                    // On, with a choice this version doesn't know: no line.
+                    Some(status) => model::choice_line(tweak, Some(status.choice.as_deref()?)),
+                    None => Some(0),
+                }
+            }
+        }
     }
 
     /// Where the switch under `key` stands: the user's choice while a
@@ -1348,6 +1422,7 @@ impl App {
             processes: Processes::default(),
             filter: String::new(),
             pending: HashMap::new(),
+            picked: HashMap::new(),
             dialog: None,
             notice: None,
             form: CustomForm::default(),
@@ -1469,6 +1544,24 @@ impl App {
         }
     }
 
+    /// A line of the list of `id`'s choices was picked. Moving the list from
+    /// code raises the same event, so only another line than the one it
+    /// stands at is the user's doing.
+    fn choose(&mut self, id: &str, line: Option<usize>, background: &impl Background) {
+        let Some(keep) = self.snapshot.catalog.get(id).and_then(|t| model::keep_at(t, line)) else {
+            return;
+        };
+        if self.choice_line(id) == line || !self.can_change() {
+            return;
+        }
+        self.pending.insert(id.to_owned(), keep != Keep::LeaveAlone);
+        self.picked.insert(id.to_owned(), keep.clone());
+        match tweak_change(&self.snapshot, id, keep, self.language) {
+            Flipped::Ask(dialog) => self.dialog = Some(dialog),
+            Flipped::Send(request) => self.send(Some(id.to_owned()), request, background),
+        }
+    }
+
     fn toggle_custom(&mut self, id: String, on: bool, context: &ComponentContext<Self>) {
         if self.switch_position(&id) == on || !self.can_change() {
             return;
@@ -1486,11 +1579,12 @@ impl App {
         let agreed = result == ContentDialogResult::Primary;
         match dialog {
             Dialog::Process(change) => self.answer_process(change, agreed, context),
-            Dialog::Weakens { id, .. } if agreed => {
-                self.send(Some(id.clone()), Request::SetTweak { id, enabled: true }, context);
+            Dialog::Weakens { id, keep, .. } if agreed => {
+                let request = keep_request(&id, &keep);
+                self.send(Some(id), request, context);
             }
-            Dialog::Together { id, on, others, .. } if agreed => {
-                let request = together_request(&id, on, others);
+            Dialog::Together { id, keep, on, others, .. } if agreed => {
+                let request = together_request(&id, keep, on, others);
                 self.send(Some(id), request, context);
             }
             // Declined: the switch goes back to what the service reports.
@@ -1787,6 +1881,7 @@ impl Component for App {
                 self.filter = text;
             }
             Message::Toggle(id, on) => self.toggle_tweak(id, on, context),
+            Message::Choose(id, line) => self.choose(&id, line, context),
             Message::ToggleCustom(id, on) => self.toggle_custom(id, on, context),
             Message::Reapply(id) => {
                 self.send_action(&Action::Reapply(id.clone()), Request::Reapply { id }, context);
@@ -2338,6 +2433,9 @@ impl App {
                     fr: "Supprimer",
                 }),
             ),
+            Some(Dialog::Together { on: false, keep: Keep::Choice(_), title, names, .. }) => {
+                model::choice_turns_off_question(title, names, language)
+            }
             Some(Dialog::Together { on, title, others, names, .. }) => {
                 model::together_question(*on, title, names, others.len() + 1, language)
             }
@@ -2460,18 +2558,20 @@ mod tests {
             dialog,
             Dialog::Together {
                 id: DEPENDENT.into(),
+                keep: Keep::Default,
                 on: true,
                 title: "Turn off Widgets".into(),
                 others: vec![REQUIRED.into()],
-                names: "\"Turn off transparency effects\"".into(),
+                names: "\"Transparency effects\"".into(),
             }
         );
         assert_eq!(dialog.held_switch().as_deref(), Some(DEPENDENT));
         assert_eq!(dialog.default_button(), ContentDialogButton::None, "(on): the action button");
-        let Dialog::Together { id, on, others, .. } = dialog else { unreachable!() };
+        let Dialog::Together { id, keep, on, others, .. } = dialog else { unreachable!() };
+        let turn_on = |id: &str| TweakChange { id: id.into(), keep: Keep::Default };
         assert_eq!(
-            together_request(&id, on, others),
-            Request::SetTweaks { ids: vec![REQUIRED.into(), DEPENDENT.into()], enabled: true },
+            together_request(&id, keep, on, others),
+            Request::ChangeTweaks(vec![turn_on(REQUIRED), turn_on(DEPENDENT)]),
             "(agreed): expected one change of both"
         );
     }
@@ -2486,8 +2586,9 @@ mod tests {
             dialog,
             Dialog::Together {
                 id: REQUIRED.into(),
+                keep: Keep::LeaveAlone,
                 on: false,
-                title: "Turn off transparency effects".into(),
+                title: "Transparency effects".into(),
                 others: vec![DEPENDENT.into()],
                 names: "\"Turn off Widgets\"".into(),
             }
@@ -2511,6 +2612,72 @@ mod tests {
         }
     }
 
+    fn picked(key: &str) -> Keep {
+        Keep::Choice(key.into())
+    }
+
+    #[test]
+    fn a_picked_choice_is_sent_by_its_key_and_leaving_alone_turns_the_tweak_off() {
+        let snapshot = snapshot_with_requirement(DEPENDENT, REQUIRED, &[]);
+        let change = |keep| tweak_change(&snapshot, REQUIRED, keep, Language::English);
+        for key in ["on", "off"] {
+            let sent = vec![TweakChange { id: REQUIRED.into(), keep: picked(key) }];
+            assert_eq!(change(picked(key)), Flipped::Send(Request::ChangeTweaks(sent)), "({key})");
+        }
+        assert_eq!(
+            change(Keep::LeaveAlone),
+            Flipped::Send(Request::SetTweak { id: REQUIRED.into(), enabled: false })
+        );
+    }
+
+    /// Off is the default of the transparency entry, so what needs it needs
+    /// that choice.
+    #[test]
+    fn another_choice_of_a_required_tweak_asks_to_turn_off_what_needs_it() {
+        let snapshot = snapshot_with_requirement(DEPENDENT, REQUIRED, &[DEPENDENT, REQUIRED]);
+        let default = tweak_change(&snapshot, REQUIRED, picked("off"), Language::English);
+        assert!(matches!(default, Flipped::Send(_)), "(its default) | received: {default:?}");
+
+        let flipped = tweak_change(&snapshot, REQUIRED, picked("on"), Language::English);
+        let Flipped::Ask(dialog) = flipped else {
+            panic!("(another choice, dependent on): expected a question | received: {flipped:?}");
+        };
+        assert_eq!(dialog.default_button(), ContentDialogButton::Close);
+        let Dialog::Together { id, keep, on, others, .. } = dialog else {
+            panic!("(another choice): expected the question about both | received: {dialog:?}");
+        };
+        assert_eq!(
+            together_request(&id, keep, on, others),
+            Request::ChangeTweaks(vec![
+                TweakChange { id: DEPENDENT.into(), keep: Keep::LeaveAlone },
+                TweakChange { id: REQUIRED.into(), keep: picked("on") },
+            ])
+        );
+    }
+
+    #[test]
+    fn a_choice_with_a_risk_asks_with_its_own_risk_and_the_others_do_not() {
+        let mut snapshot = tests::demo_snapshot();
+        let catalog = Arc::make_mut(&mut snapshot.catalog);
+        let tweak = catalog.tweaks.iter_mut().find(|tweak| tweak.id == REQUIRED).unwrap();
+        tweak.choices[0].risk = Some("Less safe.".into());
+        let key = tweak.choices[0].key.clone();
+        let flipped = tweak_change(&snapshot, REQUIRED, picked(&key), Language::English);
+        assert_eq!(
+            flipped,
+            Flipped::Ask(Dialog::Weakens {
+                id: REQUIRED.into(),
+                keep: picked(&key),
+                title: "Transparency effects: On".into(),
+                risk: "Less safe.".into(),
+            })
+        );
+        for keep in [picked("off"), Keep::LeaveAlone] {
+            let flipped = tweak_change(&snapshot, REQUIRED, keep.clone(), Language::English);
+            assert!(matches!(flipped, Flipped::Send(_)), "({keep:?}) | received: {flipped:?}");
+        }
+    }
+
     #[test]
     fn turning_on_a_weakening_tweak_still_asks_about_the_risk() {
         let snapshot = tests::demo_snapshot();
@@ -2531,6 +2698,7 @@ mod tests {
     fn a_dialog_holds_the_flip_it_asks_about_and_no_other() {
         let weakens = Dialog::Weakens {
             id: "security.mitigations".into(),
+            keep: Keep::Default,
             title: "Turn off mitigations".into(),
             risk: "x".into(),
         };
@@ -2571,7 +2739,12 @@ mod tests {
             Dialog::ClearHistory,
             Dialog::RemoveCustom { id: "custom.a".into(), title: "A".into() },
             Dialog::RemovePlan { guid: "g".into(), name: "n".into() },
-            Dialog::Weakens { id: "a".into(), title: "A".into(), risk: "x".into() },
+            Dialog::Weakens {
+                id: "a".into(),
+                keep: Keep::Default,
+                title: "A".into(),
+                risk: "x".into(),
+            },
         ];
         for dialog in guarded {
             let received = dialog.default_button();
@@ -3012,6 +3185,62 @@ mod tests {
         fn region_choices(&self) -> Result<RegionChoices, Failure> {
             Ok(RegionChoices::default())
         }
+    }
+
+    /// The demo with `other.transparency` kept at `choice`, or left alone.
+    fn demo_keeping(choice: Option<&str>) -> Snapshot {
+        let mut snapshot = demo_snapshot();
+        let status = snapshot.states.iter_mut().find(|status| status.id == "other.transparency");
+        let status = status.unwrap();
+        (status.enabled, status.choice) = (choice.is_some(), choice.map(str::to_owned));
+        snapshot
+    }
+
+    #[test]
+    fn the_list_stands_at_the_pick_until_the_service_answers() {
+        const ID: &str = "other.transparency";
+        let refused = Err(Failure::NotRunning);
+        for (answer, after) in [(Ok(()), "off"), (refused, "on")] {
+            let service = RecordingService::answering(answer.clone(), demo_keeping(Some("on")));
+            let mut app = app_on(&service, Page::Home);
+            let background = RecordingBackground::default();
+            assert_eq!(
+                app.choice_line(ID),
+                Some(1),
+                "(kept on): expected the line after the first"
+            );
+
+            // The list raises the event for the line it already stands at too.
+            app.choose(ID, Some(1), &background);
+            app.choose(ID, None, &background);
+            assert!(background.names().is_empty(), "(no other line picked): expected no request");
+
+            app.choose(ID, Some(2), &background);
+            assert_eq!(app.choice_line(ID), Some(2), "(sent): expected the list at the pick");
+            service.report(demo_keeping(Some(after)));
+            for message in background.run_named("send") {
+                deliver(&mut app, message, &background);
+            }
+            for message in background.run_named("load") {
+                deliver(&mut app, message, &background);
+            }
+            let expected = if after == "off" { Some(2) } else { Some(1) };
+            assert_eq!(app.choice_line(ID), expected, "(answered {answer:?})");
+            let change = TweakChange { id: ID.into(), keep: Keep::Choice("off".into()) };
+            assert_eq!(service.received(), [Request::ChangeTweaks(vec![change])]);
+        }
+    }
+
+    #[test]
+    fn the_list_stands_at_its_first_line_when_left_alone_and_at_none_for_an_unknown_choice() {
+        let line = |snapshot| App::showing(snapshot).choice_line("other.transparency");
+        assert_eq!(line(demo_keeping(None)), Some(0));
+        assert_eq!(line(demo_keeping(Some("from-a-later-version"))), None);
+        let mut unnamed = demo_keeping(Some("on"));
+        for status in &mut unnamed.states {
+            status.choice = None;
+        }
+        assert_eq!(line(unnamed), None, "(on, with a choice the service couldn't name)");
     }
 
     /// What the healthy demo reports, hardware answers included.

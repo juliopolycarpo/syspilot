@@ -50,7 +50,9 @@ added `SetTweaks`, the `Requires` and `RequiredBy` refusals and
 `Inapplicable::RequirementOff`. Version 27 adds `ProcessRules` and
 `ChangeProcess` and the `ProcessRules` reply. Version 28 adds `keep` to each saved
 rule and the paused process identities to the report. Version 29 sends the
-catalog without its descriptions.
+catalog without its descriptions. Version 30 gives a catalog entry its
+choices, adds `ChangeTweaks` and `Inapplicable::ChoiceMissing`, and reports
+the choice kept in `EntryStatus.choice`; the profile gains `choices`.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first
@@ -122,6 +124,7 @@ none either: a subscription with nothing to report is quiet.
 | `SetTweaks { ids, enabled }`    | `Ok`          | yes             |
 | `ProcessRules`                  | `ProcessRules` | yes             |
 | `ChangeProcess(Change)`         | `Ok`          | yes             |
+| `ChangeTweaks(changes)`         | `Ok`          | yes             |
 
 `ProcessRules` returns saved launch rules, paused identities, removed paths with pending
 restorations, and the last 64 changes and failures since service start,
@@ -139,6 +142,11 @@ refused. It is how an entry goes on with the entries it requires, and how a
 required entry goes off with those that need it, in any order. `SetTweak`
 alone is refused with `Requires` or `RequiredBy`, which name the others.
 
+`ChangeTweaks` is the same for entries with choices: each change names an entry
+and what to keep of it, `LeaveAlone`, `Default` or `Choice(key)`. `enabled` in
+the other two stands for `Default`, and off for `LeaveAlone`. A key the entry
+doesn't have is refused, as are two different changes to one entry.
+
 Any request can instead be answered with `Refused(Refusal { code, reason })`.
 The reason is data (`RefusalReason`: which entry, which plan, what Windows
 didn't do and its error), and the app words it in its own language; its
@@ -147,7 +155,8 @@ English `Display` is what the command line prints. A reason in technical words
 
 `Catalog` answers with every entry's ID, title, actions and conditions, and
 with empty texts for the rest (`summary`, `detail`, `side_effects`, `source`,
-and `risk`, which stays present and empty for an entry that has one). A client
+a choice's `label` and `effect`, and `risk`, which stays present and empty where
+there is one). A client
 fills them in by ID with `Catalog::take_texts` from its own copy,
 `syspilot_text::catalog::english` ([decision 100](decisions.md#100-the-service-carries-the-catalog-without-its-descriptions)).
 

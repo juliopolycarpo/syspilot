@@ -4,7 +4,8 @@
 //! [`Action`]s. The catalog is written in TOML (`catalog/tweaks/*.toml`),
 //! validated by [`Catalog::parse`], and sent to the UI over IPC.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -81,6 +82,38 @@ pub enum Reboot {
     Restart,
 }
 
+/// One of the values an entry offers, when Microsoft documents more than one
+/// that people want kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Choice {
+    /// Stable name within the entry, used in the profile and on the command
+    /// line, e.g. `weekly`.
+    pub key: String,
+    /// The choice as the list shows it, in sentence case.
+    pub label: String,
+    /// What the user will notice with this choice, in plain language.
+    pub effect: String,
+    /// The risk in plain words, for a choice that weakens the system.
+    pub risk: Option<String>,
+    /// The number each action of the entry writes, in the order of the
+    /// actions.
+    pub values: Vec<u32>,
+}
+
+impl Choice {
+    /// This choice with only its key and its values, and a sign of its risk;
+    /// see [`Catalog::without_texts`].
+    fn without_texts(self) -> Self {
+        Self {
+            label: String::new(),
+            effect: String::new(),
+            risk: self.risk.map(|_| String::new()),
+            ..self
+        }
+    }
+}
+
 /// One catalog entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -133,6 +166,11 @@ pub struct Tweak {
     /// off while this one is on.
     #[serde(default)]
     pub requires: Vec<String>,
+    /// The values the entry offers, in display order; empty for an entry
+    /// that has one. The choice whose values the actions carry is the
+    /// default: what a profile that only names the entry keeps.
+    #[serde(rename = "choice", default)]
+    pub choices: Vec<Choice>,
 }
 
 /// One catalog file.
@@ -199,6 +237,8 @@ pub enum EntryProblem {
     /// An entry that weakens the system has requirements: turning it on
     /// would ask two questions.
     WeakensWithRequirement,
+    /// A choice breaks a rule: which one, and what was expected of it.
+    Choice(String, &'static str),
 }
 
 impl fmt::Display for CatalogError {
@@ -261,6 +301,9 @@ impl fmt::Display for EntryProblem {
             Self::WeakensWithRequirement => f.write_str(
                 "expected no requires on an entry that weakens the system | received: both",
             ),
+            Self::Choice(key, expected) => {
+                write!(f, "expected {expected} | received: the choice {key:?}")
+            }
         }
     }
 }
@@ -288,6 +331,7 @@ impl Tweak {
             side_effects: String::new(),
             source: String::new(),
             risk: self.risk.map(|_| String::new()),
+            choices: self.choices.into_iter().map(Choice::without_texts).collect(),
             ..self
         }
     }
@@ -299,6 +343,108 @@ impl Tweak {
         self.side_effects.clone_from(&described.side_effects);
         self.source.clone_from(&described.source);
         self.risk.clone_from(&described.risk);
+        for choice in &mut self.choices {
+            if let Some(described) = described.choice(&choice.key) {
+                choice.label.clone_from(&described.label);
+                choice.effect.clone_from(&described.effect);
+                choice.risk.clone_from(&described.risk);
+            }
+        }
+    }
+
+    /// Whether the entry, or one of its choices, trades security or
+    /// reliability for something else.
+    pub fn can_weaken(&self) -> bool {
+        self.weakens() || self.choices.iter().any(|choice| choice.risk.is_some())
+    }
+
+    /// The choice named `key`.
+    pub fn choice(&self, key: &str) -> Option<&Choice> {
+        self.choices.iter().find(|choice| choice.key == key)
+    }
+
+    /// The choice kept when none is named: the one whose values the actions
+    /// carry. `None` for an entry without choices.
+    pub fn default_choice(&self) -> Option<&Choice> {
+        self.choices.iter().find(|choice| {
+            choice.values.len() == self.actions.len()
+                && self
+                    .actions
+                    .iter()
+                    .zip(&choice.values)
+                    .all(|(action, value)| action.with_value(*value).as_ref() == Some(action))
+        })
+    }
+
+    /// The choice `key` names, or the default for `None`.
+    pub fn choice_or_default(&self, key: Option<&str>) -> Option<&Choice> {
+        key.map_or_else(|| self.default_choice(), |key| self.choice(key))
+    }
+
+    /// The settings the entry makes with the choice `key`, or with its
+    /// default for `None`. `None` when the entry has no such choice.
+    pub fn actions_for(&self, key: Option<&str>) -> Option<Cow<'_, [Action]>> {
+        let Some(key) = key else { return Some(Cow::Borrowed(&self.actions)) };
+        let values = &self.choice(key)?.values;
+        self.actions
+            .iter()
+            .zip(values)
+            .map(|(action, value)| action.with_value(*value))
+            .collect::<Option<Vec<Action>>>()
+            .map(Cow::Owned)
+    }
+
+    /// Checks the choices: names and texts, one number per action, no two
+    /// that set the same, and one that is the default.
+    fn validate_choices(&self) -> Result<(), EntryProblem> {
+        let Some(first) = self.choices.first() else { return Ok(()) };
+        let problem =
+            |choice: &Choice, expected| Err(EntryProblem::Choice(choice.key.clone(), expected));
+        if self.audit {
+            return problem(first, "no choices on a check");
+        }
+        if self.choices.len() == 1 {
+            return problem(first, "at least two choices, or none");
+        }
+        for (index, choice) in self.choices.iter().enumerate() {
+            let key_ok = !choice.key.is_empty()
+                && choice
+                    .key
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            if !key_ok {
+                return problem(choice, "a key of [a-z0-9-], like weekly");
+            }
+            if choice.label.trim().is_empty() || choice.effect.trim().is_empty() {
+                return problem(choice, "a label and an effect");
+            }
+            if choice.risk.as_deref().is_some_and(|risk| risk.trim().is_empty()) {
+                return problem(choice, "a risk text, or no risk");
+            }
+            if choice.risk.is_some() && self.level == Level::Simple {
+                return problem(choice, "level advanced for a choice that weakens the system");
+            }
+            if choice.values.len() != self.actions.len() {
+                return problem(choice, "one value per action");
+            }
+            if self
+                .actions
+                .iter()
+                .zip(&choice.values)
+                .any(|(action, value)| action.with_value(*value).is_none())
+            {
+                return problem(choice, "actions that hold a number (dword or power)");
+            }
+            let earlier = &self.choices[..index];
+            if earlier.iter().any(|other| other.key == choice.key || other.values == choice.values)
+            {
+                return problem(choice, "choices with their own key and values");
+            }
+        }
+        if self.default_choice().is_none() {
+            return problem(first, "one choice with the values the actions carry");
+        }
+        Ok(())
     }
 
     /// Triggers that apply to the action at `index`: the declared ones, or
@@ -349,7 +495,7 @@ impl Tweak {
                 return Err(EntryProblem::SimpleNotReversible);
             }
         }
-        Ok(())
+        self.validate_choices()
     }
 }
 
@@ -393,7 +539,7 @@ impl Catalog {
     fn check_requirements(&self) -> Result<(), CatalogError> {
         for tweak in self.tweaks.iter().filter(|tweak| !tweak.requires.is_empty()) {
             let entry = |problem| CatalogError::Entry { id: tweak.id.clone(), problem };
-            if tweak.weakens() {
+            if tweak.can_weaken() {
                 return Err(entry(EntryProblem::WeakensWithRequirement));
             }
             for id in &tweak.requires {
@@ -467,11 +613,26 @@ impl Catalog {
         }
     }
 
-    /// The entries `id` requires that aren't among `enabled`, in the order
-    /// of [`Self::requirements_of`]. Empty when `id` may be turned on.
-    pub fn unmet_requirements(&self, enabled: &[String], id: &str) -> Vec<&Tweak> {
+    /// The entries `id` requires that aren't among `enabled`, or are kept at
+    /// another choice than their default, in the order of
+    /// [`Self::requirements_of`]. `choices` holds the choices that were
+    /// named, by ID. Empty when `id` may be turned on.
+    ///
+    /// The default is the choice that turns the feature on: an entry that
+    /// builds on Storage Sense does nothing while Storage Sense is kept off.
+    pub fn unmet_requirements(
+        &self,
+        enabled: &[String],
+        choices: &BTreeMap<String, String>,
+        id: &str,
+    ) -> Vec<&Tweak> {
         let mut unmet = self.requirements_of(id);
-        unmet.retain(|required| required.id != id && !enabled.contains(&required.id));
+        unmet.retain(|required| {
+            let at_default = choices.get(&required.id).is_none_or(|key| {
+                required.default_choice().is_some_and(|default| default.key == *key)
+            });
+            required.id != id && !(enabled.contains(&required.id) && at_default)
+        });
         unmet
     }
 
@@ -841,6 +1002,129 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Ad
         assert_eq!(other, expected);
     }
 
+    /// An entry with choices, its text changed by `replace`.
+    fn with_choices(replace: &[(&str, &str)]) -> Result<Catalog, CatalogError> {
+        let mut text = r#"
+[[tweak]]
+id = "privacy.pace"
+title = "Pace"
+summary = "How often it runs."
+level = "advanced"
+category = "privacy"
+source = "https://learn.microsoft.com/windows/"
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test', name = "Pace", data = { dword = 7 } }
+[[tweak.choice]]
+key = "daily"
+label = "Daily"
+effect = "Runs every day."
+values = [1]
+[[tweak.choice]]
+key = "weekly"
+label = "Weekly"
+effect = "Runs every week."
+values = [7]
+"#
+        .to_owned();
+        for (from, to) in replace {
+            assert!(text.contains(from), "(entry with choices): expected {from:?} in the text");
+            text = text.replace(from, to);
+        }
+        Catalog::parse(&text)
+    }
+
+    #[test]
+    fn the_default_choice_is_the_one_the_actions_carry() {
+        let catalog = with_choices(&[]).unwrap();
+        let tweak = &catalog.tweaks[0];
+        let key = |choice: Option<&Choice>| choice.map(|choice| choice.key.clone());
+        assert_eq!(key(tweak.default_choice()).as_deref(), Some("weekly"));
+        assert_eq!(key(tweak.choice_or_default(None)).as_deref(), Some("weekly"));
+        assert_eq!(key(tweak.choice_or_default(Some("daily"))).as_deref(), Some("daily"));
+        assert_eq!(key(tweak.choice_or_default(Some("yearly"))), None);
+
+        assert_eq!(tweak.actions_for(None).as_deref(), Some(&tweak.actions[..]));
+        assert_eq!(tweak.actions_for(Some("weekly")).as_deref(), Some(&tweak.actions[..]));
+        assert_eq!(
+            tweak.actions_for(Some("daily")).as_deref(),
+            Some(&[tweak.actions[0].with_value(1).unwrap()][..])
+        );
+        assert_eq!(tweak.actions_for(Some("yearly")), None, "(a choice it doesn't have)");
+
+        let plain = Catalog::parse(VALID).unwrap();
+        assert_eq!(plain.tweaks[0].default_choice(), None, "(an entry without choices)");
+    }
+
+    #[test]
+    fn the_texts_of_choices_leave_and_come_back_with_those_of_the_entry() {
+        let full =
+            with_choices(&[("values = [1]", "risk = \"Less safe.\"\nvalues = [1]")]).unwrap();
+        let mut bare = full.clone().without_texts();
+        let daily = &bare.tweaks[0].choices[0];
+        assert_eq!(
+            (daily.label.as_str(), daily.effect.as_str(), daily.risk.as_deref(), &daily.values[..]),
+            ("", "", Some(""), &[1][..]),
+            "(without texts): expected the values, and a sign of the risk"
+        );
+        bare.take_texts(&full);
+        assert_eq!(bare, full);
+    }
+
+    #[test]
+    fn a_choice_with_a_risk_makes_the_entry_one_that_can_weaken() {
+        let risky = [("values = [1]", "risk = \"Less safe.\"\nvalues = [1]")];
+        let catalog = with_choices(&risky).unwrap();
+        assert!(catalog.tweaks[0].can_weaken() && !catalog.tweaks[0].weakens());
+        assert!(!with_choices(&[]).unwrap().tweaks[0].can_weaken());
+    }
+
+    #[test]
+    fn choices_that_break_a_rule_are_refused_with_the_rule() {
+        let last = "[[tweak.choice]]\nkey = \"weekly\"\nlabel = \"Weekly\"\neffect = \"Runs every week.\"\nvalues = [7]\n";
+        let simple = ("level = \"advanced\"", "level = \"simple\"");
+        let cases: [(&[(&str, &str)], &str); 11] = [
+            (&[("category", "audit = true\ncategory")], "no choices on a check"),
+            (&[(last, "")], "at least two choices, or none"),
+            (&[("\"daily\"", "\"Every day\"")], "a key of [a-z0-9-], like weekly"),
+            (&[("\"Daily\"", "\" \"")], "a label and an effect"),
+            (&[("values = [1]", "risk = \"\"\nvalues = [1]")], "a risk text, or no risk"),
+            (
+                &[simple, ("values = [1]", "risk = \"Less safe.\"\nvalues = [1]")],
+                "level advanced for a choice that weakens the system",
+            ),
+            (&[("values = [1]", "values = [1, 2]")], "one value per action"),
+            (&[("dword = 7", "sz = \"7\"")], "actions that hold a number (dword or power)"),
+            (&[("\"daily\"", "\"weekly\"")], "choices with their own key and values"),
+            (&[("values = [1]", "values = [7]")], "choices with their own key and values"),
+            (&[("dword = 7", "dword = 9")], "one choice with the values the actions carry"),
+        ];
+        for (replace, expected) in cases {
+            let received = with_choices(replace);
+            assert!(
+                matches!(&received, Err(CatalogError::Entry { problem: EntryProblem::Choice(_, rule), .. })
+                    if *rule == expected),
+                "({replace:?}): expected the rule {expected:?} | received: {received:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_required_entry_counts_only_at_its_default_choice() {
+        let mut catalog = with_choices(&[]).unwrap();
+        let mut top = catalog.tweaks[0].clone();
+        top.id = "privacy.top".into();
+        top.choices.clear();
+        top.requires = vec!["privacy.pace".into()];
+        catalog.tweaks.push(top);
+        let enabled = ["privacy.pace".to_owned()];
+        for (choice, met) in [(None, true), (Some("weekly"), true), (Some("daily"), false)] {
+            let choices: BTreeMap<String, String> =
+                choice.map(|key| ("privacy.pace".to_owned(), key.to_owned())).into_iter().collect();
+            let unmet = catalog.unmet_requirements(&enabled, &choices, "privacy.top");
+            assert_eq!(unmet.is_empty(), met, "(privacy.pace kept at {choice:?})");
+        }
+    }
+
     fn chain() -> Catalog {
         Catalog::parse_all([
             entry("privacy.top", "requires = [\"privacy.mid\", \"privacy.side\"]"),
@@ -868,12 +1152,15 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Ad
         let catalog = chain();
         let enabled = ["privacy.mid".to_owned()];
         assert_eq!(
-            ids(&catalog.unmet_requirements(&enabled, "privacy.top")),
+            ids(&catalog.unmet_requirements(&enabled, &BTreeMap::new(), "privacy.top")),
             ["privacy.base", "privacy.side"],
             "(mid on, its own requirement off): expected base still listed"
         );
         let all = ["privacy.base", "privacy.mid", "privacy.side"].map(str::to_owned);
-        assert_eq!(ids(&catalog.unmet_requirements(&all, "privacy.top")), [""; 0]);
+        assert_eq!(
+            ids(&catalog.unmet_requirements(&all, &BTreeMap::new(), "privacy.top")),
+            [""; 0]
+        );
     }
 
     #[test]

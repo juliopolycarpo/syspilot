@@ -3864,3 +3864,40 @@ descriptions. An app and a service of different releases that speak the same
 protocol can differ by an entry: one the app doesn't know shows its title only.
 `syspilot-ctl.exe` embeds the catalog's files and grows from 1,053,184 to
 1,261,056 bytes.
+
+## 101. An entry can offer choices, and the profile names the one to keep
+
+**Decision.** A catalog entry can list choices, each with a key, a label, what
+it does and one number per action (#570, #571). This covers both a feature kept
+on or off and one of several levels. The entry stays in `enabled`, and the
+profile's `choices` table names its choice. An ID without one keeps the default
+choice, whose values are the ones the actions carry. The app shows a list that
+starts with "Leave alone" in place of the switch. An entry that requires
+another one requires its default choice. A stored choice the catalog doesn't
+have leaves the entry unapplied, and the entry says so.
+
+**Why.** Some people want the opposite of an entry kept, and a switch that is
+off only means that nothing is kept. A second entry for the opposite would
+break the rule that a value has one owner, and the two would need a rule
+against being on together. An `opposite` block with its own actions and texts
+would do for two sides, but not for a setting with five documented values, and
+two mechanisms would do the same job. With the actions shared, both sides
+write the same targets by construction, and the enforcer needs no change: a
+choice is an entry whose actions hold other numbers.
+
+The default is tied to the actions' own data so that profiles saved before keep
+their meaning, and a catalog can't have a default that differs from what
+`enable` applies.
+
+The choices are a short list and not a free number. Each value is one that
+Microsoft's page states, with a text on what it does, and every value can be
+checked by the catalog tests. A free number would need a range, a unit and an
+effect text that holds for all of it.
+
+**Not covered.** Settings whose other value only hands the choice back to the
+user, which "Leave alone" does already, and the security entries, where the
+opposite would keep a weaker PC. A choice can carry a risk, asked about as for
+a weakening entry, so an entry can offer one weaker value among others.
+
+**Cost.** Protocol version 30. Titles of entries with choices name the setting
+instead of an action, which reads differently from the entries beside them.

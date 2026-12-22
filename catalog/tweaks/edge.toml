@@ -85,18 +85,28 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name =
 
 [[tweak]]
 id = "edge.sidebar"
-title = "Turn off the sidebar in Edge"
-summary = "The bar of apps on the right side of Edge's window is never shown."
-detail = '''Sets the HubsSidebarEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\HubsSidebarEnabled (REG_DWORD), to 0: the sidebar is never shown. 1 always shows it; not configured, the user decides. Since Edge 141 this policy doesn't control the Copilot button in the toolbar. Edge 99 and later, applied without a restart.'''
+title = "Sidebar in Edge"
+summary = "Decides whether the bar of apps on the right side of Edge's window is there."
+detail = '''Sets the HubsSidebarEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\HubsSidebarEnabled (REG_DWORD), to 0, the sidebar is never shown, or 1, it is always visible. Not configured, the user decides. Since Edge 141 this policy doesn't control the Copilot button in the toolbar. Edge 99 and later, applied without a restart.'''
 level = "simple"
 category = "edge"
 section = "Copilot and sidebar"
-side-effects = "The Copilot button in the toolbar stays."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/hubssidebarenabled"
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "HubsSidebarEnabled", data = { dword = 0 } }
 
+[[tweak.choice]]
+key = "on"
+label = "Always shown"
+effect = "The sidebar is always there."
+values = [1]
+
+[[tweak.choice]]
+key = "off"
+label = "Never shown"
+effect = "The sidebar is never there. The Copilot button in the toolbar stays."
+values = [0]
 [[tweak]]
 id = "edge.copilot-address-bar"
 title = "Turn off Copilot suggestions in Edge's address bar"
@@ -127,18 +137,28 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name =
 
 [[tweak]]
 id = "edge.favorites-bar"
-title = "Hide the favorites bar in Edge"
-summary = "The bar of favorites under the address bar is never shown."
-detail = '''Sets the FavoritesBarEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\FavoritesBarEnabled (REG_DWORD), to 0: the favorites bar is never shown. 1 always shows it; not configured, the user decides. Edge 77 and later, applied without a restart.'''
+title = "Favorites bar in Edge"
+summary = "Decides whether the bar of favorites under the address bar is there."
+detail = '''Sets the FavoritesBarEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\FavoritesBarEnabled (REG_DWORD), to 0, the favorites bar is never shown, or 1, it is always shown. Not configured, the user decides. Edge 77 and later, applied without a restart.'''
 level = "simple"
 category = "edge"
 section = "Bars and new tab page"
-side-effects = "Your favorites stay in the favorites menu."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/favoritesbarenabled"
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "FavoritesBarEnabled", data = { dword = 0 } }
 
+[[tweak.choice]]
+key = "on"
+label = "Always shown"
+effect = "The favorites bar is always there."
+values = [1]
+
+[[tweak.choice]]
+key = "off"
+label = "Never shown"
+effect = "The favorites bar is never there. Your favorites stay in the favorites menu."
+values = [0]
 [[tweak]]
 id = "edge.shopping"
 title = "Turn off shopping features in Edge"
@@ -296,18 +316,28 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name =
 
 [[tweak]]
 id = "edge.preload"
-title = "Turn off loading pages ahead in Edge"
-summary = "Edge no longer looks up or connects to the sites behind links before you open them."
-detail = '''Sets the NetworkPredictionOptions policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\NetworkPredictionOptions (REG_DWORD), to 2: no network prediction (DNS prefetching, TCP and SSL preconnection, prerendering). 0 always predicts; 1 is unsupported and treated as 0. Edge 77 and later, applied without a restart.'''
+title = "Loading pages ahead in Edge"
+summary = "Decides whether Edge looks up and connects to the sites behind links before you open them."
+detail = '''Sets the NetworkPredictionOptions policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\NetworkPredictionOptions (REG_DWORD), to 2, no network prediction (DNS prefetching, TCP and SSL preconnection, prerendering), or 0, network prediction on any connection. 1 is unsupported and treated as 0. Not configured, prediction is on and the user can change it. Edge 77 and later, applied without a restart.'''
 level = "simple"
 category = "edge"
 section = "Privacy"
-side-effects = "Pages can take a moment longer to open."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/networkpredictionoptions"
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "NetworkPredictionOptions", data = { dword = 2 } }
 
+[[tweak.choice]]
+key = "on"
+label = "On"
+effect = "Edge gets pages ready ahead of time, which contacts sites you may never open."
+values = [0]
+
+[[tweak.choice]]
+key = "off"
+label = "Off"
+effect = "Edge contacts a site only when you open it. Pages can take a moment longer to open."
+values = [2]
 [[tweak]]
 id = "edge.payment-method-query"
 title = "Stop sites from asking Edge about your saved payment methods"
@@ -325,9 +355,9 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name =
 
 [[tweak]]
 id = "edge.startup-boost"
-title = "Turn off startup boost in Edge"
-summary = "Edge no longer starts when you sign in to Windows, or starts again in the background after you close its last window."
-detail = '''Sets the StartupBoostEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\StartupBoostEnabled (REG_DWORD), to 0: startup boost is off. 1 turns it on; not configured, the user decides in edge://settings/system. Edge 88 and later, applied without a restart.'''
+title = "Startup boost in Edge"
+summary = "Decides whether Edge starts by itself when you sign in to Windows, so it's ready when you open it."
+detail = '''Sets the StartupBoostEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\StartupBoostEnabled (REG_DWORD), to 0, startup boost is off, or 1, it is on: Edge processes may start at sign-in and again in the background after the last window closes. Not configured, the user decides in edge://settings/system. Edge 88 and later, applied without a restart.'''
 level = "simple"
 category = "edge"
 section = "System"
@@ -336,27 +366,49 @@ source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/startup
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "StartupBoostEnabled", data = { dword = 0 } }
 
+[[tweak.choice]]
+key = "on"
+label = "On"
+effect = "Edge starts when you sign in, and starts again in the background after you close its last window."
+values = [1]
+
+[[tweak.choice]]
+key = "off"
+label = "Off"
+effect = "Edge starts only when you open it."
+values = [0]
 [[tweak]]
 id = "edge.background-mode"
-title = "Close Edge fully when its last window closes"
-summary = "Edge stops running in the background, with its extensions and apps, after you close it."
-detail = '''Sets the BackgroundModeEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\BackgroundModeEnabled (REG_DWORD), to 0: background mode is off. With 1, Edge starts at sign-in and keeps running after the last window closes. Not configured, it is off at first and the user can change it. Edge 77 and later, applied without a restart.'''
+title = "Edge in the background"
+summary = "Decides whether Edge keeps running, with its extensions and apps, after you close its last window."
+detail = '''Sets the BackgroundModeEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\BackgroundModeEnabled (REG_DWORD), to 0, background mode is off, or 1, it is on: Edge starts at sign-in and keeps running after the last window closes. Not configured, it is off at first and the user can change it. Edge 77 and later, applied without a restart.'''
 level = "simple"
 category = "edge"
 section = "System"
-side-effects = "Extensions and apps that work in the background stop when you close Edge."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/backgroundmodeenabled"
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "BackgroundModeEnabled", data = { dword = 0 } }
 
+[[tweak.choice]]
+key = "on"
+label = "Keeps running"
+effect = "Edge starts when you sign in and keeps running after you close it. Its icon near the clock closes it for good."
+values = [1]
+
+[[tweak.choice]]
+key = "off"
+label = "Closes fully"
+effect = "Edge stops when you close its last window, and so do extensions and apps that work in the background."
+values = [0]
+
 # --- Performance ------------------------------------------------------------
 
 [[tweak]]
 id = "edge.sleeping-tabs"
-title = "Put tabs you don't use to sleep in Edge"
-summary = "Tabs you haven't used for a while are put to sleep, which saves processor time, battery and memory."
-detail = '''Sets the SleepingTabsEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\SleepingTabsEnabled (REG_DWORD), to 1: sleeping tabs is on. Edge avoids putting tabs to sleep that do useful work in the background, such as playing sound. Not configured, the user chooses; it is on by default. Edge 88 and later, applied without a restart.'''
+title = "Sleeping tabs in Edge"
+summary = "Decides whether tabs you haven't used for a while are put to sleep."
+detail = '''Sets the SleepingTabsEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\SleepingTabsEnabled (REG_DWORD), to 1, sleeping tabs is on, or 0, it is off, though tabs may still be frozen during moderate memory pressure. Edge avoids putting tabs to sleep that do useful work in the background, such as playing sound. Not configured, the user chooses; it is on by default. Edge 88 and later, applied without a restart.'''
 level = "simple"
 category = "edge"
 section = "Performance"
@@ -365,6 +417,17 @@ source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/sleepin
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "SleepingTabsEnabled", data = { dword = 1 } }
 
+[[tweak.choice]]
+key = "on"
+label = "On"
+effect = "Tabs you don't use are put to sleep, which saves processor time, battery and memory."
+values = [1]
+
+[[tweak.choice]]
+key = "off"
+label = "Off"
+effect = "Tabs stay awake. Edge may still put some to sleep when the PC runs low on memory."
+values = [0]
 [[tweak]]
 id = "edge.efficiency-mode"
 title = "Turn off energy saver in Edge"

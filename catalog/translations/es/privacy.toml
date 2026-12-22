@@ -17,9 +17,18 @@ summary = "Windows deja de pedirte comentarios."
 
 [[tweak]]
 id = "privacy.recent-items"
-title = "Ocultar los archivos recientes en Inicio y en el Explorador de archivos"
-summary = "Inicio, el Explorador de archivos y las Listas de accesos directos dejan de mostrar los archivos y elementos que abriste recientemente."
+title = "Archivos recientes en Inicio y en el Explorador de archivos"
+summary = "Decide si Inicio, el Explorador de archivos y las Listas de accesos directos muestran los archivos y elementos que abriste recientemente."
 
+[[tweak.choice]]
+key = "on"
+label = "Visibles"
+effect = "Se muestran los archivos recientes, y quien use tu cuenta puede verlos."
+
+[[tweak.choice]]
+key = "off"
+label = "Ocultos"
+effect = "No se muestran los archivos recientes."
 [[tweak]]
 id = "privacy.diagnostic-data-required"
 title = "Enviar solo los datos de diagnóstico obligatorios"

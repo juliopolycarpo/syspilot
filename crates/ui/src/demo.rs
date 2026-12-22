@@ -13,9 +13,10 @@ use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_proto::message::{
     ActionState, ActionStatus, DriverState, EntryName, EntryStatus, FanAvailability,
     FanChannelStatus, FanPhase, FanProblem, FanReadOnly, FanStatus, Feature, FeatureProblem,
-    HistoryCause, HistoryEvent, HistoryKind, HistoryNote, Inapplicable, InfoSection,
+    HistoryCause, HistoryEvent, HistoryKind, HistoryNote, Inapplicable, InfoSection, Keep,
     POWER_HISTORY_ID, RefusalReason, Request, ServiceStatus, SystemError, SystemErrorKind,
-    SystemInfo, SystemSummary, UpdateState, UpdateStatus, WindowsAction, tuning_history_id,
+    SystemInfo, SystemSummary, TweakChange, UpdateState, UpdateStatus, WindowsAction,
+    tuning_history_id,
 };
 use syspilot_proto::power::{
     BALANCED_PLAN, POWER_SETTINGS, PlanCount, PlanRef, PowerChange, PowerConfig, PowerHardware,
@@ -297,6 +298,7 @@ fn entry(
         actions: vec![ActionStatus { state, current: current.to_owned() }],
         drift_count,
         last_drift_unix: (drift_count > 0).then(|| unix_now() - 5400),
+        choice: None,
     }
 }
 
@@ -374,10 +376,15 @@ fn states_for(catalog: &Catalog) -> Vec<EntryStatus> {
         .tweaks
         .iter()
         .map(|tweak| {
-            scripted.iter().find(|status| status.id == tweak.id).cloned().unwrap_or_else(|| {
+            let found = scripted.iter().find(|status| status.id == tweak.id).cloned();
+            let mut status = found.unwrap_or_else(|| {
                 let current = unscripted_current(&tweak.actions);
                 entry(&tweak.id, false, ActionState::Different, current, 0)
-            })
+            });
+            if status.enabled {
+                status.choice = tweak.default_choice().map(|choice| choice.key.clone());
+            }
+            status
         })
         .collect();
     states.extend(scripted.into_iter().filter(|status| status.id.starts_with("custom.")));
@@ -1472,17 +1479,28 @@ fn entry_state<'a>(snapshot: &'a mut Snapshot, id: &str) -> Result<&'a mut Entry
         .ok_or_else(|| Failure::Refused(RefusalReason::NoEntry { id: id.to_owned() }))
 }
 
-/// Turns the entries `ids` on or off as one change, as the service does:
-/// refused as a whole when one of them would be on without an entry it
-/// requires, or off while an entry that stays on requires it.
-fn set_tweaks(snapshot: &mut Snapshot, ids: &[String], enabled: bool) -> Result<(), Failure> {
-    for id in ids {
-        entry_state(snapshot, id)?;
-    }
+/// Changes what is kept of several entries as one change, as the service
+/// does: refused as a whole when one of them would be on without an entry it
+/// requires, or not at its default while an entry that stays on requires it.
+fn change_tweaks(snapshot: &mut Snapshot, changes: &[TweakChange]) -> Result<(), Failure> {
     let mut on = crate::model::enabled_entry_ids(snapshot);
-    on.retain(|id| !ids.contains(id));
-    if enabled {
-        on.extend(ids.iter().cloned());
+    let mut choices = crate::model::kept_choices(snapshot);
+    for TweakChange { id, keep } in changes {
+        entry_state(snapshot, id)?;
+        on.retain(|other| other != id);
+        choices.remove(id);
+        if *keep != Keep::LeaveAlone {
+            on.push(id.clone());
+        }
+        let tweak = snapshot.catalog.get(id);
+        let choice = match keep {
+            Keep::LeaveAlone => None,
+            Keep::Default => tweak.and_then(Tweak::default_choice),
+            Keep::Choice(key) => tweak.and_then(|tweak| tweak.choice(key)),
+        };
+        if let Some(choice) = choice {
+            choices.insert(id.clone(), choice.key.clone());
+        }
     }
     let catalog = &snapshot.catalog;
     let names = |tweaks: Vec<&Tweak>| -> Vec<EntryName> {
@@ -1491,32 +1509,39 @@ fn set_tweaks(snapshot: &mut Snapshot, ids: &[String], enabled: bool) -> Result<
             .map(|tweak| EntryName { id: tweak.id.clone(), title: tweak.title.clone() })
             .collect()
     };
-    for id in ids {
+    for TweakChange { id, .. } in changes {
         let title = catalog.get(id).map(|tweak| tweak.title.clone()).unwrap_or_default();
-        let others = if enabled {
-            catalog.unmet_requirements(&on, id)
-        } else {
-            catalog.enabled_dependents(&on, id)
-        };
-        if others.is_empty() {
-            continue;
+        let missing =
+            if on.contains(id) { catalog.unmet_requirements(&on, &choices, id) } else { vec![] };
+        if !missing.is_empty() {
+            let (id, missing) = (id.clone(), names(missing));
+            return Err(Failure::Refused(RefusalReason::Requires { id, title, missing }));
         }
-        let (id, others) = (id.clone(), names(others));
-        return Err(Failure::Refused(if enabled {
-            RefusalReason::Requires { id, title, missing: others }
-        } else {
-            RefusalReason::RequiredBy { id, title, dependents: others }
-        }));
+        let mut dependents = catalog.enabled_dependents(&on, id);
+        dependents.retain(|dependent| {
+            let unmet = catalog.unmet_requirements(&on, &choices, &dependent.id);
+            unmet.iter().any(|required| required.id == *id)
+        });
+        if !dependents.is_empty() {
+            let (id, dependents) = (id.clone(), names(dependents));
+            return Err(Failure::Refused(RefusalReason::RequiredBy { id, title, dependents }));
+        }
     }
-    for id in ids {
+    for TweakChange { id, keep } in changes {
+        let enabled = *keep != Keep::LeaveAlone;
         let status = entry_state(snapshot, id)?;
         status.enabled = enabled;
+        status.choice = choices.get(id).cloned();
         status.drift_count = 0;
         status.state = if enabled { ActionState::Compliant } else { ActionState::Different };
         if let Some(profile) = &mut snapshot.profile {
             profile.enabled.retain(|enabled_id| enabled_id != id);
+            profile.choices.remove(id);
             if enabled {
                 profile.enabled.push(id.clone());
+            }
+            if let Keep::Choice(key) = keep {
+                profile.choices.insert(id.clone(), key.clone());
             }
         }
     }
@@ -1537,8 +1562,10 @@ fn status_and_profile(
 /// service's history line describes them; empty for an unknown entry.
 fn described(snapshot: &Snapshot, id: &str) -> String {
     let tweak = snapshot.catalog.tweaks.iter().find(|tweak| tweak.id == id);
-    let actions: Vec<&Action> = match tweak {
-        Some(tweak) => tweak.actions.iter().collect(),
+    let choices = crate::model::kept_choices(snapshot);
+    let kept = tweak.and_then(|tweak| tweak.actions_for(choices.get(id).map(String::as_str)));
+    let actions: Vec<&Action> = match &kept {
+        Some(actions) => actions.iter().collect(),
         None => snapshot
             .profile
             .iter()
@@ -1564,19 +1591,24 @@ fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Resu
         };
         snapshot.history.insert(0, event);
     };
+    let turned = |ids: &[String], enabled: bool| -> Vec<TweakChange> {
+        let keep = if enabled { Keep::Default } else { Keep::LeaveAlone };
+        ids.iter().map(|id| TweakChange { id: id.clone(), keep: keep.clone() }).collect()
+    };
+    let change = |snapshot: &mut Snapshot, changes: &[TweakChange]| -> Result<(), Failure> {
+        change_tweaks(snapshot, changes)?;
+        for TweakChange { id, keep } in changes {
+            let on = *keep != Keep::LeaveAlone;
+            record(snapshot, id, if on { HistoryKind::Applied } else { HistoryKind::Reverted });
+        }
+        Ok(())
+    };
     match request {
         Request::SetTweak { id, enabled } => {
-            set_tweaks(snapshot, std::slice::from_ref(id), *enabled)?;
-            let kind = if *enabled { HistoryKind::Applied } else { HistoryKind::Reverted };
-            record(snapshot, id, kind);
+            change(snapshot, &turned(std::slice::from_ref(id), *enabled))?;
         }
-        Request::SetTweaks { ids, enabled } => {
-            set_tweaks(snapshot, ids, *enabled)?;
-            let kind = if *enabled { HistoryKind::Applied } else { HistoryKind::Reverted };
-            for id in ids {
-                record(snapshot, id, kind);
-            }
-        }
+        Request::SetTweaks { ids, enabled } => change(snapshot, &turned(ids, *enabled))?,
+        Request::ChangeTweaks(changes) => change(snapshot, changes)?,
         Request::Reapply { id } => {
             entry_state(snapshot, id)?.state = ActionState::Compliant;
             record(snapshot, id, HistoryKind::Restored);
@@ -2596,7 +2628,7 @@ mod tests {
                 title: "Turn off Widgets".into(),
                 missing: vec![EntryName {
                     id: "other.transparency".into(),
-                    title: "Turn off transparency effects".into(),
+                    title: "Transparency effects".into(),
                 }],
             })
         );
@@ -2632,6 +2664,32 @@ mod tests {
         };
         apply(Scenario::Healthy, &mut snapshot, &unknown).unwrap_err();
         assert!(is_on(&snapshot, "other.transparency"), "(one unknown ID): expected none changed");
+    }
+
+    #[test]
+    fn the_demo_keeps_a_choice_and_refuses_one_that_leaves_another_entry_idle() {
+        let mut snapshot = snapshot_with_a_requirement();
+        let keep = |id: &str, keep| TweakChange { id: id.into(), keep };
+        let choice = |key: &str| Keep::Choice(key.into());
+        let on = Request::ChangeTweaks(vec![keep("other.transparency", choice("on"))]);
+        apply(Scenario::Healthy, &mut snapshot, &on).unwrap();
+        let kept = |snapshot: &Snapshot| {
+            crate::model::kept_choices(snapshot).get("other.transparency").cloned()
+        };
+        assert_eq!(kept(&snapshot).as_deref(), Some("on"));
+        let widgets = Request::SetTweak { id: "other.widgets".into(), enabled: true };
+        apply(Scenario::Healthy, &mut snapshot, &widgets).unwrap_err();
+
+        let off = Request::SetTweak { id: "other.transparency".into(), enabled: true };
+        apply(Scenario::Healthy, &mut snapshot, &off).unwrap();
+        assert_eq!(kept(&snapshot).as_deref(), Some("off"), "(turned on): expected the default");
+        apply(Scenario::Healthy, &mut snapshot, &widgets).unwrap();
+        let refusal = apply(Scenario::Healthy, &mut snapshot, &on).unwrap_err();
+        assert!(
+            matches!(&refusal, Failure::Refused(RefusalReason::RequiredBy { .. })),
+            "(on while widgets needs off): expected widgets named | received: {refusal:?}"
+        );
+        assert_eq!(kept(&snapshot).as_deref(), Some("off"), "(refused): expected no change");
     }
 
     #[test]

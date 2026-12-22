@@ -75,7 +75,9 @@ language; a reason Windows gave comes in Windows' display language.
 
 - **Home**: what's on, what needs your attention, and the PC right now.
 - **Performance, Privacy, Security, Reliability, Look and feel**: the catalog,
-  as switches. Each entry says what it changes, its side effects, and links the
+  as switches. An entry where more than one value makes sense, such as Storage
+  Sense or Edge's sidebar, has a list instead: *Leave alone*, which is what off
+  means for a switch, or the value SysPilot should keep. Each entry says what it changes, its side effects, and links the
   Microsoft page that documents it.
 - **Power**: what Windows spreads over Settings and the Control Panel. The
   power plans (add, rename, remove, and pick one for plugged in and one for
@@ -164,6 +166,13 @@ security.audit-secure-boot  ok                 Check that Secure Boot is on
 is refused, none is changed. A setting that needs another one is refused
 unless both are named, in any order, or the other is on already.
 
+`choose` keeps a tweak at one of its choices, which `show` lists. `enable`
+keeps it at the default one:
+
+```console
+> syspilot-svc choose edge.sidebar on
+```
+
 `syspilot-svc --help` lists every command. `status`, `list`, `show`,
 `history`, `sensors` and `info` only read. The service runs only from under
 `Program Files`: a LocalSystem service whose executable a standard user could
@@ -182,6 +191,17 @@ enabled = ["privacy.advertising-id", "security.llmnr"]
 id = "custom.keep-my-value"
 title = "Keep my value"
 action = { registry = { scope = "machine", key = 'SOFTWARE\Example', name = "Value", data = { dword = 1 } } }
+```
+
+For a setting with several choices, `[choices]` names the one to keep, by the
+key `syspilot-svc show` lists. Without it the default is kept:
+
+```toml
+schema = 1
+enabled = ["reliability.storage-sense"]
+
+[choices]
+"reliability.storage-sense" = "off"
 ```
 
 ```console

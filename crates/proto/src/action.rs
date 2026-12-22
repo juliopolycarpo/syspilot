@@ -208,6 +208,26 @@ impl Action {
         }
     }
 
+    /// This action writing `value` in place of its number: the data of a
+    /// `REG_DWORD`, or the index of a power setting for the sources it
+    /// manages. `None` for an action that doesn't hold a number.
+    pub fn with_value(&self, value: u32) -> Option<Self> {
+        match self {
+            Self::Registry(action) if matches!(action.data, RegData::Dword(_)) => {
+                Some(Self::Registry(RegistryAction {
+                    data: RegData::Dword(value),
+                    ..action.clone()
+                }))
+            }
+            Self::Power(action) => Some(Self::Power(PowerAction {
+                ac: action.ac.map(|_| value),
+                dc: action.dc.map(|_| value),
+                ..action.clone()
+            })),
+            Self::Registry(_) | Self::Service(_) | Self::Command(_) => None,
+        }
+    }
+
     /// Whether the original state can be restored exactly on revert.
     pub fn is_reversible(&self) -> bool {
         match self {
@@ -705,6 +725,35 @@ pub fn parse_guid(text: &str) -> Option<(u32, u16, u16, [u8; 8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_value_replaces_the_number_an_action_holds() {
+        let dword = |value| {
+            Action::Registry(RegistryAction {
+                scope: Scope::Machine,
+                key: r"SOFTWARE\SysPilot-Test".into(),
+                name: "Value".into(),
+                data: RegData::Dword(value),
+            })
+        };
+        assert_eq!(dword(1).with_value(7), Some(dword(7)));
+        let power = |ac, dc| {
+            Action::Power(PowerAction { subgroup: "a".into(), setting: "b".into(), ac, dc })
+        };
+        assert_eq!(
+            power(Some(1), None).with_value(7),
+            Some(power(Some(7), None)),
+            "(a setting for AC only): expected the battery value left alone"
+        );
+        assert_eq!(power(Some(1), Some(2)).with_value(7), Some(power(Some(7), Some(7))));
+        let text = Action::Registry(RegistryAction {
+            scope: Scope::Machine,
+            key: r"SOFTWARE\SysPilot-Test".into(),
+            name: "Value".into(),
+            data: RegData::Sz("text".into()),
+        });
+        assert_eq!(text.with_value(7), None, "(text): expected no number to replace");
+    }
 
     fn registry(key: &str, data: RegData) -> Action {
         Action::Registry(RegistryAction {

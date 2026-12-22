@@ -8,10 +8,18 @@ side-effects = "Les menus et fenêtres apparaissent sans effet de fondu ni de gl
 
 [[tweak]]
 id = "performance.background-apps"
-title = "Bloquer l'exécution des applications en arrière-plan"
-summary = "Les applications du Microsoft Store ne s'exécutent plus en arrière-plan, elles ne fonctionnent donc que pendant que vous les utilisez."
-side-effects = "Microsoft indique que certaines applications, dont Cortana et la recherche, peuvent ne pas fonctionner comme prévu."
+title = "Applications en arrière-plan"
+summary = "Détermine si les applications du Microsoft Store peuvent s'exécuter quand vous ne les utilisez pas."
 
+[[tweak.choice]]
+key = "on"
+label = "Toujours autorisées"
+effect = "Les applications peuvent s'exécuter en arrière-plan, et Paramètres ne peut pas les bloquer."
+
+[[tweak.choice]]
+key = "off"
+label = "Bloquées"
+effect = "Les applications ne fonctionnent que pendant que vous les utilisez. Les notifications d'e-mails, de messages et d'appels peuvent ne pas arriver, et Microsoft indique que certaines applications, dont Cortana et la recherche, peuvent ne pas fonctionner comme prévu."
 [[tweak]]
 id = "performance.game-recording"
 title = "Désactiver l'enregistrement et la diffusion de jeux"
@@ -20,10 +28,18 @@ side-effects = "L'enregistrement de clips et la diffusion depuis la Xbox Game Ba
 
 [[tweak]]
 id = "performance.last-access-time"
-title = "Désactiver la mise à jour de la date du dernier accès"
-summary = "Windows ne met plus à jour la date du dernier accès aux fichiers, ce qui évite quelques écritures sur le disque. Les programmes qui s'appuient sur cette date peuvent voir des valeurs périmées."
-side-effects = "Les programmes qui lisent la date du dernier accès, comme certains outils de sauvegarde, peuvent voir des dates périmées."
+title = "Mise à jour de la date du dernier accès"
+summary = "Détermine si Windows note quand un fichier a été ouvert pour la dernière fois."
 
+[[tweak.choice]]
+key = "on"
+label = "Activé"
+effect = "Windows met à jour la date du dernier accès aux fichiers, ce qui coûte quelques écritures sur le disque."
+
+[[tweak.choice]]
+key = "off"
+label = "Désactivé"
+effect = "Windows ne met plus cette date à jour, ce qui évite quelques écritures sur le disque. Les programmes qui la lisent, comme certains outils de sauvegarde, peuvent voir des dates périmées."
 [[tweak]]
 id = "performance.background-task-cpu-share"
 title = "Réserver moins de temps processeur aux tâches en arrière-plan"
@@ -50,5 +66,15 @@ side-effects = "Les transferts volumineux vers des partages réseau peuvent cons
 
 [[tweak]]
 id = "performance.game-mode"
-title = "Activer le Mode Jeu"
-summary = "Windows donne la priorité au jeu en cours et retient les tâches en arrière-plan, comme les notifications Windows Update, pendant que vous jouez."
+title = "Mode Jeu"
+summary = "Détermine si Windows donne la priorité au jeu auquel vous jouez."
+
+[[tweak.choice]]
+key = "on"
+label = "Activé"
+effect = "Windows donne la priorité au jeu en cours et retient les tâches en arrière-plan, comme les notifications Windows Update, pendant que vous jouez."
+
+[[tweak.choice]]
+key = "off"
+label = "Désactivé"
+effect = "Les jeux n'ont pas la priorité sur les autres programmes."

@@ -77,6 +77,9 @@ Windows.
 | `triggers`     | optional         | When the engine re-evaluates the entry: `boot`, `logon`, `resume`, `change` or `{ interval = secs }` (60 or more). Leave it out for the defaults of the actions. |
 | `requires`     | optional         | IDs of the entries this one does nothing without, see [Requirements](#requirements).         |
 
+A `[[tweak.choice]]` table after the actions offers one of several values, see
+[Choices](#choices).
+
 ## Actions
 
 Use TOML literal strings (single quotes) for registry paths so backslashes need
@@ -168,6 +171,47 @@ requires = ["reliability.storage-sense"]
 - Requirements may form a chain, never a cycle, and may name entries of
   another file.
 
+### Choices
+
+An entry is a switch when only one value is worth keeping. Give it choices
+when Microsoft documents more than one that people want kept: the feature
+kept on or kept off, or one of several levels or intervals.
+
+```toml
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "HubsSidebarEnabled", data = { dword = 0 } }
+
+[[tweak.choice]]
+key = "on"
+label = "Always shown"
+effect = "The sidebar is always there."
+values = [1]
+
+[[tweak.choice]]
+key = "off"
+label = "Never shown"
+effect = "The sidebar is never there. The Copilot button in the toolbar stays."
+values = [0]
+```
+
+- `values` holds one number per action, in the order of the actions. Each
+  action is a `dword` or a power setting, and its own data is that of the
+  default choice.
+- The default is what `enable` and a profile that only lists the ID keep. Don't
+  change it once released: that would change what those profiles mean.
+- An entry that `requires` this one needs its default choice. Make the default
+  the one that turns the feature on when another entry builds on it.
+- The title names the setting ("Sidebar in Edge"), because "Turn off the
+  sidebar: On" says two things. The summary says what is decided, and each
+  `effect` what the user will notice.
+- A choice whose value weakens the PC has a `risk`, which the app shows before
+  it is kept. Only an Advanced entry can have one.
+- The page must state every value, not only the default. Leave out a value that
+  only hands the choice back to the user: "Leave alone", which the app adds to
+  the list, does that.
+- Say that Windows locks the setting only when its page does.
+- `key` goes into profiles. Rename one only with a migration.
+
 ### Out of scope
 
 The catalog does not turn off Windows Update as a whole, Defender real-time
@@ -239,7 +283,9 @@ The app shows an entry in the user's language from
 language. Each `[[tweak]]` there has the entry's `id` and its translated
 `title` and `summary`, plus `risk` and `side-effects` when the English entry
 has them. `detail` stays in English: it is the Advanced level's technical
-text, with policy paths and registry values. A `[section]` table at the top
+text, with policy paths and registry values. An entry with choices has a
+`[[tweak.choice]]` for each, with its `key`, `label`, `effect` and, when the
+English one has it, `risk`. A `[section]` table at the top
 of the file translates the file's `section` headings, keyed by the English
 heading. A new or reworded entry or heading needs the same change in every
 language's file.

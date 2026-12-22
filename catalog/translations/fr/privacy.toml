@@ -17,9 +17,18 @@ summary = "Windows ne vous demande plus votre avis."
 
 [[tweak]]
 id = "privacy.recent-items"
-title = "Masquer les fichiers récents dans Démarrer et l'Explorateur de fichiers"
-summary = "Démarrer, l'Explorateur de fichiers et les listes de raccourcis ne listent plus les fichiers et éléments que vous avez ouverts récemment."
+title = "Fichiers récents dans Démarrer et l'Explorateur de fichiers"
+summary = "Détermine si Démarrer, l'Explorateur de fichiers et les listes de raccourcis listent les fichiers et éléments que vous avez ouverts récemment."
 
+[[tweak.choice]]
+key = "on"
+label = "Affichés"
+effect = "Les fichiers récents sont listés, et toute personne qui utilise votre compte peut les voir."
+
+[[tweak.choice]]
+key = "off"
+label = "Masqués"
+effect = "Les fichiers récents ne sont pas listés."
 [[tweak]]
 id = "privacy.diagnostic-data-required"
 title = "Envoyer uniquement les données de diagnostic obligatoires"

@@ -47,6 +47,19 @@ pub struct TweakText {
     pub risk: Option<String>,
     /// Translated side effects, present when the English tweak lists some.
     pub side_effects: Option<String>,
+    /// Translated choices, by their key.
+    pub choices: HashMap<String, ChoiceText>,
+}
+
+/// Translated display fields of one choice of a tweak.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoiceText {
+    /// Translated name of the choice.
+    pub label: String,
+    /// Translated text on what the choice does.
+    pub effect: String,
+    /// Translated risk, present when the English choice carries one.
+    pub risk: Option<String>,
 }
 
 /// One `[[tweak]]` table in a translation overlay file. Unknown keys are
@@ -62,6 +75,19 @@ struct OverlayEntry {
     risk: Option<String>,
     #[serde(default, rename = "side-effects")]
     side_effects: Option<String>,
+    #[serde(default, rename = "choice")]
+    choices: Vec<OverlayChoice>,
+}
+
+/// One `[[tweak.choice]]` table in a translation overlay file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlayChoice {
+    key: String,
+    label: String,
+    effect: String,
+    #[serde(default)]
+    risk: Option<String>,
 }
 
 /// Top-level shape of a translation overlay file.
@@ -153,11 +179,21 @@ pub fn parse_overlay(files: &[(&str, &str)]) -> Result<Overlay, String> {
         }
         for entry in parsed.tweak {
             let id = entry.id;
+            let mut choices = HashMap::new();
+            for OverlayChoice { key, label, effect, risk } in entry.choices {
+                let text = ChoiceText { label, effect, risk };
+                if choices.insert(key.clone(), text).is_some() {
+                    return Err(format!(
+                        "(catalog overlay {file}): expected unique choices of {id} | received duplicate: {key}"
+                    ));
+                }
+            }
             let text = TweakText {
                 title: entry.title,
                 summary: entry.summary,
                 risk: entry.risk,
                 side_effects: entry.side_effects,
+                choices,
             };
             if overlay.tweaks.insert(id.clone(), text).is_some() {
                 return Err(format!(
@@ -221,6 +257,23 @@ mod tests {
         assert!(
             error.contains("b.toml") && error.contains("privacy.advertising-id"),
             "(duplicate id): expected file and id in error | received: {error}"
+        );
+    }
+
+    #[test]
+    fn choices_are_read_by_key_and_a_key_twice_is_refused() {
+        let choice = "[[tweak.choice]]\nkey = \"off\"\nlabel = \"C\"\neffect = \"D\"\n";
+        let entry =
+            format!("[[tweak]]\nid = \"other.x\"\ntitle = \"A\"\nsummary = \"B\"\n{choice}");
+        let overlay = parse_overlay(&[("a.toml", &entry)]).unwrap();
+        let expected = ChoiceText { label: "C".into(), effect: "D".into(), risk: None };
+        assert_eq!(overlay.tweaks["other.x"].choices.get("off"), Some(&expected));
+
+        let twice = format!("{entry}{choice}");
+        let error = parse_overlay(&[("a.toml", &twice)]).unwrap_err();
+        assert!(
+            error.contains("other.x") && error.contains("duplicate: off"),
+            "(a choice twice): expected the entry and the key in the error | received: {error}"
         );
     }
 

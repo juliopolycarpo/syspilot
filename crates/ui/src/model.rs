@@ -3,17 +3,18 @@
 //! Everything here is plain data and pure functions, so the wording and the
 //! state mapping are tested without a window.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use syspilot_proto::catalog::{Catalog, Category, Level, Reboot, Tweak};
+use syspilot_proto::catalog::{Catalog, Category, Choice, Level, Reboot, Tweak};
 use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, Failure, FanAvailability, FanChannelStatus, FanPhase,
     FanProblem, FanReadOnly, FanStatus, FanStep, Feature, FeatureProblem, HistoryEvent,
-    HistoryKind, Inapplicable, MMAGENT_HISTORY_ID, POWER_HISTORY_ID, REGION_HISTORY_ID, Request,
-    ServiceStatus, StatusProblem, SystemError, SystemErrorKind, SystemInfo, UpdateState,
+    HistoryKind, Inapplicable, Keep, MMAGENT_HISTORY_ID, POWER_HISTORY_ID, REGION_HISTORY_ID,
+    Request, ServiceStatus, StatusProblem, SystemError, SystemErrorKind, SystemInfo, UpdateState,
     UpdateStatus, tuning_history_device,
 };
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
@@ -454,11 +455,15 @@ pub fn entry_badge(status: &EntryStatus, audit: bool, language: Language) -> Opt
         fr: "Pas encore appliqué",
     };
     match (&status.state, status.enabled, audit) {
-        // On, and waiting for an entry it requires: nothing about this
-        // Windows keeps it from applying.
-        (ActionState::NotApplicable { reason: Inapplicable::RequirementOff { .. } }, _, _) => {
-            badge(language.pick(not_applied_yet), Tone::Caution)
-        }
+        // On, and waiting for an entry it requires or for another choice:
+        // nothing about this Windows keeps it from applying.
+        (
+            ActionState::NotApplicable {
+                reason: Inapplicable::RequirementOff { .. } | Inapplicable::ChoiceMissing { .. },
+            },
+            _,
+            _,
+        ) => badge(language.pick(not_applied_yet), Tone::Caution),
         (ActionState::NotApplicable { .. }, _, _) => badge(
             language.pick(Text {
                 en: "Not available",
@@ -653,6 +658,18 @@ pub fn inapplicable_text(reason: &Inapplicable, language: Language) -> String {
                 ),
             }
         }
+        (Inapplicable::ChoiceMissing { choice }, Language::English) => format!(
+            "This version of SysPilot doesn't have the choice {choice}, so nothing is applied. Pick another one."
+        ),
+        (Inapplicable::ChoiceMissing { choice }, Language::PortugueseBrazil) => format!(
+            "Esta versão do SysPilot não tem a opção {choice}, então nada é aplicado. Escolha outra."
+        ),
+        (Inapplicable::ChoiceMissing { choice }, Language::Spanish) => format!(
+            "Esta versión de SysPilot no tiene la opción {choice}, así que no se aplica nada. Elige otra."
+        ),
+        (Inapplicable::ChoiceMissing { choice }, Language::French) => format!(
+            "Cette version de SysPilot n'a pas le choix {choice}, rien n'est donc appliqué. Choisissez-en un autre."
+        ),
     }
 }
 
@@ -1038,6 +1055,11 @@ pub struct TweakRow {
     pub needs: Option<String>,
     /// How often it was restored after something changed it.
     pub restored: u32,
+    /// The names of the choices it offers, in the catalog's order. Empty for
+    /// an entry that is on or off, which has a switch instead of a list.
+    pub choices: Vec<String>,
+    /// What the choice that is kept does.
+    pub effect: Option<String>,
 }
 
 /// What the Advanced level shows when a tweak's details are open. Apart
@@ -1089,6 +1111,63 @@ pub fn tweak_side_effects(tweak: &Tweak, language: Language) -> String {
         .unwrap_or_else(|| tweak.side_effects.clone())
 }
 
+/// The translation of `choice` of `tweak`, `None` in English.
+fn choice_text(
+    tweak: &Tweak,
+    choice: &Choice,
+    language: Language,
+) -> Option<&'static syspilot_text::catalog::ChoiceText> {
+    syspilot_text::catalog::tweak(language, &tweak.id)?.choices.get(&choice.key)
+}
+
+/// Localized name of a choice of a built-in tweak.
+pub fn choice_label(tweak: &Tweak, choice: &Choice, language: Language) -> String {
+    choice_text(tweak, choice, language)
+        .map_or_else(|| choice.label.clone(), |text| text.label.clone())
+}
+
+/// Localized text on what a choice of a built-in tweak does.
+pub fn choice_effect(tweak: &Tweak, choice: &Choice, language: Language) -> String {
+    choice_text(tweak, choice, language)
+        .map_or_else(|| choice.effect.clone(), |text| text.effect.clone())
+}
+
+/// Localized risk of a choice that weakens the PC, if it carries one.
+pub fn choice_risk(tweak: &Tweak, choice: &Choice, language: Language) -> Option<String> {
+    choice_text(tweak, choice, language)
+        .and_then(|text| text.risk.clone())
+        .or_else(|| choice.risk.clone())
+}
+
+/// The first line of a tweak's list of choices: nothing is kept, and what
+/// was there before is put back.
+pub fn leave_alone(language: Language) -> &'static str {
+    language.pick(Text {
+        en: "Leave alone",
+        pt_br: "Não alterar",
+        es: "No modificar",
+        fr: "Ne pas modifier",
+    })
+}
+
+/// What the line `index` of the list of `tweak`'s choices keeps: nothing for
+/// the first one, then the choices in order. `None` past the end, and for a
+/// list that lost its selection.
+pub fn keep_at(tweak: &Tweak, index: Option<usize>) -> Option<Keep> {
+    match index? {
+        0 => Some(Keep::LeaveAlone),
+        index => tweak.choices.get(index - 1).map(|choice| Keep::Choice(choice.key.clone())),
+    }
+}
+
+/// The line of the list of `tweak`'s choices that stands for `choice`, the
+/// key of what is kept; the first for `None`. No line for a choice this
+/// catalog doesn't have.
+pub fn choice_line(tweak: &Tweak, choice: Option<&str>) -> Option<usize> {
+    let Some(key) = choice else { return Some(0) };
+    tweak.choices.iter().position(|choice| choice.key == key).map(|index| index + 1)
+}
+
 /// Localized section heading for a catalog section name.
 fn section_name(section: &str, language: Language) -> String {
     syspilot_text::catalog::section(language, section).unwrap_or(section).to_owned()
@@ -1110,6 +1189,24 @@ pub fn tweak_details(snapshot: &Snapshot, id: &str, language: Language) -> Optio
             }),
             tweak.detail.clone(),
         ));
+    }
+    for (index, choice) in tweak.choices.iter().enumerate() {
+        let heading = if index == 0 {
+            language.pick(Text { en: "Choices", pt_br: "Opções", es: "Opciones", fr: "Choix" })
+        } else {
+            ""
+        };
+        let label = choice_label(tweak, choice, language);
+        let mut text = format!(
+            "{label}{} {}",
+            syspilot_text::format::colon(language),
+            choice_effect(tweak, choice, language)
+        );
+        if let Some(risk) = choice_risk(tweak, choice, language) {
+            text.push(' ');
+            text.push_str(&risk);
+        }
+        facts.push((heading, text));
     }
     if let Some(risk) = tweak_risk(tweak, language) {
         facts.push((
@@ -1164,8 +1261,11 @@ pub fn tweak_details(snapshot: &Snapshot, id: &str, language: Language) -> Optio
                 .to_owned(),
         )),
     }
+    // Off, the entry shows what its default choice would set.
+    let kept = status.and_then(|status| status.choice.as_deref());
     let settings = tweak
-        .actions
+        .actions_for(kept)
+        .unwrap_or(Cow::Borrowed(&tweak.actions))
         .iter()
         .enumerate()
         .map(|(index, action)| {
@@ -1179,6 +1279,15 @@ pub fn tweak_details(snapshot: &Snapshot, id: &str, language: Language) -> Optio
 /// The IDs of the catalog entries that are on, as the service reports them.
 pub fn enabled_entry_ids(snapshot: &Snapshot) -> Vec<String> {
     snapshot.states.iter().filter(|status| status.enabled).map(|status| status.id.clone()).collect()
+}
+
+/// The choices the service reports as kept, by the ID of their entry.
+pub fn kept_choices(snapshot: &Snapshot) -> BTreeMap<String, String> {
+    snapshot
+        .states
+        .iter()
+        .filter_map(|status| Some((status.id.clone(), status.choice.clone()?)))
+        .collect()
 }
 
 /// The localized titles of `tweaks`, in quotation marks, as a list.
@@ -1302,19 +1411,63 @@ pub fn together_question(
     (question.to_owned(), text, together_button(on, count, language))
 }
 
+/// The question that comes before `title` is set to another choice, which
+/// leaves the entries of the list `others` with nothing to do.
+pub fn choice_turns_off_question(
+    title: &str,
+    others: &str,
+    language: Language,
+) -> (String, String, &'static str) {
+    let title = syspilot_text::format::quoted(language, title);
+    let (question, text, agree) = match language {
+        Language::English => (
+            "Turn off what needs this too?",
+            format!(
+                "With this choice of {title}, {others} would do nothing.\n\nSysPilot turns off what would do nothing, which puts the previous settings back."
+            ),
+            "Change and turn off",
+        ),
+        Language::PortugueseBrazil => (
+            "Desativar também o que precisa disto?",
+            format!(
+                "Com esta opção de {title}, isto deixaria de ter efeito: {others}.\n\nO SysPilot desativa o que ficaria sem efeito, o que restaura as configurações anteriores."
+            ),
+            "Alterar e desativar",
+        ),
+        Language::Spanish => (
+            "¿Desactivar también lo que necesita esto?",
+            format!(
+                "Con esta opción de {title}, esto dejaría de tener efecto: {others}.\n\nSysPilot desactiva lo que no tendría efecto, lo que restaura la configuración anterior."
+            ),
+            "Cambiar y desactivar",
+        ),
+        Language::French => (
+            "Désactiver aussi ce qui en a besoin\u{a0}?",
+            format!(
+                "Avec ce choix pour {title}, ceci n'aurait plus d'effet\u{a0}: {others}.\n\nSysPilot désactive ce qui n'aurait plus d'effet, ce qui rétablit les paramètres précédents."
+            ),
+            "Modifier et désactiver",
+        ),
+    };
+    (question.to_owned(), text, agree)
+}
+
 fn tweak_row(
     tweak: &Tweak,
     status: Option<&EntryStatus>,
     needs: Option<String>,
     language: Language,
 ) -> TweakRow {
-    // An entry that waits for one it requires stays usable: it is on, and
-    // the user turns it off or turns the other on.
+    // An entry that waits for one it requires, or for another choice, stays
+    // usable: it is on, and the user is who can change that.
     let not_applicable = status.is_some_and(|s| {
         matches!(
             &s.state,
             ActionState::NotApplicable { reason }
-                if !matches!(reason, Inapplicable::RequirementOff { .. })
+                if !matches!(
+                    reason,
+                    Inapplicable::RequirementOff { .. } | Inapplicable::ChoiceMissing { .. }
+                )
         )
     });
     TweakRow {
@@ -1325,10 +1478,21 @@ fn tweak_row(
         enabled: status.is_some_and(|status| status.enabled),
         available: !not_applicable && !tweak.audit,
         audit: tweak.audit,
-        badge: status.and_then(|status| entry_badge(status, tweak.audit, language)),
+        // Left alone, an entry with choices compares with its default only,
+        // so "already set" would not say to which one.
+        badge: status
+            .filter(|status| {
+                let already_set = !status.enabled && status.state == ActionState::Compliant;
+                tweak.choices.is_empty() || !already_set
+            })
+            .and_then(|status| entry_badge(status, tweak.audit, language)),
         note: status.and_then(|status| entry_note(status, language)),
         needs,
         restored: status.map_or(0, |status| status.drift_count),
+        choices: tweak.choices.iter().map(|choice| choice_label(tweak, choice, language)).collect(),
+        effect: status
+            .and_then(|status| tweak.choice(status.choice.as_deref()?))
+            .map(|choice| choice_effect(tweak, choice, language)),
     }
 }
 
@@ -1380,7 +1544,7 @@ pub fn tweak_rows(
 ) -> Vec<TweakRow> {
     let needle = filter.trim().to_lowercase();
     let states = state_index(snapshot);
-    let enabled = enabled_entry_ids(snapshot);
+    let (enabled, kept) = (enabled_entry_ids(snapshot), kept_choices(snapshot));
     snapshot
         .catalog
         .tweaks
@@ -1390,7 +1554,7 @@ pub fn tweak_rows(
             let status = states.get(tweak.id.as_str()).copied();
             // An entry that is on says what it waits for in its note.
             let needs = (!tweak.requires.is_empty() && !status.is_some_and(|s| s.enabled))
-                .then(|| snapshot.catalog.unmet_requirements(&enabled, &tweak.id))
+                .then(|| snapshot.catalog.unmet_requirements(&enabled, &kept, &tweak.id))
                 .and_then(|unmet| needs_text(&unmet, language));
             tweak_row(tweak, status, needs, language)
         })
@@ -4356,6 +4520,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             actions: vec![ActionStatus { state, current: "dword:1".into() }],
             drift_count: 0,
             last_drift_unix: None,
+            choice: None,
         }
     }
 
@@ -4807,6 +4972,118 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     }
 
     #[test]
+    fn a_row_lists_the_choices_and_what_the_kept_one_does_in_each_language() {
+        let mut snapshot = healthy_snapshot_for_requirements();
+        let transparency = |snapshot: &Snapshot, language| {
+            tweak_rows(snapshot, Category::Other, ViewLevel::Advanced, "", language)
+                .into_iter()
+                .find(|row| row.id == "other.transparency")
+                .unwrap()
+        };
+        for status in &mut snapshot.states {
+            if status.id == "other.transparency" {
+                status.state = ActionState::Compliant;
+            }
+        }
+        let row = transparency(&snapshot, Language::English);
+        assert_eq!((row.choices, row.effect), (vec!["On".to_owned(), "Off".to_owned()], None));
+        assert_eq!(row.badge, None, "(left alone at its default): expected no \"Already set\"");
+
+        for status in &mut snapshot.states {
+            if status.id == "other.transparency" {
+                (status.enabled, status.choice) = (true, Some("off".into()));
+            }
+        }
+        for (language, off, effect) in [
+            (Language::English, "Off", "Windows and surfaces use solid colors."),
+            (
+                Language::French,
+                "Désactivé",
+                "Les fenêtres et les surfaces utilisent des couleurs unies.",
+            ),
+        ] {
+            let row = transparency(&snapshot, language);
+            assert_eq!((row.choices[1].as_str(), row.effect.as_deref()), (off, Some(effect)));
+        }
+    }
+
+    #[test]
+    fn the_lines_of_the_list_and_what_they_keep_match() {
+        let snapshot = healthy_snapshot_for_requirements();
+        let tweak = snapshot.catalog.get("other.transparency").unwrap();
+        for (line, choice) in [(0, None), (1, Some("on")), (2, Some("off"))] {
+            let keep = choice.map_or(Keep::LeaveAlone, |key| Keep::Choice(key.into()));
+            assert_eq!(keep_at(tweak, Some(line)), Some(keep), "(line {line})");
+            assert_eq!(choice_line(tweak, choice), Some(line), "({choice:?})");
+        }
+        assert_eq!((keep_at(tweak, None), keep_at(tweak, Some(3))), (None, None));
+        assert_eq!(choice_line(tweak, Some("yearly")), None);
+    }
+
+    #[test]
+    fn the_details_list_every_choice_and_the_setting_of_the_kept_one() {
+        let mut snapshot = healthy_snapshot_for_requirements();
+        let status = snapshot.states.iter_mut().find(|status| status.id == "other.transparency");
+        let status = status.unwrap();
+        (status.enabled, status.choice) = (true, Some("on".into()));
+        let TweakDetails { facts, settings, .. } =
+            tweak_details(&snapshot, "other.transparency", Language::English).unwrap();
+        let listed: Vec<&str> = facts
+            .iter()
+            .skip_while(|(heading, _)| *heading != "Choices")
+            .take(2)
+            .map(|(_, text)| text.as_str())
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                "On: Windows and surfaces let some of what's behind them through.",
+                "Off: Windows and surfaces use solid colors.",
+            ],
+            "(details): expected a line for each choice | received: {facts:?}"
+        );
+        assert!(
+            settings.iter().any(|setting| setting.0.ends_with("EnableTransparency = dword:1")),
+            "(kept on): expected the setting with 1 | received: {settings:?}"
+        );
+    }
+
+    #[test]
+    fn a_choice_this_version_lacks_is_named_and_the_entry_stays_usable() {
+        let mut snapshot = healthy_snapshot_for_requirements();
+        for status in &mut snapshot.states {
+            if status.id == "other.transparency" {
+                status.enabled = true;
+                status.state = ActionState::NotApplicable {
+                    reason: Inapplicable::ChoiceMissing { choice: "yearly".into() },
+                };
+            }
+        }
+        for language in Language::ALL {
+            let rows = tweak_rows(&snapshot, Category::Other, ViewLevel::Advanced, "", language);
+            let row = rows.into_iter().find(|row| row.id == "other.transparency").unwrap();
+            assert!(row.available, "({language:?}): expected the list usable");
+            assert!(
+                row.note.as_deref().is_some_and(|note| note.contains("yearly")),
+                "({language:?}): expected the choice named | received: {:?}",
+                row.note
+            );
+        }
+    }
+
+    #[test]
+    fn the_question_about_another_choice_names_the_entry_and_what_needs_it() {
+        for language in Language::ALL {
+            let (question, text, agree) = choice_turns_off_question("Pace", "\"Paced\"", language);
+            assert!(
+                question.ends_with('?') && text.contains("Pace") && text.contains("\"Paced\""),
+                "({language:?}): expected both named | received: {text:?}"
+            );
+            assert!(!agree.is_empty());
+        }
+    }
+
+    #[test]
     fn an_entry_that_is_off_says_what_it_needs_until_that_is_on() {
         let mut snapshot = healthy_snapshot_for_requirements();
         let needs = |snapshot: &Snapshot| {
@@ -4818,7 +5095,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         };
         assert_eq!(
             needs(&snapshot).as_deref(),
-            Some("Needs \"Turn off transparency effects\"."),
+            Some("Needs \"Transparency effects\"."),
             "(widgets off, transparency off)"
         );
         for status in &mut snapshot.states {
@@ -5077,7 +5354,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let mut tweak =
             snapshot.catalog.get("privacy.ads").expect("(fixture): expected privacy.ads").clone();
         // A built-in ID, so the PT-BR overlay has its side effects.
-        tweak.id = "edge.preload".to_owned();
+        tweak.id = "edge.sync".to_owned();
         assert_eq!(
             tweak_side_effects(&tweak, Language::English),
             "Ads are less relevant.",
@@ -5085,7 +5362,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         );
         assert_eq!(
             tweak_side_effects(&tweak, Language::PortugueseBrazil),
-            "As páginas podem demorar um pouco mais para abrir.",
+            "O que foi sincronizado continua na sua conta, mas não chega mais a este PC.",
             "(PT-BR side effects): expected the overlay's text"
         );
     }

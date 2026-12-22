@@ -43,7 +43,32 @@ pub fn switch_control(name: &str, on: bool, usable: bool, language: Language) ->
         }))
 }
 
-/// Title, state and summary on the left; the switch on the right.
+/// Width of the list of a tweak's choices.
+const CHOICES_WIDTH: f64 = 220.0;
+
+/// The list of the choices of an entry that offers several, after a first
+/// line that keeps none of them.
+fn choice_list(
+    row: &TweakRow,
+    line: Option<usize>,
+    usable: bool,
+    language: Language,
+    on_pick: Callback<Option<usize>>,
+) -> ComboBox {
+    let lines =
+        std::iter::once(model::leave_alone(language).to_owned()).chain(row.choices.iter().cloned());
+    ComboBox::new()
+        .items_source(lines)
+        .selected_index(line)
+        .is_enabled(usable)
+        .automation_name(&row.title)
+        .width(CHOICES_WIDTH)
+        .vertical_alignment(VerticalAlignment::Center)
+        .on_selection_changed(on_pick)
+}
+
+/// Title, state and summary on the left; the switch, or the list of what to
+/// choose from, on the right.
 fn summary(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
     let mut title_line: Vec<KeyedView> = vec![KeyedView::new("title", widgets::strong(&row.title))];
     if let Some(badge) = &row.badge {
@@ -53,6 +78,9 @@ fn summary(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
         KeyedView::new("title-line", widgets::title_line(app.narrow(), title_line)),
         KeyedView::new("summary", widgets::dim(&row.summary)),
     ];
+    if let Some(effect) = row.effect.as_ref().filter(|_| row.enabled) {
+        text.push(KeyedView::new("effect", widgets::body(effect)));
+    }
     if let Some(note) = &row.note {
         let tone = row.badge.as_ref().map_or(Tone::Neutral, |badge| badge.tone);
         text.push(KeyedView::new("note", widgets::toned(widgets::body(note), tone, app.palette)));
@@ -67,11 +95,17 @@ fn summary(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
         ));
     }
 
+    let usable = row.available && app.can_change();
     let control = (!row.audit).then(|| {
+        if !row.choices.is_empty() {
+            let on_pick = app.choose_from(&row.id, context);
+            let line = app.choice_line(&row.id);
+            return choice_list(row, line, usable, app.language, on_pick).into();
+        }
         switch(
             &row.title,
             app.switch_position(&row.id),
-            row.available && app.can_change(),
+            usable,
             app.language,
             app.flip(Flip::Toggle(row.id.clone()), context),
         )
@@ -384,6 +418,30 @@ mod tests {
             expected,
             "(switch): expected the shown switch plus the handler"
         );
+    }
+
+    #[test]
+    fn the_list_of_choices_starts_with_leave_alone_and_is_named_after_the_tweak() {
+        use crate::backend::Backend as _;
+        use crate::demo::{DemoBackend, Scenario};
+        let rows = model::tweak_rows(
+            &DemoBackend::new(Scenario::Healthy).load().unwrap(),
+            Category::Other,
+            ViewLevel::Advanced,
+            "",
+            Language::English,
+        );
+        let row = rows.iter().find(|row| row.id == "other.transparency").unwrap();
+        let handler = Callback::new(|_: Option<usize>| {});
+        let expected = ComboBox::new()
+            .items_source(["Leave alone", "On", "Off"])
+            .selected_index(Some(2))
+            .is_enabled(true)
+            .automation_name("Transparency effects")
+            .width(CHOICES_WIDTH)
+            .vertical_alignment(VerticalAlignment::Center)
+            .on_selection_changed(handler.clone());
+        assert_eq!(choice_list(row, Some(2), true, Language::English, handler), expected);
     }
 
     #[test]

@@ -646,6 +646,7 @@ mod tests {
         matches!(
             request,
             Request::SetTweak { .. }
+                | Request::ChangeTweaks(_)
                 | Request::PutCustom(_)
                 | Request::RemoveCustom { .. }
                 | Request::Reapply { .. }

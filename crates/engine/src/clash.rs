@@ -9,17 +9,19 @@
 //! Entries are given in priority order: where two clash, the earlier one is
 //! the one that keeps its value.
 
+use std::borrow::Cow;
+
 use syspilot_proto::action::Action;
 
 /// An entry that is on, with what it sets.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Claimant<'a> {
     /// Tweak or custom action ID.
     pub id: &'a str,
     /// Name the user knows it by.
     pub title: &'a str,
     /// What it sets.
-    pub actions: &'a [Action],
+    pub actions: Cow<'a, [Action]>,
 }
 
 /// Two entries that set one value to different data.
@@ -100,7 +102,7 @@ mod tests {
     }
 
     fn claimant<'a>(id: &'a str, actions: &'a [Action]) -> Claimant<'a> {
-        Claimant { id, title: id, actions }
+        Claimant { id, title: id, actions: Cow::Borrowed(actions) }
     }
 
     #[test]

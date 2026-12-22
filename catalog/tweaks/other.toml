@@ -3,9 +3,9 @@
 
 [[tweak]]
 id = "other.transparency"
-title = "Turn off transparency effects"
-summary = "Windows and surfaces such as Start and the taskbar use solid colors instead of translucent ones."
-detail = '''Sets HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\EnableTransparency (REG_DWORD) to 0. Microsoft lists the value, 0 or 1, as the switch for the transparency effect on windows and surfaces.'''
+title = "Transparency effects"
+summary = "Decides whether windows and surfaces such as Start and the taskbar are translucent."
+detail = '''Sets HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\EnableTransparency (REG_DWORD) to 1 (on) or 0 (off). Microsoft lists the value, 0 or 1, as the switch for the transparency effect on windows and surfaces.'''
 level = "simple"
 category = "other"
 source = "https://learn.microsoft.com/windows/apps/develop/settings/settings-common"
@@ -13,6 +13,17 @@ source = "https://learn.microsoft.com/windows/apps/develop/settings/settings-com
 [[tweak.action]]
 registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize', name = "EnableTransparency", data = { dword = 0 } }
 
+[[tweak.choice]]
+key = "on"
+label = "On"
+effect = "Windows and surfaces let some of what's behind them through."
+values = [1]
+
+[[tweak.choice]]
+key = "off"
+label = "Off"
+effect = "Windows and surfaces use solid colors."
+values = [0]
 [[tweak]]
 id = "other.start-recommendations"
 title = "Hide recommendations in Start"
@@ -158,18 +169,32 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Explo
 
 [[tweak]]
 id = "other.start-most-used-apps"
-title = "Hide most used apps in Start"
-summary = "Start no longer lists the apps you use most."
-detail = '''Policy: Start Menu and Taskbar > Remove frequent programs list from the Start Menu (NoFrequentUsedPrograms). Sets HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\NoStartMenuMFUprogramsList (REG_DWORD) to 1 (list hidden). Microsoft states that the Show most used apps switch in Settings is grayed out and that the policy needs a restart of explorer.exe or the PC. Applies to Windows 10 1703 and later and Windows 11.'''
+title = "Most used apps in Start"
+summary = "Decides whether Start lists the apps you use most."
+detail = '''Policy: Start Menu and Taskbar > Show or hide "Most used" list from Start menu. Sets HKLM\Software\Policies\Microsoft\Windows\Explorer\ShowOrHideMostUsedApps (REG_DWORD) to 1 (show) or 2 (hide), on Windows 11 and the versions of Windows 10 that support it; the value name comes from StartMenu.admx. For other versions of Windows 10 it also sets the older policy, Remove frequent programs list from the Start Menu: HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\NoStartMenuMFUprogramsList (REG_DWORD), to 1 (list hidden) or 0 (the user decides). Microsoft states that the first policy replaces the second where both work, that the switch in Settings is grayed out, and that the older policy needs a restart of explorer.exe or the PC.'''
 level = "advanced"
 category = "other"
-side-effects = "The Show most used apps switch in Settings is grayed out."
 reboot = "restart"
-source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-start#hidefrequentlyusedapps"
+side-effects = "The Show most used apps switch in Settings is grayed out."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-start#showorhidemostusedapps"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Explorer', name = "ShowOrHideMostUsedApps", data = { dword = 2 } }
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer', name = "NoStartMenuMFUprogramsList", data = { dword = 1 } }
 
+[[tweak.choice]]
+key = "on"
+label = "Always shown"
+effect = "Start always lists them. Windows 10 may leave the choice to Settings."
+values = [1, 0]
+
+[[tweak.choice]]
+key = "off"
+label = "Never shown"
+effect = "Start never lists them."
+values = [2, 1]
 [[tweak]]
 id = "other.start-more-pins"
 title = "Show more pins in Start"
@@ -185,9 +210,9 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Ex
 
 [[tweak]]
 id = "other.autoplay"
-title = "Turn off AutoPlay"
-summary = "Windows no longer asks what to do, or opens an app, when you insert a drive, a memory card or a disc or connect a device."
-detail = '''Sets HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers\DisableAutoplay (REG_DWORD) to 1. Microsoft lists the value, 0 or 1, as the toggle for the use of AutoPlay for all media and devices. AutoPlay offers a choice of app; AutoRun, which runs the commands in an autorun.inf file, is a separate entry.'''
+title = "AutoPlay"
+summary = "Decides whether Windows asks what to do, or opens an app, when you insert a drive, a memory card or a disc or connect a device."
+detail = '''Sets HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers\DisableAutoplay (REG_DWORD) to 0 (AutoPlay on) or 1 (off). Microsoft lists the value, 0 or 1, as the toggle for the use of AutoPlay for all media and devices. AutoPlay offers a choice of app; AutoRun, which runs the commands in an autorun.inf file, is a separate entry.'''
 level = "simple"
 category = "other"
 source = "https://learn.microsoft.com/windows/apps/develop/settings/settings-common"
@@ -195,6 +220,17 @@ source = "https://learn.microsoft.com/windows/apps/develop/settings/settings-com
 [[tweak.action]]
 registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers', name = "DisableAutoplay", data = { dword = 1 } }
 
+[[tweak.choice]]
+key = "on"
+label = "On"
+effect = "Windows asks, or opens the app you picked for that kind of media."
+values = [0]
+
+[[tweak.choice]]
+key = "off"
+label = "Off"
+effect = "Nothing opens until you open it yourself."
+values = [1]
 [[tweak]]
 id = "other.lock-screen"
 title = "Skip the lock screen"
@@ -209,9 +245,9 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\Perso
 
 [[tweak]]
 id = "other.game-bar-controller-button"
-title = "Stop the controller button from opening Game Bar"
-summary = "Pressing the Xbox button on a game controller no longer opens Game Bar."
-detail = '''Sets HKCU\Software\Microsoft\GameBar\UseNexusForGameBarEnabled (REG_DWORD) to 0. Microsoft lists the value, 0 or 1, as the one behind Gaming > Game Bar > "Allow your controller to open Game Bar" in Settings. Game Bar itself stays available from Win+G. Recording and broadcasting are turned off by "Turn off game recording and broadcasting".'''
+title = "Controller button for Game Bar"
+summary = "Decides whether pressing the Xbox button on a game controller opens Game Bar."
+detail = '''Sets HKCU\Software\Microsoft\GameBar\UseNexusForGameBarEnabled (REG_DWORD) to 1 (opens Game Bar) or 0 (doesn't). Microsoft lists the value, 0 or 1, as the one behind Gaming > Game Bar > "Allow your controller to open Game Bar" in Settings. Game Bar itself stays available from Win+G. Recording and broadcasting are turned off by "Turn off game recording and broadcasting".'''
 level = "simple"
 category = "other"
 min-build = 22000
@@ -220,6 +256,17 @@ source = "https://learn.microsoft.com/windows/apps/develop/settings/settings-win
 [[tweak.action]]
 registry = { scope = "user", key = 'Software\Microsoft\GameBar', name = "UseNexusForGameBarEnabled", data = { dword = 0 } }
 
+[[tweak.choice]]
+key = "on"
+label = "Opens Game Bar"
+effect = "The Xbox button opens Game Bar."
+values = [1]
+
+[[tweak.choice]]
+key = "off"
+label = "Doesn't open it"
+effect = "The Xbox button doesn't open Game Bar. Win+G still does."
+values = [0]
 [[tweak]]
 id = "other.password-reveal"
 title = "Hide the password reveal button"

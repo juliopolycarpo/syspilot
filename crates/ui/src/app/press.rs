@@ -109,14 +109,15 @@ impl<K: Hash + Eq + Clone, V: Clone> Memo<K, V> {
 }
 
 /// The callbacks made so far: one per [`Press`], one per [`Flip`], one pair
-/// per tuning value and one per language for the list that adds a keyboard
-/// to it.
+/// per tuning value, one per language for the list that adds a keyboard to
+/// it and one per tweak for the list of its choices.
 #[derive(Default)]
 pub(super) struct Presses {
     presses: Memo<Press, Callback<()>>,
     flips: Memo<Flip, Callback<bool>>,
     tuned: Memo<(String, String), TunedCallbacks>,
     keyboards: Memo<String, Callback<Option<usize>>>,
+    choices: Memo<String, Callback<Option<usize>>>,
 }
 
 impl Presses {
@@ -156,6 +157,16 @@ impl Presses {
         make: impl FnOnce(String) -> Callback<Option<usize>>,
     ) -> Callback<Option<usize>> {
         self.keyboards.get_or_make(&tag.to_owned(), || make(tag.to_owned()))
+    }
+
+    /// The callback of the list of the choices of the tweak `id`. `make`
+    /// builds it from the ID the first time.
+    pub fn choose(
+        &self,
+        id: &str,
+        make: impl FnOnce(String) -> Callback<Option<usize>>,
+    ) -> Callback<Option<usize>> {
+        self.choices.get_or_make(&id.to_owned(), || make(id.to_owned()))
     }
 }
 
@@ -314,6 +325,15 @@ mod tests {
             ["gpu.0/core-clock", "gpu.0/memory-clock"],
             "(pairs made): expected one per distinct value"
         );
+    }
+
+    #[test]
+    fn a_tweak_gets_the_same_list_callback_every_time_and_another_tweak_another() {
+        let presses = Presses::default();
+        let callback = |id: &str| presses.choose(id, |_| Callback::new(|_: Option<usize>| {}));
+        let first = callback("other.transparency");
+        assert!(first == callback("other.transparency"), "(same tweak): expected equal callbacks");
+        assert!(first != callback("edge.sidebar"), "(other tweak): expected a different callback");
     }
 
     #[test]

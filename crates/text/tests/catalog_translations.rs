@@ -74,6 +74,25 @@ fn check_tweak(problems: &mut Vec<String>, tag: &str, tweak: &Tweak, text: &Twea
     check_optional(problems, tag, id, "risk", tweak.risk.as_deref(), text.risk.as_deref());
     let side_effects = Some(tweak.side_effects.as_str()).filter(|text| !text.is_empty());
     check_optional(problems, tag, id, "side-effects", side_effects, text.side_effects.as_deref());
+    for choice in &tweak.choices {
+        let id = format!("{id} choice {}", choice.key);
+        let Some(text) = text.choices.get(&choice.key) else {
+            problems.push(format!("({tag} {id}): expected a translation | received: none"));
+            continue;
+        };
+        // A label may be the same word in two languages, such as "Normal".
+        if text.label.trim().is_empty() {
+            problems.push(format!("({tag} {id}): expected a translated label | received: none"));
+        }
+        let effect = Some(text.effect.as_str());
+        check_optional(problems, tag, &id, "effect", Some(&choice.effect), effect);
+        check_optional(problems, tag, &id, "risk", choice.risk.as_deref(), text.risk.as_deref());
+    }
+    for extra in text.choices.keys().filter(|key| tweak.choice(key).is_none()) {
+        problems.push(format!(
+            "({tag} {id}): expected choices of the English tweak | received: {extra}"
+        ));
+    }
 }
 
 #[test]

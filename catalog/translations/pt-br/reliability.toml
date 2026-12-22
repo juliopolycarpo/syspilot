@@ -40,10 +40,18 @@ side-effects = "Você precisa instalar as atualizações de drivers por conta pr
 
 [[tweak]]
 id = "reliability.storage-sense"
-title = "Ativar o Sensor de Armazenamento"
-summary = "O Windows libera espaço em disco automaticamente quando o armazenamento fica baixo."
-side-effects = "O Sensor de Armazenamento pode limpar alguns arquivos do usuário para liberar espaço em disco, e os usuários não podem desativá-lo enquanto a política estiver definida."
+title = "Sensor de Armazenamento"
+summary = "Define se o Windows libera espaço em disco automaticamente quando o armazenamento fica baixo."
 
+[[tweak.choice]]
+key = "on"
+label = "Ativado"
+effect = "O Sensor de Armazenamento pode limpar alguns dos seus arquivos para liberar espaço em disco e não pode ser desativado nas Configurações."
+
+[[tweak.choice]]
+key = "off"
+label = "Desativado"
+effect = "O Sensor de Armazenamento nunca faz a limpeza, mesmo com o disco quase cheio, e não pode ser ativado nas Configurações."
 [[tweak]]
 id = "reliability.storage-sense-weekly"
 title = "Executar o Sensor de Armazenamento toda semana"
