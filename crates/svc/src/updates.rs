@@ -909,16 +909,10 @@ mod tests {
     /// Whether the process `id` ended within `patience`; also when it is
     /// already gone.
     fn has_ended_within(id: u32, patience: Duration) -> bool {
-        use syspilot_proto::win::OwnedHandle;
+        use syspilot_proto::process::open_process;
         use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
-        };
-        // SAFETY: no pointers are passed.
-        let opened = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, id) };
-        // SAFETY: `OpenProcess` returned `opened` to this caller alone, or null
-        // on failure, which `new` refuses.
-        let process = match unsafe { OwnedHandle::new(opened) } {
+        use windows_sys::Win32::System::Threading::{PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        let process = match open_process(id, PROCESS_SYNCHRONIZE) {
             Ok(process) => process,
             // No process has that id any more.
             Err(error) => return error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32),

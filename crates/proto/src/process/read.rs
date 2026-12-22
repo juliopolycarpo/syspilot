@@ -1,9 +1,10 @@
 //! Read-only process inspection.
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::Path;
+use std::os::windows::ffi::OsStringExt as _;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, FILETIME};
@@ -40,7 +41,7 @@ impl Sampler {
         let processors = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
         let mut current = BTreeMap::new();
         let mut rows = Vec::new();
-        for (pid, name) in entries()? {
+        for (pid, name) in process_list()? {
             let mut row = ProcessRow {
                 name,
                 pid,
@@ -50,7 +51,7 @@ impl Sampler {
                 memory: None,
                 settings: Settings::default(),
             };
-            if let Ok(handle) = open(pid) {
+            if let Ok(handle) = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
                 let (read_row, times) = read_row(pid, &handle, row.name);
                 row = read_row;
                 if let Some((id, ticks, now)) = times {
@@ -85,15 +86,18 @@ fn cpu_percent(elapsed: Duration, before: u64, after: u64, processors: u32) -> O
 
 /// Identifiers in a snapshot of the processes running on this machine.
 pub fn pids() -> io::Result<Vec<u32>> {
-    Ok(entries()?.into_iter().map(|(pid, _)| pid).collect())
+    Ok(process_list()?.into_iter().map(|(pid, _)| pid).collect())
 }
 
 /// Inspect one process. Fails if the process can't be opened.
 pub fn inspect(pid: u32) -> io::Result<ProcessRow> {
-    Ok(read_row(pid, &open(pid)?, String::new()).0)
+    let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    Ok(read_row(pid, &process, String::new()).0)
 }
 
-fn entries() -> io::Result<Vec<(u32, String)>> {
+/// The id and image file name (no directory) of every running process. Fails
+/// rather than return part of the list.
+pub fn process_list() -> io::Result<Vec<(u32, String)>> {
     // SAFETY: a process snapshot has no target PID.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     // SAFETY: the snapshot handle is new, or INVALID_HANDLE_VALUE on failure.
@@ -109,19 +113,31 @@ fn entries() -> io::Result<Vec<(u32, String)>> {
         entries.push((entry.th32ProcessID, from_wide(&entry.szExeFile)));
         // SAFETY: same preconditions as Process32FirstW.
         if unsafe { Process32NextW(snapshot.raw(), &mut entry) } == 0 {
-            return if last_error_code() == ERROR_NO_MORE_FILES {
-                Ok(entries)
-            } else {
-                Err(io::Error::last_os_error())
-            };
+            let reason = last_error_code();
+            return walk_ended(reason).map(|()| entries);
         }
     }
 }
 
-fn open(pid: u32) -> io::Result<OwnedHandle> {
+/// Whether a process walk that stopped with `last_error` reached the end of the
+/// list. Anything but "no more files" is a failure part way.
+fn walk_ended(last_error: u32) -> io::Result<()> {
+    if last_error == ERROR_NO_MORE_FILES {
+        return Ok(());
+    }
+    let error = io::Error::from_raw_os_error(i32::try_from(last_error).unwrap_or(i32::MAX));
+    Err(io::Error::new(
+        error.kind(),
+        format!("(process list): expected the end of the list | received: {error}"),
+    ))
+}
+
+/// Opens process `pid` with `rights`, which are `PROCESS_*` access flags.
+pub fn open_process(pid: u32, rights: u32) -> io::Result<OwnedHandle> {
     // SAFETY: no pointers are passed.
-    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    // SAFETY: OpenProcess created a handle for us or returned null on failure.
+    let raw = unsafe { OpenProcess(rights, 0, pid) };
+    // SAFETY: `OpenProcess` returned `raw` to this caller alone, or null on
+    // failure, which `new` refuses.
     unsafe { OwnedHandle::new(raw) }
 }
 
@@ -133,7 +149,8 @@ fn read_row(
     let times = process_times(handle)
         .ok()
         .map(|(created, ticks)| (ProcessId { pid, created }, ticks, Instant::now()));
-    let path = image_path(handle).ok();
+    // A path with an unpaired surrogate has no place in a row of text.
+    let path = image_path(handle).ok().and_then(|path| path.into_os_string().into_string().ok());
     // Once opened, a PID from the snapshot may identify a different process.
     // Prefer the name read from the same handle as the rest of the row.
     let name = path
@@ -177,7 +194,7 @@ fn ticks(time: FILETIME) -> u64 {
 
 /// Read the full executable path from a process handle opened with at least
 /// PROCESS_QUERY_LIMITED_INFORMATION.
-pub fn image_path(process: &OwnedHandle) -> io::Result<String> {
+pub fn image_path(process: &OwnedHandle) -> io::Result<PathBuf> {
     // The image usually fits in a short buffer. Repeat on an insufficient
     // buffer so long paths remain usable without allocating 64 KiB per row.
     let mut path = vec![0u16; 260];
@@ -193,8 +210,7 @@ pub fn image_path(process: &OwnedHandle) -> io::Result<String> {
             )
         } != 0
         {
-            return String::from_utf16(&path[..length as usize])
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
+            return Ok(OsString::from_wide(&path[..length as usize]).into());
         }
         if last_error_code() != windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER
             || path.len() == PATH_CAPACITY as usize
@@ -284,6 +300,50 @@ mod tests {
             );
         }
         assert_eq!(cpu_percent(Duration::ZERO, 0, 1, 4), None);
+    }
+
+    #[test]
+    fn opens_a_process_with_the_rights_asked_for() {
+        let process = open_process(std::process::id(), PROCESS_QUERY_LIMITED_INFORMATION)
+            .expect("(open this process): expected a handle");
+        let image = image_path(&process).expect("(image path of this process): expected a path");
+        let expected = std::env::current_exe().unwrap();
+        assert_eq!(
+            image.file_name(),
+            expected.file_name(),
+            "(image path): expected {} | received: {}",
+            expected.display(),
+            image.display()
+        );
+        let missing = open_process(u32::MAX, PROCESS_QUERY_LIMITED_INFORMATION);
+        assert!(
+            missing.is_err(),
+            "(open of process {}): expected an error | received: {missing:?}",
+            u32::MAX
+        );
+    }
+
+    #[test]
+    fn lists_this_process_by_its_file_name() {
+        let pid = std::process::id();
+        let executable = std::env::current_exe().unwrap();
+        let name = executable.file_name().unwrap().to_string_lossy().into_owned();
+        let listed = process_list().expect("process snapshot should be readable");
+        assert!(
+            listed.contains(&(pid, name.clone())),
+            "(process list): expected {name} ({pid}) | received: {listed:?}"
+        );
+    }
+
+    #[test]
+    fn a_walk_ends_at_no_more_files_and_fails_at_anything_else() {
+        assert!(walk_ended(ERROR_NO_MORE_FILES).is_ok(), "(end of the list): expected success");
+        // 5 is ERROR_ACCESS_DENIED.
+        let failure = walk_ended(5).unwrap_err().to_string();
+        assert!(
+            failure.starts_with("(process list): expected the end of the list | received: "),
+            "(walk that failed part way): expected an error naming it | received: {failure}"
+        );
     }
 
     #[test]

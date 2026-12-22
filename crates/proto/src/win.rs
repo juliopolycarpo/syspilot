@@ -1589,14 +1589,9 @@ mod tests {
     /// that is not a process is refused with the system's error.
     #[test]
     fn the_token_of_a_process_handle_is_that_processes_and_a_file_is_refused() {
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        // SAFETY: no pointers are passed.
-        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, std::process::id()) };
-        // SAFETY: `OpenProcess` returned `raw` to this caller alone, or null
-        // on failure, which `new` refuses.
-        let process = unsafe { OwnedHandle::new(raw) }
+        use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
+        let pid = std::process::id();
+        let process = crate::process::open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
             .unwrap_or_else(|error| panic!("(OpenProcess): expected a handle | received: {error}"));
         let token = process_token(&process, TOKEN_QUERY).unwrap_or_else(|error| {
             panic!("(process_token): expected a token | received: {error}")

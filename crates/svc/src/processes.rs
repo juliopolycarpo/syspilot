@@ -33,22 +33,18 @@
 
 use std::fmt;
 use std::io;
-use std::os::windows::ffi::OsStringExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
+use syspilot_proto::process::{image_path, open_process, process_list};
 use syspilot_proto::tuning::TUNER_EXECUTABLE;
 use syspilot_proto::update::UPDATER_EXECUTABLE;
-use syspilot_proto::win::{OwnedHandle, from_wide, last_error_code};
+use syspilot_proto::win::OwnedHandle;
 use syspilot_proto::worker::WORKER_EXECUTABLE;
-use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
+use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
-    WaitForSingleObject,
+    GetExitCodeProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    TerminateProcess, WaitForSingleObject,
 };
 
 /// The image file names of every program the package installs that can run
@@ -83,10 +79,6 @@ const POLL: Duration = Duration::from_millis(100);
 /// The exit code `GetExitCodeProcess` reports for a process that has not
 /// ended.
 const STILL_ACTIVE: u32 = 259;
-
-/// The longest path Windows allows, in UTF-16 units, and so the room
-/// `QueryFullProcessImageNameW` is given.
-const LONGEST_PATH: usize = 32_768;
 
 /// What came of asking a held process to end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,39 +168,6 @@ fn wanted(image: Option<&Path>, exiting: bool, directory: &Path) -> bool {
     }
 }
 
-/// The full path of the executable of the process `process` is a handle to,
-/// opened with at least `PROCESS_QUERY_LIMITED_INFORMATION`. `None` when it
-/// can't be told, as for a process that has ended.
-fn image_of(process: &OwnedHandle) -> Option<PathBuf> {
-    let mut path = vec![0u16; LONGEST_PATH];
-    let mut length = path.len() as u32;
-    // SAFETY: `process` was opened with the right the call needs; `path` has
-    // room for `length` UTF-16 units, and the call writes back how many it
-    // used.
-    let named = unsafe {
-        QueryFullProcessImageNameW(
-            process.raw(),
-            PROCESS_NAME_WIN32,
-            path.as_mut_ptr(),
-            &mut length,
-        )
-    };
-    if named == 0 {
-        return None;
-    }
-    Some(PathBuf::from(std::ffi::OsString::from_wide(path.get(..length as usize)?)))
-}
-
-/// Opens process `pid` with `rights`, or `None` when it can't be: there is no
-/// such process, or the caller may not have these rights to it.
-fn open_process(pid: u32, rights: u32) -> Option<OwnedHandle> {
-    // SAFETY: no pointers are passed.
-    let process = unsafe { OpenProcess(rights, 0, pid) };
-    // SAFETY: `OpenProcess` returned `process` to this caller alone, or null
-    // on failure, which `new` refuses.
-    unsafe { OwnedHandle::new(process) }.ok()
-}
-
 /// Whether `process`, opened with at least `PROCESS_QUERY_LIMITED_INFORMATION`,
 /// has an exit status: it was ended or is ending, whether or not its exit is
 /// done, which is when its object is signaled.
@@ -220,17 +179,6 @@ fn has_exit_status(process: &OwnedHandle) -> bool {
     known && exit_code != STILL_ACTIVE
 }
 
-/// Whether a process walk that stopped with `last_error` reached the end of
-/// the list. Anything but "no more files" is a failure part way, whose
-/// partial list would end a wait early without saying so.
-fn walk_ended(last_error: u32) -> Result<(), String> {
-    if last_error == ERROR_NO_MORE_FILES {
-        return Ok(());
-    }
-    let error = io::Error::from_raw_os_error(i32::try_from(last_error).unwrap_or(i32::MAX));
-    Err(format!("(process list): expected the end of the list | received: {error}"))
-}
-
 /// The processes of this machine.
 pub struct SystemProcesses;
 
@@ -238,32 +186,9 @@ impl ProcessTable for SystemProcesses {
     type Held = SystemHeld;
 
     fn processes(&self) -> Result<Vec<(u32, String)>, String> {
-        let failed = |error: io::Error| {
+        process_list().map_err(|error| {
             format!("(process list): expected the running processes | received: {error}")
-        };
-        // SAFETY: a process snapshot takes no process id and has no
-        // preconditions.
-        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-        // SAFETY: `CreateToolhelp32Snapshot` returned `snapshot` to this
-        // caller alone, or `INVALID_HANDLE_VALUE` on failure, which `new`
-        // refuses.
-        let snapshot = unsafe { OwnedHandle::new(snapshot) }.map_err(failed)?;
-        let mut entry =
-            PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        // SAFETY: `snapshot` is a valid snapshot handle and `entry` a live
-        // PROCESSENTRY32W whose `dwSize` is set, as the call requires.
-        if unsafe { Process32FirstW(snapshot.raw(), &mut entry) } == 0 {
-            return Err(failed(io::Error::last_os_error()));
-        }
-        let mut found = Vec::new();
-        loop {
-            found.push((entry.th32ProcessID, from_wide(&entry.szExeFile)));
-            // SAFETY: as for `Process32FirstW`.
-            if unsafe { Process32NextW(snapshot.raw(), &mut entry) } == 0 {
-                let reason = last_error_code();
-                return walk_ended(reason).map(|()| found);
-            }
-        }
+        })
     }
 
     fn hold(&self, pid: u32, directory: &Path) -> Option<SystemHeld> {
@@ -272,10 +197,11 @@ impl ProcessTable for SystemProcesses {
         // that may not is still worth holding: it waits, and ending the
         // process is then refused and said so.
         let process = open_process(pid, waiting | PROCESS_TERMINATE)
-            .or_else(|| open_process(pid, waiting))?;
+            .or_else(|_| open_process(pid, waiting))
+            .ok()?;
         // Asked of the handle that is kept, so the id can't change hands
         // after this: what is waited for and ended is known to be SysPilot's.
-        let image = image_of(&process);
+        let image = image_path(&process).ok();
         // Only asked when there is no image to tell by, which is also when
         // the answer matters.
         let exiting = image.is_none() && has_exit_status(&process);
@@ -549,6 +475,7 @@ pub use fake::FakeProcessTable;
 mod fake {
     use super::*;
     use std::cell::{Cell, RefCell};
+    use std::path::PathBuf;
 
     /// What asking a scripted process to end does.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -915,6 +842,7 @@ mod tests {
     use super::*;
     use crate::testing::TempDir;
     use std::fs;
+    use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
 
     const FOLDER: &str = r"C:\Program Files\SysPilot-Test.msi";
@@ -1676,21 +1604,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_walk_ends_at_no_more_files_and_fails_at_anything_else() {
-        assert_eq!(walk_ended(ERROR_NO_MORE_FILES), Ok(()));
-        // 5 is ERROR_ACCESS_DENIED.
-        let failure = walk_ended(5).unwrap_err();
-        assert!(
-            failure.starts_with("(process list): expected the end of the list | received: "),
-            "(walk that failed part way): expected an error naming it | received: {failure}"
-        );
-    }
-
     /// The full path of the executable of process `pid`, as the system tells
     /// it, or `None` when the process can't be opened or has no image to tell.
     fn image_of_pid(pid: u32) -> Option<PathBuf> {
-        image_of(&open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?)
+        image_path(&open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?).ok()
     }
 
     /// A copy of `ping.exe` named `name` in a folder of its own under the

@@ -285,13 +285,12 @@ fn process_change(id: u16, version: u8, payload: &[u8]) -> Option<(u32, u64, boo
 
 #[cfg(test)]
 mod tests {
-    use std::os::windows::io::AsRawHandle;
     use std::process::Command;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    use syspilot_proto::process::{open_process, process_times};
+    use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
 
     use super::*;
 
@@ -418,22 +417,11 @@ mod tests {
         let mut child = Command::new("cmd.exe").args(["/d", "/c", "exit"]).spawn().unwrap();
         let pid = child.id();
         child.wait().unwrap();
-        let mut created = FILETIME::default();
-        let mut exited = FILETIME::default();
-        let mut kernel = FILETIME::default();
-        let mut user = FILETIME::default();
-        // SAFETY: the Child owns the process handle even after the wait.
-        let read = unsafe {
-            GetProcessTimes(
-                child.as_raw_handle(),
-                &raw mut created,
-                &raw mut exited,
-                &raw mut kernel,
-                &raw mut user,
-            )
-        };
-        assert_ne!(read, 0, "(process times): expected creation time for PID {pid}");
-        let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+        // `child` still holds the process, so its id can't have been reused.
+        let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
+        let (created, _) = process_times(&process).unwrap_or_else(|error| {
+            panic!("(process times of {pid}): expected them | received: {error}")
+        });
         let until = Instant::now() + Duration::from_secs(10);
         let mut seen = [false; 2];
         while !seen.iter().all(|value| *value) {

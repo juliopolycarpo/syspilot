@@ -3767,34 +3767,11 @@ mod tests {
     /// The file name of the executable process `pid` runs, or `None` once it
     /// has ended or cannot be opened.
     fn image_name(pid: u32) -> Option<String> {
-        use syspilot_proto::win::OwnedHandle;
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-            QueryFullProcessImageNameW,
-        };
-        // SAFETY: no pointers are passed.
-        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        // SAFETY: `OpenProcess` returned `process` to this caller alone, or null
-        // on failure, which `new` refuses.
-        let process = unsafe { OwnedHandle::new(process) }.ok()?;
-        let mut path = [0u16; 1024];
-        let mut length = path.len() as u32;
-        // SAFETY: `process` was opened with the right the call needs; `path`
-        // has room for `length` UTF-16 units, and the call writes back how
-        // many it used.
-        let named = unsafe {
-            QueryFullProcessImageNameW(
-                process.raw(),
-                PROCESS_NAME_WIN32,
-                path.as_mut_ptr(),
-                &mut length,
-            )
-        };
-        if named == 0 {
-            return None;
-        }
-        let path = String::from_utf16_lossy(path.get(..length as usize)?);
-        path.rsplit('\\').next().map(str::to_owned)
+        use syspilot_proto::process::{image_path, open_process};
+        use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
+        let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+        let path = image_path(&process).ok()?;
+        path.file_name().map(|name| name.to_string_lossy().into_owned())
     }
 
     /// Resumes every thread of the process `pid`, which was started

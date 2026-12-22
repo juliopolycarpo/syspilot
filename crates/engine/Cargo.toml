@@ -37,5 +37,4 @@ windows-sys = { workspace = true, features = [
 # wait on their handles.
 windows-sys = { workspace = true, features = [
     "Wdk_System_Threading",
-    "Win32_System_Diagnostics_ToolHelp",
 ] }
