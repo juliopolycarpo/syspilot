@@ -1,5 +1,8 @@
 # Brazilian Portuguese (pt-BR) translations for catalog/tweaks/privacy.toml.
 
+[section]
+"App permissions" = "Permissões de aplicativos"
+
 [[tweak]]
 id = "privacy.advertising-id"
 title = "Desativar o ID de anúncio"
@@ -196,6 +199,89 @@ summary = "O Windows deixa de enviar identificadores de hardware para a Microsof
 side-effects = "Dispositivos conectados mostram ícones e nomes genéricos em vez de metadados fornecidos pelo fabricante."
 
 [[tweak]]
+id = "privacy.paint-ai"
+title = "Desativar recursos de IA no Paint"
+summary = "O Paint deixa de oferecer o Cocriador, o Criador de Imagens e o preenchimento generativo."
+
+[[tweak]]
+id = "privacy.notepad-ai"
+title = "Desativar recursos de IA no Bloco de Notas"
+summary = "O Bloco de Notas deixa de oferecer a escrita, a reescrita e o resumo de textos com IA."
+
+[[tweak]]
+id = "privacy.lock-screen-notifications"
+title = "Ocultar notificações de aplicativos na tela de bloqueio"
+summary = "Ninguém consegue ler mensagens, emails ou lembretes dos aplicativos enquanto o PC está bloqueado."
+side-effects = "Alarmes e chamadas de aplicativos também não aparecem na tela de bloqueio. Sem efeito nas edições Home."
+
+[[tweak]]
+id = "privacy.settings-online-tips"
+title = "Desativar dicas online nas Configurações"
+summary = "As Configurações deixam de contatar a Microsoft para obter dicas e ajuda."
+
+[[tweak]]
+id = "privacy.font-streaming"
+title = "Parar de baixar fontes sob demanda"
+summary = "O Windows deixa de contatar a Microsoft para obter fontes que não estão no PC."
+side-effects = "Textos que usam uma dessas fontes aparecem em outra."
+
+[[tweak]]
+id = "privacy.offline-maps"
+title = "Parar de atualizar mapas offline"
+summary = "O Windows deixa de baixar ou atualizar dados de mapas sozinho."
+side-effects = "Os mapas que você baixou para usar sem conexão ficam desatualizados."
+
+[[tweak]]
 id = "privacy.app-diagnostic-info"
 title = "Bloquear leitura de dados de diagnóstico de aplicativos"
 summary = "Aplicativos da Microsoft Store não conseguem ler informações de diagnóstico sobre outros aplicativos em execução neste PC."
+
+[[tweak]]
+id = "privacy.app-camera"
+title = "Bloquear o acesso de aplicativos à câmera"
+summary = "Aplicativos da Microsoft Store não podem usar a câmera."
+side-effects = "A câmera e as chamadas de vídeo desses aplicativos param de funcionar."
+
+[[tweak]]
+id = "privacy.app-microphone"
+title = "Bloquear o acesso de aplicativos ao microfone"
+summary = "Aplicativos da Microsoft Store não podem usar o microfone."
+side-effects = "Chamadas, gravação de som e ditado desses aplicativos param de funcionar."
+
+[[tweak]]
+id = "privacy.app-voice-activation"
+title = "Impedir que aplicativos escutem uma palavra de ativação"
+summary = "Aplicativos da Microsoft Store não podem escutar uma palavra-chave para iniciar por voz, nem com o PC bloqueado."
+
+[[tweak]]
+id = "privacy.app-contacts-calendar"
+title = "Bloquear o acesso a contatos, calendário e tarefas"
+summary = "Aplicativos da Microsoft Store não podem ler os contatos, o calendário e as tarefas que o Windows guarda."
+side-effects = "Aplicativos de email e calendário podem não mostrar nada."
+
+[[tweak]]
+id = "privacy.app-messages-calls"
+title = "Bloquear o acesso a emails, mensagens e chamadas"
+summary = "Aplicativos da Microsoft Store não podem ler emails, mensagens de texto ou o histórico de chamadas, nem fazer chamadas."
+side-effects = "O Vincular ao Celular e os aplicativos de email podem perder recursos."
+
+[[tweak]]
+id = "privacy.app-notifications"
+title = "Impedir que aplicativos leiam suas notificações"
+summary = "Aplicativos da Microsoft Store não podem ler as notificações de outros aplicativos. Eles ainda podem mostrar as próprias."
+
+[[tweak]]
+id = "privacy.app-account-info"
+title = "Bloquear o acesso às informações da sua conta"
+summary = "Aplicativos da Microsoft Store não podem ler seu nome, sua foto e outros dados da conta no Windows."
+
+[[tweak]]
+id = "privacy.app-devices"
+title = "Bloquear o acesso a dispositivos conectados e próximos"
+summary = "Aplicativos da Microsoft Store não podem usar dispositivos que você conectou nem trocar dados com dispositivos sem fio próximos."
+side-effects = "Aplicativos que acompanham um dispositivo, como um relógio ou um headset, podem parar de funcionar com ele."
+
+[[tweak]]
+id = "privacy.app-radios"
+title = "Impedir que aplicativos alternem o Bluetooth e o Wi-Fi"
+summary = "Aplicativos da Microsoft Store não podem ativar ou desativar rádios como o Bluetooth."
