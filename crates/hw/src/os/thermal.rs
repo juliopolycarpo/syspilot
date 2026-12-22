@@ -9,6 +9,7 @@
 
 use syspilot_proto::sensor::{DeviceClass, SensorKind};
 
+use super::boxed;
 use super::perf::{CounterId, Query};
 use crate::hub::{Provider, SensorSpec};
 
@@ -117,12 +118,9 @@ impl Provider for ThermalZoneProvider {
 }
 
 /// The thermal zone provider, if the firmware exposes any zone.
-pub fn probe() -> Vec<Box<dyn Provider>> {
-    let Some(source) = CounterZones::open() else { return Vec::new() };
-    match ThermalZoneProvider::from_source(Box::new(source)) {
-        Some(provider) => vec![Box::new(provider)],
-        None => Vec::new(),
-    }
+pub fn probe() -> Option<Box<dyn Provider>> {
+    let source = CounterZones::open()?;
+    ThermalZoneProvider::from_source(Box::new(source)).map(boxed)
 }
 
 #[cfg(test)]

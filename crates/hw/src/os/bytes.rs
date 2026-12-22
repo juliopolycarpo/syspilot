@@ -23,6 +23,11 @@ pub(crate) fn read_i32(bytes: &[u8], offset: usize) -> Option<i32> {
     Some(i32::from_le_bytes(bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?))
 }
 
+/// The little-endian `i64` at `offset`.
+pub(crate) fn read_i64(bytes: &[u8], offset: usize) -> Option<i64> {
+    Some(i64::from_le_bytes(bytes.get(offset..offset.checked_add(8)?)?.try_into().ok()?))
+}
+
 /// The little-endian `u64` at `offset`.
 pub(crate) fn read_u64(bytes: &[u8], offset: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(offset..offset.checked_add(8)?)?.try_into().ok()?))
@@ -41,6 +46,7 @@ mod tests {
         assert_eq!(read_u32(&BYTES, 2), Some(0x0605_0403));
         assert_eq!(read_i32(&[0xFE, 0xFF, 0xFF, 0xFF], 0), Some(-2), "two's complement");
         assert_eq!(read_u64(&BYTES, 0), Some(0x0807_0605_0403_0201));
+        assert_eq!(read_i64(&[0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], 0), Some(-2));
     }
 
     #[test]
@@ -50,6 +56,7 @@ mod tests {
         assert_eq!(read_u32(&BYTES, 5), None);
         assert_eq!(read_i32(&BYTES, 5), None);
         assert_eq!(read_u64(&BYTES, 1), None);
+        assert_eq!(read_i64(&BYTES, 1), None);
     }
 
     #[test]
@@ -58,5 +65,6 @@ mod tests {
         assert_eq!(read_u32(&BYTES, usize::MAX - 1), None);
         assert_eq!(read_i32(&BYTES, usize::MAX - 1), None);
         assert_eq!(read_u64(&BYTES, usize::MAX), None);
+        assert_eq!(read_i64(&BYTES, usize::MAX), None);
     }
 }

@@ -3,6 +3,7 @@
 use syspilot_proto::sensor::{DeviceClass, SensorKind};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
+use super::boxed;
 use crate::hub::{Provider, SensorSpec};
 
 /// The figures of one `GlobalMemoryStatusEx` call that the sensors use.
@@ -88,11 +89,8 @@ impl Provider for MemoryProvider {
 }
 
 /// The memory provider, if the OS answers `GlobalMemoryStatusEx`.
-pub fn probe() -> Vec<Box<dyn Provider>> {
-    match read_status() {
-        Some(_) => vec![Box::new(MemoryProvider)],
-        None => Vec::new(),
-    }
+pub fn probe() -> Option<Box<dyn Provider>> {
+    read_status().map(|_| boxed(MemoryProvider))
 }
 
 #[cfg(test)]

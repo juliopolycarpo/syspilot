@@ -48,6 +48,7 @@ use windows_sys::Win32::System::Ioctl::{
     StorageDeviceProtocolSpecificProperty, StorageDeviceTemperatureProperty,
 };
 
+use super::boxed;
 use super::bytes::{read_u16, read_u32, read_u64};
 use super::rate::RateTracker;
 use super::text::{clean_text, number_repeated_names};
@@ -995,11 +996,8 @@ impl Provider for DriveProvider {
 }
 
 /// The drive provider, if any physical drive answers a sensor query.
-pub fn probe() -> Vec<Box<dyn Provider>> {
-    match DriveProvider::new(drives(), Instant::now()) {
-        Some(provider) => vec![Box::new(provider)],
-        None => Vec::new(),
-    }
+pub fn probe() -> Option<Box<dyn Provider>> {
+    DriveProvider::new(drives(), Instant::now()).map(boxed)
 }
 
 #[cfg(test)]

@@ -62,12 +62,6 @@ impl BusError {
         matches!(self, Self::Driver(DriverError::NoSuchDevice { .. }))
     }
 
-    /// A busy, timed-out or failed transaction. The caller stops touching
-    /// the bus for this sample and does not retry.
-    pub fn is_bus_fault(&self) -> bool {
-        matches!(self, Self::Driver(error) if error.is_bus_fault())
-    }
-
     /// Another program holds the bus.
     pub fn is_contended(&self) -> bool {
         matches!(self, Self::Contended(_))
@@ -115,22 +109,21 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_device_is_not_a_bus_fault() {
+    fn a_missing_device_is_told_apart_from_contention() {
         let error = BusError::from(no_such_device());
         assert!(error.is_no_device());
-        assert!(!error.is_bus_fault());
+        assert!(!error.is_contended());
     }
 
     #[test]
-    fn timeouts_and_retries_are_bus_faults() {
+    fn a_failed_transaction_is_not_an_empty_address() {
         for driver in [
             DriverError::Timeout { function: "f".into() },
             DriverError::Retry { function: "f".into() },
             DriverError::Busy { function: "f".into() },
         ] {
             let error = BusError::from(driver);
-            assert!(error.is_bus_fault(), "{error}");
-            assert!(!error.is_no_device(), "{error}");
+            assert!(!error.is_no_device() && !error.is_contended(), "{error}");
         }
     }
 
@@ -140,7 +133,7 @@ mod tests {
             function: "ioctl_read_msr".into(),
             argument: Some(0x10),
         });
-        assert!(!error.is_bus_fault() && !error.is_no_device() && !error.is_contended());
+        assert!(!error.is_no_device() && !error.is_contended());
     }
 
     #[test]

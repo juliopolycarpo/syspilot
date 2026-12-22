@@ -559,13 +559,13 @@ fn read_for_declaration(source: &mut dyn PerfSource, clock: &dyn Clock) -> PerfR
 
 /// The GPU provider, if the machine has a hardware adapter with at least one
 /// readable sensor.
-pub fn probe() -> Vec<Box<dyn Provider>> {
+pub fn probe() -> Option<Box<dyn Provider>> {
     let mut hardware: Vec<Adapter> =
         adapters().into_iter().filter(|adapter| !adapter.software).collect();
     // Stable keys: boot-dependent LUIDs only break ties between identical cards.
     hardware.sort_by(|a, b| a.name.cmp(&b.name).then(a.luid.cmp(&b.luid)));
     if hardware.is_empty() {
-        return Vec::new();
+        return None;
     }
     let usage = CounterUsage::open();
     let (has_load, has_memory) =
@@ -597,10 +597,10 @@ pub fn probe() -> Vec<Box<dyn Provider>> {
         });
     }
     if adapters.is_empty() {
-        return Vec::new();
+        return None;
     }
     let usage = usage.map(|u| -> Box<dyn UsageSource> { Box::new(u) });
-    vec![Box::new(GpuProvider { adapters, usage })]
+    Some(Box::new(GpuProvider { adapters, usage }))
 }
 
 #[cfg(test)]

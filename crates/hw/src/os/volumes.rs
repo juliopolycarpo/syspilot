@@ -8,6 +8,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
+use super::boxed;
 use crate::hub::{Provider, SensorSpec};
 
 /// Space accounting of one volume, in bytes.
@@ -127,11 +128,8 @@ impl Provider for VolumesProvider {
 }
 
 /// The volumes provider, if the machine has a readable fixed volume.
-pub fn probe() -> Vec<Box<dyn Provider>> {
-    match VolumesProvider::from_source(Box::new(WindowsVolumes)) {
-        Some(provider) => vec![Box::new(provider)],
-        None => Vec::new(),
-    }
+pub fn probe() -> Option<Box<dyn Provider>> {
+    VolumesProvider::from_source(Box::new(WindowsVolumes)).map(boxed)
 }
 
 #[cfg(test)]

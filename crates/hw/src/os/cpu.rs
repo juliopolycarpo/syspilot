@@ -395,11 +395,11 @@ impl Provider for CpuProvider {
 }
 
 /// The CPU provider, if the kernel reports processor times.
-pub fn probe() -> Vec<Box<dyn Provider>> {
+pub fn probe() -> Option<Box<dyn Provider>> {
     let mut times = KernelTimes::new();
     let mut first = Vec::new();
     if !times.read(&mut first) {
-        return Vec::new();
+        return None;
     }
     let device = registry::read_string(PROCESSOR_KEY, "ProcessorNameString")
         .filter(|name| !name.is_empty())
@@ -410,7 +410,7 @@ pub fn probe() -> Vec<Box<dyn Provider>> {
             performance: CounterPerformance::open()
                 .map(|source| -> Box<dyn PerformanceSource> { Box::new(source) }),
         });
-    vec![Box::new(CpuProvider::new(device, first.len(), Box::new(times), clock))]
+    Some(Box::new(CpuProvider::new(device, first.len(), Box::new(times), clock)))
 }
 
 #[cfg(test)]
