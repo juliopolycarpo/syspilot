@@ -4,7 +4,7 @@ use syspilot_proto::process::{Eco, Priority, ProcessRow, Settings};
 use syspilot_text::{Language, Text};
 use windows_reactor::*;
 
-use crate::app::{App, Message, Page};
+use crate::app::{App, Message, Page, SortBy};
 use crate::widgets::{GAP_SMALL, GAP_TIGHT};
 use crate::{keys, model, widgets};
 
@@ -244,6 +244,9 @@ fn editor(app: &App, row: &ProcessRow, context: &ViewContext<App>) -> View {
 
 const PER_PAGE: usize = 20;
 
+/// Width of the list of orders, which holds the longest line in any language.
+const SORT_LIST_WIDTH: f64 = 200.0;
+
 fn priority_label(value: Priority, language: Language) -> &'static str {
     language.pick(match value {
         Priority::Low => Text { en: "Low", pt_br: "Baixa", es: "Baja", fr: "Basse" },
@@ -382,6 +385,44 @@ fn process_line(row: &ProcessRow, language: Language, narrow: bool) -> View {
         .into()
 }
 
+fn sort_label(sort: SortBy, language: Language) -> &'static str {
+    language.pick(match sort {
+        SortBy::Name => Text {
+            en: "Sort by name",
+            pt_br: "Ordenar por nome",
+            es: "Ordenar por nombre",
+            fr: "Trier par nom",
+        },
+        SortBy::Cpu => Text {
+            en: "Sort by CPU",
+            pt_br: "Ordenar por CPU",
+            es: "Ordenar por CPU",
+            fr: "Trier par CPU",
+        },
+        SortBy::Memory => Text {
+            en: "Sort by memory",
+            pt_br: "Ordenar por memória",
+            es: "Ordenar por memoria",
+            fr: "Trier par mémoire",
+        },
+    })
+}
+
+/// The list of orders, in which each line says that it sorts: it stands
+/// beside the search box with no label of its own.
+fn sort_list(sort: SortBy, language: Language) -> ComboBox {
+    ComboBox::new()
+        .items_source(SortBy::ALL.map(|sort| sort_label(sort, language)))
+        .selected_index(SortBy::ALL.iter().position(|listed| *listed == sort))
+        .automation_name(language.pick(Text {
+            en: "Order of the list",
+            pt_br: "Ordem da lista",
+            es: "Orden de la lista",
+            fr: "Ordre de la liste",
+        }))
+        .width(SORT_LIST_WIDTH)
+}
+
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
     let language = app.language;
     let hint = language.pick(Text {
@@ -403,8 +444,13 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             Message::Filter(String::new()),
         ),
     );
-    let mut content = vec![KeyedView::new("search", filter)];
     let state = &app.processes;
+    let sort = sort_list(state.sort, language)
+        .on_selection_changed(context.callback(Message::SortProcesses));
+    let mut content = vec![KeyedView::new(
+        "search",
+        widgets::beside_spaced(GAP_SMALL, filter, Some(sort.into())),
+    )];
     let matches = matching(&state.rows, &app.filter);
     let count = matches.len();
     let last = count.saturating_sub(1) / PER_PAGE;
@@ -666,6 +712,21 @@ mod tests {
             settings,
         };
         assert!(question(&once, Language::English).0.contains("once"));
+    }
+
+    #[test]
+    fn the_list_of_orders_stands_at_the_one_in_use_and_every_line_differs() {
+        for language in Language::ALL {
+            let mut labels = SortBy::ALL.map(|sort| sort_label(sort, language)).to_vec();
+            labels.dedup();
+            assert_eq!(labels.len(), 3, "({language:?}): received {labels:?}");
+        }
+        let expected = ComboBox::new()
+            .items_source(["Sort by name", "Sort by CPU", "Sort by memory"])
+            .selected_index(Some(2))
+            .automation_name("Order of the list")
+            .width(SORT_LIST_WIDTH);
+        assert_eq!(sort_list(SortBy::Memory, Language::English), expected);
     }
 
     #[test]
