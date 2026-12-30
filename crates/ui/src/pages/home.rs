@@ -373,7 +373,9 @@ fn driver(app: &App, context: &ViewContext<App>) -> Option<View> {
 
 /// The tile of one category, in the grid cell `(row, column)`: a button that
 /// fills its cell, in both directions, with the name, the description and the
-/// count in a card. It has no size of its own, so the text decides its height.
+/// count in a card. It has no size of its own, so the text decides its height,
+/// and no padding; the margin takes back the button's border, which can't be
+/// seen, so that the card lines up with the cards above it.
 fn category_tile(
     count: &CategoryCount,
     press: Callback<()>,
@@ -402,6 +404,8 @@ fn category_tile(
         .grid_row(row)
         .grid_column(column)
         .style(ButtonStyle::Subtle)
+        .padding(0.0)
+        .margin(-widgets::BUTTON_BORDER)
         .horizontal_alignment(HorizontalAlignment::Stretch)
         .vertical_alignment(VerticalAlignment::Stretch)
         .horizontal_content_alignment(HorizontalAlignment::Stretch)
@@ -486,20 +490,16 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     } else if !app.snapshot.sensors.sensors.is_empty() {
         content.push(KeyedView::new(
             "readings-heading",
-            Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).children((
-                widgets::heading(right_now),
-                widgets::column(1).content(
-                    Button::new()
-                        .style(ButtonStyle::Subtle)
-                        .on_click(app.press(Press::Go(Page::Sensors), context))
-                        .content(language.pick(Text {
-                            en: "All sensors",
-                            pt_br: "Todos os sensores",
-                            es: "Todos los sensores",
-                            fr: "Tous les capteurs",
-                        })),
-                ),
-            )),
+            widgets::heading_with_link(
+                right_now,
+                language.pick(Text {
+                    en: "All sensors",
+                    pt_br: "Todos os sensores",
+                    es: "Todos los sensores",
+                    fr: "Tous les capteurs",
+                }),
+                app.press(Press::Go(Page::Sensors), context),
+            ),
         ));
         content.push(KeyedView::new("readings", readings(app)));
     }
@@ -639,9 +639,11 @@ mod tests {
         );
     }
 
-    /// A category tile with the parts spelled out. It has no width, height or
-    /// margin: a fixed height of 100 px cut the count off under a description
-    /// of two lines, and its text is what sizes it now.
+    /// A category tile with the parts spelled out. It has no width or height:
+    /// a fixed height of 100 px cut the count off under a description of two
+    /// lines, and its text is what sizes it now. It has no padding either:
+    /// the style's own, and its border, put the card 13 px inside the cards
+    /// above it.
     fn tile_of(
         category: Category,
         count_line: &str,
@@ -652,6 +654,8 @@ mod tests {
             .grid_row(row)
             .grid_column(column)
             .style(ButtonStyle::Subtle)
+            .padding(0.0)
+            .margin(-1.0)
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .vertical_alignment(VerticalAlignment::Stretch)
             .horizontal_content_alignment(HorizontalAlignment::Stretch)

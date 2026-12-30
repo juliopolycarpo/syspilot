@@ -22,6 +22,9 @@ pub const GAP_LARGE: f64 = 24.0;
 pub const CARD_PADDING: f64 = 16.0;
 /// Thickness of a card's border, at each side.
 pub const CARD_BORDER: f64 = 1.0;
+/// Thickness of the border WinUI keeps around a button, also where the style
+/// leaves it transparent.
+pub const BUTTON_BORDER: f64 = 1.0;
 /// Corner radius of cards.
 pub const CARD_RADIUS: f64 = 8.0;
 /// Corner radius of a state badge.
@@ -312,6 +315,30 @@ pub fn heading(text: impl AsRef<str>) -> TextBlock {
         .margin(Thickness::new(0.0, GAP_MEDIUM, 0.0, 0.0))
 }
 
+/// Horizontal padding of WinUI's text-link button. A link is pulled out by as
+/// much, so that its text and not its padding lines up with what is around it.
+const LINK_PADDING: f64 = 12.0;
+
+/// A [`heading`] with a link on the same line, at the right edge of the page.
+/// Both are centred under the space a heading keeps above it: the link is the
+/// taller one, and would otherwise sit higher than the heading.
+pub fn heading_with_link(
+    text: impl AsRef<str>,
+    label: impl Into<String>,
+    on_click: Callback<()>,
+) -> View {
+    Grid::new()
+        .columns([GridLength::Star(1.0), GridLength::Auto])
+        .column_spacing(GAP_MEDIUM)
+        .children((
+            heading(text).vertical_alignment(VerticalAlignment::Center),
+            column(1).margin(Thickness::new(0.0, GAP_MEDIUM, -LINK_PADDING, 0.0)).content(
+                Button::new().style(ButtonStyle::TextLink).on_click(on_click).content(label.into()),
+            ),
+        ))
+        .into()
+}
+
 /// Text in the colour of `tone`.
 pub fn toned(text: TextBlock, tone: Tone, palette: Palette) -> TextBlock {
     match palette.ink(tone) {
@@ -470,9 +497,7 @@ pub fn fact(label: impl AsRef<str>, value: impl AsRef<str>) -> View {
 pub fn link(label: impl Into<String>, tooltip: impl AsRef<str>, on_click: Callback<()>) -> View {
     Button::new()
         .style(ButtonStyle::TextLink)
-        // WinUI's text-link style has 12 px horizontal padding; pull left so
-        // the link text lines up with the paragraph above it.
-        .margin(Thickness::new(-12.0, 0.0, 0.0, 0.0))
+        .margin(Thickness::new(-LINK_PADDING, 0.0, 0.0, 0.0))
         .horizontal_alignment(HorizontalAlignment::Left)
         .on_click(on_click)
         .content(label.into())
@@ -760,6 +785,36 @@ mod tests {
             View::from(check_box("Sync the clock after applying", true, false, on_changed)),
             expected,
             "(check box): expected another label to make another box"
+        );
+    }
+
+    /// Regression test: the link of Home's "Right now" sat 7 px above its
+    /// heading and ended 11 px inside the cards under it.
+    #[test]
+    fn a_heading_and_its_link_share_a_line_and_the_link_ends_at_the_page_edge() {
+        let on_click = Callback::new(|()| {});
+        let expected: View = Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .column_spacing(12.0)
+            .children((
+                heading("Right now").vertical_alignment(VerticalAlignment::Center),
+                Border::new()
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    // The space a heading has above it, and the link's padding.
+                    .margin(Thickness::new(0.0, 12.0, -12.0, 0.0))
+                    .content(
+                        Button::new()
+                            .style(ButtonStyle::TextLink)
+                            .on_click(on_click.clone())
+                            .content("All sensors"),
+                    ),
+            ))
+            .into();
+        assert_eq!(
+            heading_with_link("Right now", "All sensors", on_click),
+            expected,
+            "(heading with a link): expected both centred under the heading's top space"
         );
     }
 
