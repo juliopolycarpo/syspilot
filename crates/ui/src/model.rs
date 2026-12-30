@@ -1610,8 +1610,33 @@ pub fn sought_row(
     Some(tweak_row(tweak, status, needs, language))
 }
 
+/// `text` as filters compare it: in lower case, with the accented letters of
+/// the app's languages written plain.
+fn folded(text: &str) -> String {
+    let plain = |letter: char| match letter {
+        'à' | 'á' | 'â' | 'ã' | 'ä' => 'a',
+        'ç' => 'c',
+        'è' | 'é' | 'ê' | 'ë' => 'e',
+        'ì' | 'í' | 'î' | 'ï' => 'i',
+        'ñ' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' => 'u',
+        // The apostrophe of a French keyboard and the one of the texts.
+        '’' => '\'',
+        other => other,
+    };
+    text.to_lowercase().replace('œ', "oe").chars().map(plain).collect()
+}
+
+/// Whether `texts` have every word of `filter`, in any order and each in any
+/// of them. A filter with no words matches everything.
+fn has_words(texts: &[&str], filter: &str) -> bool {
+    let texts: Vec<String> = texts.iter().map(|text| folded(text)).collect();
+    folded(filter).split_whitespace().all(|word| texts.iter().any(|text| text.contains(word)))
+}
+
 /// The tweaks of one category that are visible at `level`, matching
-/// `filter` (case-insensitive, in localized title, summary or ID).
+/// `filter` (see [`has_words`], in localized title, summary or ID).
 pub fn tweak_rows(
     snapshot: &Snapshot,
     category: Category,
@@ -1619,7 +1644,6 @@ pub fn tweak_rows(
     filter: &str,
     language: Language,
 ) -> Vec<TweakRow> {
-    let needle = filter.trim().to_lowercase();
     let states = state_index(snapshot);
     let (enabled, kept) = (enabled_entry_ids(snapshot), kept_choices(snapshot));
     snapshot
@@ -1633,10 +1657,7 @@ pub fn tweak_rows(
             tweak_row(tweak, status, needs, language)
         })
         .filter(|row| {
-            needle.is_empty()
-                || [&row.title, &row.summary, &row.id]
-                    .iter()
-                    .any(|text| text.to_lowercase().contains(&needle))
+            filter.trim().is_empty() || has_words(&[&row.title, &row.summary, &row.id], filter)
         })
         .collect()
 }
@@ -5685,6 +5706,26 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             None,
             "(another category): expected no row"
         );
+    }
+
+    #[test]
+    fn a_filter_finds_its_words_in_any_order_and_without_accents() {
+        let texts = ["Desativar a limitação de energia", "Ajuda em jogos."];
+        for (filter, expected) in [
+            ("limitacao", true),
+            ("LIMITAÇÃO", true),
+            ("energia limitação", true),
+            ("jogos  energia", true),
+            ("  ", true),
+            ("energia edge", false),
+        ] {
+            assert_eq!(
+                has_words(&texts, filter),
+                expected,
+                "(filter {filter:?}): expected a match: {expected}"
+            );
+        }
+        assert!(has_words(&["Désactiver l'accès"], "l’acces"), "(typographic apostrophe)");
     }
 
     #[test]
