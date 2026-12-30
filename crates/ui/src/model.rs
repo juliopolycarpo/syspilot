@@ -2154,8 +2154,9 @@ pub fn feature_text(
             format!("{not} {why}")
         }
     };
-    // The driver's sentence already says it all; its detail repeats it.
-    let repeats = feature.problem == Some(FeatureProblem::NeedsDriver);
+    // These sentences already say it all; the detail repeats them.
+    let repeats =
+        matches!(feature.problem, Some(FeatureProblem::NeedsDriver | FeatureProblem::NotInBuild));
     if advanced && !repeats { with_detail(lead, &feature.detail) } else { lead }
 }
 
@@ -7827,6 +7828,15 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(
             feature_text(&needs, &DriverState::Missing, true, Language::French),
             "Non disponible. PawnIO n'est pas installé."
+        );
+        // Settings said "This version leaves it out. Not part of this version."
+        let left_out = Feature {
+            detail: "Not part of this version".into(),
+            ..feature(Some(FeatureProblem::NotInBuild))
+        };
+        assert_eq!(
+            feature_text(&left_out, &ready(), true, Language::English),
+            "Not available. This version leaves it out."
         );
         assert_eq!(feature_title(&found, Language::French), "Température des barrettes de mémoire");
         let unknown = Feature { key: "gpu-sensors".into(), title: "Graphics".into(), ..found };
