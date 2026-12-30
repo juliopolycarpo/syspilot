@@ -268,6 +268,44 @@ fn refusal(invalid: &InvalidField, language: Language) -> String {
     language.pick(text).to_owned()
 }
 
+/// What the form says when `field` was left empty. `None` for a text that
+/// may be: a value without a name is its key's default one.
+fn ask_for(field: Field) -> Option<Text<&'static str>> {
+    match field {
+        Field::Title => Some(Text {
+            en: "Enter a name for the action.",
+            pt_br: "Digite um nome para a ação.",
+            es: "Escribe un nombre para la acción.",
+            fr: "Saisissez un nom pour l'action.",
+        }),
+        Field::Key => Some(Text {
+            en: r"Enter the key, such as SOFTWARE\Vendor\Key.",
+            pt_br: r"Digite a chave, como SOFTWARE\Fabricante\Chave.",
+            es: r"Escribe la clave, como SOFTWARE\Fabricante\Clave.",
+            fr: r"Saisissez la clé, comme SOFTWARE\Éditeur\Clé.",
+        }),
+        Field::Data => Some(Text {
+            en: "Enter the data, a whole number such as 1 or 0x10.",
+            pt_br: "Digite os dados, um número inteiro como 1 ou 0x10.",
+            es: "Escribe los datos, un número entero como 1 o 0x10.",
+            fr: "Saisissez les données, un nombre entier comme 1 ou 0x10.",
+        }),
+        Field::Service => Some(Text {
+            en: "Enter the service's name, such as Spooler.",
+            pt_br: "Digite o nome do serviço, como Spooler.",
+            es: "Escribe el nombre del servicio, como Spooler.",
+            fr: "Saisissez le nom du service, comme Spooler.",
+        }),
+        Field::Program => Some(Text {
+            en: r"Enter the program's path, such as C:\Windows\System32\ipconfig.exe.",
+            pt_br: r"Digite o caminho do programa, como C:\Windows\System32\ipconfig.exe.",
+            es: r"Escribe la ruta del programa, como C:\Windows\System32\ipconfig.exe.",
+            fr: r"Saisissez le chemin du programme, comme C:\Windows\System32\ipconfig.exe.",
+        }),
+        Field::Name | Field::Arguments => None,
+    }
+}
+
 /// Parses `42` or `0x2A`.
 fn parse_number(text: &str) -> Option<u64> {
     let text = text.trim();
@@ -335,6 +373,23 @@ impl CustomForm {
             Choice::Start => &mut self.start,
             Choice::Account => &mut self.account,
         } = index;
+    }
+
+    /// The first text the action needs that was left empty, from the top of
+    /// the form down.
+    fn first_empty(&self) -> Option<Field> {
+        let needed = match self.kind {
+            0 if self.data_type < 2 => {
+                vec![(Field::Key, &self.key), (Field::Data, &self.data)]
+            }
+            0 => vec![(Field::Key, &self.key)],
+            1 => vec![(Field::Service, &self.service)],
+            _ => vec![(Field::Program, &self.program)],
+        };
+        std::iter::once((Field::Title, &self.title))
+            .chain(needed)
+            .find(|(_, text)| text.trim().is_empty())
+            .map(|(field, _)| field)
     }
 
     fn registry_data(&self, language: Language) -> Result<RegData, String> {
@@ -408,6 +463,9 @@ impl CustomForm {
         is_taken: impl Fn(&str) -> bool,
         language: Language,
     ) -> Result<CustomAction, String> {
+        if let Some(text) = self.first_empty().and_then(ask_for) {
+            return Err(language.pick(text).to_owned());
+        }
         let title = self.title.trim();
         let word = slug(title);
         if word.is_empty() {
@@ -593,6 +651,37 @@ mod tests {
         assert_eq!(registry.data, RegData::Qword(4_294_967_296), "a QWORD holds it");
     }
 
+    /// Regression test: a form with nothing in it was refused for its data,
+    /// "not \"\"", before its name and key were looked at.
+    #[test]
+    fn an_empty_form_asks_for_its_texts_from_the_top_down() {
+        let refused = |form: &CustomForm| form.build(|_| false, Language::English).unwrap_err();
+        let mut form = CustomForm::default();
+        assert_eq!(refused(&form), "Enter a name for the action.");
+        form.title = "Test".into();
+        assert_eq!(refused(&form), r"Enter the key, such as SOFTWARE\Vendor\Key.");
+        form.key = r"SOFTWARE\Vendor".into();
+        assert_eq!(refused(&form), "Enter the data, a whole number such as 1 or 0x10.");
+        form.data_type = 2;
+        assert!(
+            form.build(|_| false, Language::English).is_ok(),
+            "(empty text value): expected it taken"
+        );
+        form.kind = 1;
+        assert_eq!(refused(&form), "Enter the service's name, such as Spooler.");
+        form.kind = 2;
+        assert_eq!(
+            refused(&form),
+            r"Enter the program's path, such as C:\Windows\System32\ipconfig.exe."
+        );
+        for field in [Field::Title, Field::Key, Field::Data, Field::Service, Field::Program] {
+            let text = ask_for(field).expect("a sentence for a text the action needs");
+            for language in Language::ALL.into_iter().filter(|other| *other != Language::English) {
+                assert_ne!(language.pick(text), text.en, "({field:?} in {language:?})");
+            }
+        }
+    }
+
     #[test]
     fn name_without_letters_is_refused() {
         const NEEDS_A_LETTER: &str = "Name needs at least one letter from A to Z or one digit, because SysPilot builds the action's ID from it.";
@@ -651,9 +740,12 @@ mod tests {
         let refused = |form: CustomForm| form.build(|_| false, Language::English).unwrap_err();
 
         // Every way a key can be malformed gets the sentence that lists them
-        // all: an empty key, a part over 255 characters and a NUL.
-        let malformed =
-            [String::new(), format!(r"Control Panel\{}", "k".repeat(256)), "a\0b".into()];
+        // all: an empty part, a part over 255 characters and a NUL.
+        let malformed = [
+            r"Control Panel\\Keyboard".to_owned(),
+            format!(r"Control Panel\{}", "k".repeat(256)),
+            "a\0b".into(),
+        ];
         for key in malformed {
             let mut form = registry_form();
             form.key = key.clone();
