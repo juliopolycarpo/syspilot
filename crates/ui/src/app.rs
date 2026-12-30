@@ -2398,7 +2398,9 @@ impl App {
             Page::Sensors => pages::sensors::view(self, context),
             Page::Fans => pages::fans::view(self, context),
             Page::Tuning => pages::tuning::view(self, context),
-            Page::System => pages::system::view(self),
+            Page::System => {
+                pages::system::view(self, context.callback(|()| Message::ShowAdvanced(true)))
+            }
             Page::Custom => pages::custom::view(self, context),
             Page::History => pages::history::view(self, context),
             Page::Settings => pages::settings::view(self, context),

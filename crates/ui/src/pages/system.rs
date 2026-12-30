@@ -25,7 +25,8 @@ fn facts(rows: impl IntoIterator<Item = (String, String)>) -> View {
 }
 
 /// The system page.
-pub fn view(app: &App) -> View {
+/// `show_advanced` is what the button under a Simple page does.
+pub fn view(app: &App, show_advanced: Callback<()>) -> View {
     let language = app.language;
     let summary = &app.snapshot.system.summary;
     let memory = if summary.memory_bytes == 0 {
@@ -98,12 +99,17 @@ pub fn view(app: &App) -> View {
     } else if !app.snapshot.system.sections.is_empty() {
         content.push(KeyedView::new(
             "more",
-            widgets::caption(language.pick(Text {
-                en: "The Advanced level lists every component in detail.",
-                pt_br: "O nível Avançado lista cada componente em detalhes.",
-                es: "El nivel Avanzado muestra cada componente en detalle.",
-                fr: "Le niveau Avancé détaille chaque composant.",
-            })),
+            widgets::beside_or_below(
+                app.narrow(),
+                widgets::dim(language.pick(Text {
+                    en: "The Advanced level lists every component in detail.",
+                    pt_br: "O nível Avançado lista cada componente em detalhes.",
+                    es: "El nivel Avanzado muestra cada componente en detalle.",
+                    fr: "Le niveau Avancé détaille chaque composant.",
+                }))
+                .vertical_alignment(VerticalAlignment::Center),
+                Button::new().on_click(show_advanced).content(model::show_advanced(language)),
+            ),
         ));
     }
     widgets::page(
@@ -186,6 +192,7 @@ mod tests {
     #[test]
     fn a_pc_with_no_details_says_so_instead_of_listing_empty_rows() {
         let app = App::showing(Snapshot::default());
+        let show_advanced = Callback::new(|()| {});
         let expected = widgets::page(
             "System",
             "What this PC is made of.",
@@ -194,7 +201,7 @@ mod tests {
                 widgets::dim("The service reports no details about this PC."),
             )],
         );
-        let received = view(&app);
+        let received = view(&app, show_advanced.clone());
         assert_eq!(
             received, expected,
             "(system page with no details): expected the one line | received: {received:?}"
@@ -216,6 +223,7 @@ mod tests {
             ..Snapshot::default()
         };
         let app = App::showing(snapshot);
+        let show_advanced = Callback::new(|()| {});
         let expected = widgets::page(
             "System",
             "What this PC is made of.",
@@ -230,11 +238,17 @@ mod tests {
                 ),
                 KeyedView::new(
                     "more",
-                    widgets::caption("The Advanced level lists every component in detail."),
+                    widgets::beside(
+                        widgets::dim("The Advanced level lists every component in detail.")
+                            .vertical_alignment(VerticalAlignment::Center),
+                        Button::new()
+                            .on_click(show_advanced.clone())
+                            .content("Show advanced settings"),
+                    ),
                 ),
             ],
         );
-        let received = view(&app);
+        let received = view(&app, show_advanced.clone());
         assert_eq!(
             received, expected,
             "(system page at the default level): expected the known facts and the Advanced note | received: {received:?}"
