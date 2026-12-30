@@ -18,7 +18,7 @@ fn action_row(
     app: &App,
     custom: &CustomAction,
     (remove, toggle): (Callback<()>, Callback<bool>),
-) -> KeyedView {
+) -> View {
     let status = app.snapshot.states.iter().find(|status| status.id == custom.id);
     let badge = status.and_then(|status| model::entry_badge(status, false, app.language));
     let mut title_line = vec![KeyedView::new("title", widgets::strong(&custom.title))];
@@ -53,7 +53,7 @@ fn action_row(
             ),
         ));
     let row = widgets::beside(StackPanel::new().spacing(GAP_TIGHT).keyed_children(text), controls);
-    KeyedView::new(custom.id.clone(), widgets::card().content(row))
+    widgets::card().content(row).into()
 }
 
 /// A labelled text box bound to a form field, with the form's keys.
@@ -331,11 +331,21 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                     })),
                 ));
             }
-            content.extend(profile.custom.iter().map(|custom| {
+            let row = |custom: &CustomAction| {
                 let remove = app.press(Press::AskRemoveCustom(custom.id.clone()), context);
                 let toggle = app.flip(Flip::ToggleCustom(custom.id.clone()), context);
                 action_row(app, custom, (remove, toggle))
+            };
+            let (sought, others): (Vec<_>, Vec<_>) = profile
+                .custom
+                .iter()
+                .partition(|custom| app.sought_entry.as_ref() == Some(&custom.id));
+            content.extend(sought.into_iter().map(|custom| {
+                KeyedView::new("sought", widgets::frame().content(row(custom)))
             }));
+            content.extend(
+                others.into_iter().map(|custom| KeyedView::new(custom.id.clone(), row(custom))),
+            );
             content.push(KeyedView::new(
                 "add-heading",
                 widgets::heading(
@@ -393,7 +403,7 @@ mod tests {
         notes: Option<KeyedView>,
         on: bool,
         (remove, toggle): (Callback<()>, Callback<bool>),
-    ) -> KeyedView {
+    ) -> View {
         let custom = numlock();
         let mut text = vec![
             KeyedView::new("title-line", widgets::title_line(false, title_line)),
@@ -418,7 +428,7 @@ mod tests {
             ));
         let row =
             widgets::beside(StackPanel::new().spacing(GAP_TIGHT).keyed_children(text), controls);
-        KeyedView::new("custom.keep-numlock", widgets::card().content(row))
+        widgets::card().content(row).into()
     }
 
     fn callbacks() -> (Callback<()>, Callback<bool>) {
