@@ -221,7 +221,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         tweaks::sought(app, Category::Performance, context).into_iter().collect();
     content.extend(memory_management(app, context));
 
-    if model::tweak_count(&app.snapshot, Category::Performance, app.level()) > 0 {
+    let count = model::category_count(&app.snapshot, Category::Performance, app.level());
+    if let Some(count) = tweaks::count_text(count, language) {
         content.push(KeyedView::new(
             "tweaks-heading",
             widgets::heading(language.pick(Text {
@@ -231,9 +232,12 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 fr: "Réglages",
             })),
         ));
+        // Not under the title of the page: the switches above aren't tweaks
+        // and don't count.
+        content.push(KeyedView::new("tweaks-count", widgets::dim(count)));
         content.extend(tweaks::listing(app, Category::Performance, context));
     }
 
-    let subtitle = tweaks::subtitle(app, Category::Performance);
-    widgets::page(Page::Performance.label(language), &subtitle, content)
+    let subtitle = model::category_blurb(Category::Performance, language);
+    widgets::page(Page::Performance.label(language), subtitle, content)
 }
