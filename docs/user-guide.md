@@ -94,7 +94,8 @@ language; a reason Windows gave comes in Windows' display language.
   search, privacy, and what Edge does in the background. While one is on,
   Edge says it's managed by your organization and locks that setting.
 - **Processes** shows CPU use, memory, priority and Efficiency mode. Search
-  by name, full path or process ID. CPU use needs two readings. Windows
+  by name, full path or process ID, and sort by name, CPU use or memory. The
+  order stays put while you edit a process. CPU use needs two readings. Windows
   can restrict what you see for some processes. Efficiency mode combines
   Low priority with EcoQoS, and the two columns show each setting separately.
 

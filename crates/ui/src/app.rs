@@ -34,7 +34,7 @@ mod mmagent;
 mod power;
 mod press;
 mod processes;
-pub use processes::Processes;
+pub use processes::{Processes, SortBy};
 mod region;
 mod settling;
 
@@ -546,6 +546,8 @@ pub enum Message {
     SampledProcesses(Result<Vec<syspilot_proto::process::ProcessRow>, Failure>),
     /// Group of matching processes to show.
     ProcessPage(usize),
+    /// An order of the process list was picked, by index.
+    SortProcesses(Option<usize>),
     /// A load finished, or the part of it that doesn't wait for the service's
     /// sensor worker: see [`Message::HardwareLoaded`].
     Loaded(Result<Box<Snapshot>, Failure>),
@@ -1941,6 +1943,7 @@ impl Component for App {
             Message::ProcessDue => self.process_due(context),
             Message::SampledProcesses(result) => self.sampled_processes(result, context),
             Message::ProcessPage(page) => self.processes.page = page,
+            Message::SortProcesses(line) => self.sort_processes(line),
             Message::Filter(text) => self.set_filter(text),
             Message::Toggle(id, on) => self.toggle_tweak(id, on, context),
             Message::Choose(id, line) => self.choose(&id, line, context),

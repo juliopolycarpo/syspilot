@@ -5,8 +5,49 @@ use syspilot_proto::process::{Priority, ProcessId, ProcessRow, Settings};
 use syspilot_proto::process_policy::{Change, Report, rule_for};
 
 use super::{App, Background, Failure, Link, Message, Page, Work};
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::time::Duration;
 use windows_reactor::{Button, ElementRef};
+
+/// What the process list is ordered by.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SortBy {
+    /// Name, then PID.
+    #[default]
+    Name,
+    /// Processor time, the busiest first.
+    Cpu,
+    /// Memory, the largest first.
+    Memory,
+}
+
+impl SortBy {
+    /// Every order, as the list on the page offers them.
+    pub const ALL: [Self; 3] = [Self::Name, Self::Cpu, Self::Memory];
+
+    /// Puts `rows` in this order. A process without the reading comes last,
+    /// and equal ones follow by name.
+    fn sort(self, rows: &mut [ProcessRow]) {
+        rows.sort_by_cached_key(|row| (row.name.to_lowercase(), row.pid));
+        match self {
+            Self::Name => {}
+            Self::Cpu => rows.sort_by(|a, b| {
+                let [a, b] = [a, b].map(|row| row.cpu.unwrap_or(f32::NEG_INFINITY));
+                b.total_cmp(&a)
+            }),
+            Self::Memory => rows.sort_by_key(|row| Reverse(row.memory)),
+        }
+    }
+}
+
+/// Puts `rows` in the order `before` has them, with new processes after them:
+/// while one is being edited, a new reading must not move its editor.
+fn keep_order(rows: &mut [ProcessRow], before: &[ProcessRow]) {
+    let places: BTreeMap<_, _> =
+        before.iter().enumerate().map(|(place, row)| ((row.pid, row.id), place)).collect();
+    rows.sort_by_key(|row| places.get(&(row.pid, row.id)).copied().unwrap_or(usize::MAX));
+}
 
 #[derive(Default)]
 pub struct Processes {
@@ -24,6 +65,8 @@ pub struct Processes {
     rule_read: RuleRead,
     pub sending: bool,
     pub rows: Vec<ProcessRow>,
+    /// The order of [`Self::rows`]. It outlives a visit to the page.
+    pub sort: SortBy,
     pub page: usize,
     pub error: Option<Failure>,
     pub(super) waiting: bool,
@@ -73,6 +116,18 @@ impl App {
             self.processes.editing = id;
             self.processes.closed = None;
         }
+    }
+
+    /// Another order was picked, by its line in the list. The list reports the
+    /// line it is drawn at too, which is no change.
+    pub(super) fn sort_processes(&mut self, line: Option<usize>) {
+        let Some(sort) = line.and_then(|line| SortBy::ALL.get(line)).copied() else { return };
+        if sort == self.processes.sort {
+            return;
+        }
+        self.processes.sort = sort;
+        sort.sort(&mut self.processes.rows);
+        self.processes.page = 0;
     }
 
     pub(super) fn process_rules_loaded(&mut self, result: Result<Report, Failure>) {
@@ -199,7 +254,10 @@ impl App {
         self.processes.loaded = true;
         match result {
             Ok(mut rows) => {
-                rows.sort_by_cached_key(|row| (row.name.to_lowercase(), row.pid));
+                self.processes.sort.sort(&mut rows);
+                if self.processes.editing.is_some() {
+                    keep_order(&mut rows, &self.processes.rows);
+                }
                 self.processes.rows = rows;
                 self.processes.error = None;
             }
@@ -230,6 +288,70 @@ mod tests {
             panic!("(rules read): expected one rules response | received: {count} messages");
         };
         report
+    }
+
+    fn names(rows: &[ProcessRow]) -> Vec<String> {
+        rows.iter().map(|row| format!("{} {}", row.name, row.pid)).collect()
+    }
+
+    #[test]
+    fn processes_sort_by_name_or_by_what_uses_most_with_unread_ones_last() {
+        let mut app = App::showing(Default::default());
+        let background = RecordingBackground::default();
+        let mut rows = app.backend.processes().unwrap();
+        rows.iter_mut().find(|row| row.pid == 7052).unwrap().cpu = None;
+        app.go(Page::Processes);
+        app.sampled_processes(Ok(rows.clone()), &background);
+        let by_name = names(&app.processes.rows);
+        assert_eq!(by_name[..3], ["Browser.exe 4380", "Browser.exe 8312", "Editor.exe 1376"]);
+
+        app.processes.page = 1;
+        app.sort_processes(Some(1));
+        let by_cpu = names(&app.processes.rows);
+        assert_eq!(by_cpu[0], "Browser.exe 4380", "(by CPU): received {by_cpu:?}");
+        assert_eq!(by_cpu[5], "Media player.exe 7052", "(unread CPU): received {by_cpu:?}");
+        assert_eq!(app.processes.page, 0, "(another order): expected the first page");
+
+        app.sort_processes(Some(2));
+        let by_memory = names(&app.processes.rows);
+        assert_eq!(by_memory[1], "Media player.exe 7052", "(by memory): received {by_memory:?}");
+
+        // The list echoes its line when it is drawn, which must not page back.
+        app.processes.page = 1;
+        app.sort_processes(Some(2));
+        app.sort_processes(None);
+        assert_eq!(app.processes.page, 1, "(same order again): expected the page kept");
+
+        // The next reading comes in the same order.
+        app.sampled_processes(Ok(rows), &background);
+        assert_eq!(names(&app.processes.rows), by_memory);
+    }
+
+    #[test]
+    fn a_new_reading_moves_no_row_while_a_process_is_edited() {
+        let mut app = App::showing(Default::default());
+        let background = RecordingBackground::default();
+        let mut rows = app.backend.processes().unwrap();
+        app.go(Page::Processes);
+        app.sort_processes(Some(1));
+        app.sampled_processes(Ok(rows.clone()), &background);
+        app.processes.report = Some(Ok(Report::default()));
+        let before = names(&app.processes.rows);
+        app.edit_process(app.processes.rows[2].id);
+
+        let idle = rows.iter_mut().find(|row| row.pid == 2660).unwrap();
+        idle.cpu = Some(90.0);
+        let mut started = rows[0].clone();
+        started.pid = 1;
+        rows.insert(0, started);
+        app.sampled_processes(Ok(rows.clone()), &background);
+        let during = names(&app.processes.rows);
+        assert_eq!(during[..6], before, "(while editing): expected the rows where they were");
+        assert_eq!(during[6], "Browser.exe 1", "(a new process): expected it last");
+
+        app.edit_process(None);
+        app.sampled_processes(Ok(rows), &background);
+        assert_eq!(names(&app.processes.rows)[0], "Recorder.exe 2660", "(editor closed)");
     }
 
     /// Regression test for #589: focus went to the top of the window when the
