@@ -36,7 +36,7 @@ pub fn question(change: &Change, l: Language) -> (String, String, &'static str) 
                 en: "Keep Realtime enforced now and on future launches?",
                 pt_br: "Manter a prioridade em tempo real agora e nas próximas execuções?",
                 es: "¿Mantener la prioridad en tiempo real ahora y en futuros inicios?",
-                fr: "Maintenir la priorité temps réel maintenant et aux prochains lancements ?",
+                fr: "Maintenir la priorité temps réel maintenant et aux prochains lancements\u{a0}?",
             }),
             keep_label(l),
         ),
@@ -46,7 +46,7 @@ pub fn question(change: &Change, l: Language) -> (String, String, &'static str) 
                 en: "Use Realtime now and on future launches?",
                 pt_br: "Usar tempo real agora e nas próximas execuções?",
                 es: "¿Usar tiempo real ahora y al iniciar en el futuro?",
-                fr: "Utiliser la priorité temps réel maintenant et aux prochains lancements ?",
+                fr: "Utiliser la priorité temps réel maintenant et aux prochains lancements\u{a0}?",
             }),
             l.pick(Text {
                 en: "Save rule",
@@ -61,7 +61,7 @@ pub fn question(change: &Change, l: Language) -> (String, String, &'static str) 
                 en: "Use Realtime once for this process?",
                 pt_br: "Usar tempo real só desta vez?",
                 es: "¿Usar tiempo real solo esta vez?",
-                fr: "Utiliser la priorité temps réel cette fois ?",
+                fr: "Utiliser la priorité temps réel cette fois\u{a0}?",
             }),
             l.pick(Text {
                 en: "Apply once",
@@ -76,7 +76,7 @@ pub fn question(change: &Change, l: Language) -> (String, String, &'static str) 
                 en: "Try restoring the original process settings again?",
                 pt_br: "Tentar restaurar as configurações originais do processo novamente?",
                 es: "¿Volver a intentar restaurar los ajustes originales del proceso?",
-                fr: "Réessayer de restaurer les réglages d’origine du processus ?",
+                fr: "Réessayer de restaurer les réglages d'origine du processus\u{a0}?",
             }),
             l.pick(Text {
                 en: "Retry restoration",
@@ -91,7 +91,7 @@ pub fn question(change: &Change, l: Language) -> (String, String, &'static str) 
                 en: "Remove the rule and restore original settings?",
                 pt_br: "Remover a regra e restaurar as configurações originais?",
                 es: "¿Quitar la regla y restaurar los ajustes originales?",
-                fr: "Supprimer la règle et restaurer les paramètres initiaux ?",
+                fr: "Supprimer la règle et restaurer les paramètres initiaux\u{a0}?",
             }),
             model::remove(l),
         ),
@@ -226,18 +226,18 @@ fn editor(app: &App, row: &ProcessRow, context: &ViewContext<App>) -> View {
                 .on_click(context.message(Message::EditProcess(None))),
         ));
     items.push(KeyedView::new("scope",widgets::caption(l.pick(Text{
-        en:"Keep enforced checks when processes start or exit, at most once every 5 seconds. Changes can last until another process event. Repeated changes pause checks.",
-        pt_br:"Manter aplicado verifica quando processos iniciam ou terminam, no máximo a cada 5 segundos. Alterações podem durar até outro evento de processo. Alterações repetidas pausam as verificações.",
-        es:"Mantener aplicado comprueba los ajustes al iniciarse o terminar procesos, como máximo cada 5 segundos. Los cambios pueden durar hasta otro evento de proceso. Los cambios repetidos pausan las comprobaciones.",
-        fr:"Les réglages sont vérifiés au démarrage ou à la fin de processus, au plus une fois toutes les 5 secondes. Les changements peuvent durer jusqu’au prochain événement. Des changements répétés suspendent les vérifications."
+        en:"\"Keep enforced\" checks when processes start or exit, at most once every 5 seconds. Changes can last until another process event. Repeated changes pause checks.",
+        pt_br:"\"Manter aplicado\" verifica quando processos iniciam ou terminam, no máximo a cada 5 segundos. Alterações podem durar até outro evento de processo. Alterações repetidas pausam as verificações.",
+        es:"\"Mantener aplicado\" comprueba los ajustes al iniciarse o terminar procesos, como máximo cada 5 segundos. Los cambios pueden durar hasta otro evento de proceso. Los cambios repetidos pausan las comprobaciones.",
+        fr:"Les réglages sont vérifiés au démarrage ou à la fin de processus, au plus une fois toutes les 5 secondes. Les changements peuvent durer jusqu'au prochain événement. Des changements répétés suspendent les vérifications."
     }))));
     items.push(KeyedView::new(
         "unmanaged-help",
         widgets::caption(l.pick(Text {
-            en: "Apply once skips unmanaged settings. Saving a rule restores the original values for settings you stop managing.",
-            pt_br: "Aplicar uma vez ignora configurações sem gerenciamento. Salvar uma regra restaura os valores originais das configurações que você deixar de gerenciar.",
-            es: "Aplicar una vez omite los ajustes sin administrar. Al guardar una regla se restauran los valores originales de los ajustes que dejes de administrar.",
-            fr: "Appliquer une fois ignore les paramètres non gérés. Enregistrer une règle rétablit les valeurs initiales des paramètres que vous cessez de gérer.",
+            en: "\"Apply once\" skips unmanaged settings. Saving a rule restores the original values for settings you stop managing.",
+            pt_br: "\"Aplicar uma vez\" ignora configurações sem gerenciamento. Salvar uma regra restaura os valores originais das configurações que você deixar de gerenciar.",
+            es: "\"Aplicar una vez\" omite los ajustes sin administrar. Al guardar una regla se restauran los valores originales de los ajustes que dejes de administrar.",
+            fr: "«\u{a0}Appliquer une fois\u{a0}» ignore les paramètres non gérés. Enregistrer une règle rétablit les valeurs initiales des paramètres que vous cessez de gérer.",
         })),
     ));
     items.push(KeyedView::new("actions", actions));
@@ -691,7 +691,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         }
     }
     widgets::page(Page::Processes.label(language),language.pick(Text {
-        en:"CPU and memory usage by process. A dash means a reading isn’t available yet.",
+        en:"CPU and memory usage by process. A dash means a reading isn't available yet.",
         pt_br:"Uso de CPU e memória por processo. Um traço indica uma leitura ainda indisponível.",
         es:"Uso de CPU y memoria por proceso. Un guion indica que la lectura aún no está disponible.",
         fr:"Utilisation du processeur et de la mémoire par processus. Un tiret indique une valeur encore indisponible.",

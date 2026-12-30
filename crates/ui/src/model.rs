@@ -5022,17 +5022,19 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     /// Words the glossary lists under "Not", with the word to use, as they
     /// would show in the text of a page. The pages and the demo are read as
     /// source: a page's text is built inside its view, out of a test's reach.
-    const OFF_GLOSSARY: [(&str, &str); 4] = [
+    const OFF_GLOSSARY: [(&str, &str); 5] = [
         ("\"Open the log folder\"", "\"Open the sensor log folder\" (\"log\" alone is History)"),
         ("What to enforce", "What to keep in place"),
         ("the firmware", "the BIOS"),
         ("\"Firmware\"", "\"BIOS\" or \"BIOS mode\""),
+        ("’", "a straight apostrophe, as the other texts have"),
     ];
 
     #[test]
     fn no_page_writes_a_phrase_the_glossary_rules_out() {
         let sources = [
             ("pages/custom.rs", include_str!("pages/custom.rs")),
+            ("pages/processes.rs", include_str!("pages/processes.rs")),
             ("pages/settings.rs", include_str!("pages/settings.rs")),
             ("pages/tweaks.rs", include_str!("pages/tweaks.rs")),
             ("pages/tuning.rs", include_str!("pages/tuning.rs")),
