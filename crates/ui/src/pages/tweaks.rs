@@ -394,25 +394,36 @@ pub fn view(app: &App, category: Category, context: &ViewContext<App>) -> View {
 
 /// What a page of tweaks says under its title: what the category is about,
 /// then how many of the tweaks shown at the level are on, when it shows any.
-pub fn subtitle(app: &App, category: Category) -> String {
-    let language = app.language;
-    let (on, all) = model::category_count(&app.snapshot, category, app.level());
-    let count = if all == 0 {
-        String::new()
-    } else {
-        match language {
-            Language::English => format!(" {on} of {all} on."),
-            Language::PortugueseBrazil => format!(" {on} de {all} ativados."),
-            Language::Spanish => format!(" {on} de {all} activados."),
-            Language::French => format!(" {on} sur {all} activés."),
-        }
-    };
-    format!("{}{count}", model::category_blurb(category, language))
+fn subtitle(app: &App, category: Category) -> String {
+    let blurb = model::category_blurb(category, app.language);
+    let count = model::category_count(&app.snapshot, category, app.level());
+    match count_text(count, app.language) {
+        Some(count) => format!("{blurb} {count}"),
+        None => blurb.to_owned(),
+    }
+}
+
+/// How many tweaks are on, of `all` that are shown. `None` when there are
+/// none to count.
+pub fn count_text((on, all): (usize, usize), language: Language) -> Option<String> {
+    (all > 0).then(|| match language {
+        Language::English => format!("{on} of {all} on."),
+        Language::PortugueseBrazil => format!("{on} de {all} ativados."),
+        Language::Spanish => format!("{on} de {all} activados."),
+        Language::French => format!("{on} sur {all} activés."),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_count_is_given_only_when_there_is_something_to_count() {
+        assert_eq!(count_text((0, 0), Language::English), None);
+        assert_eq!(count_text((2, 9), Language::English).as_deref(), Some("2 of 9 on."));
+        assert_eq!(count_text((2, 9), Language::French).as_deref(), Some("2 sur 9 activés."));
+    }
 
     #[test]
     fn the_subtitle_counts_the_tweaks_on_only_when_the_page_shows_some() {
