@@ -12,8 +12,8 @@ use windows::Win32::System::ProcessStatus::{
 };
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
-    QueryFullProcessImageNameW, TerminateProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROCESS_VM_READ,
+    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::System::WindowsProgramming::{
     SYSTEM_PROCESS_INFORMATION, SYSTEM_THREAD_INFORMATION,
@@ -230,11 +230,18 @@ pub fn module_names(id: u32) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Ends the process `id`. Best effort: it may be gone already.
+/// How long [`end`] waits for a process to be gone, in milliseconds.
+const END_LIMIT_MS: u32 = 10_000;
+
+/// Ends the process `id` and waits until it is gone: `TerminateProcess` returns
+/// before that, and until then its files can't be deleted. Best effort: it may
+/// be gone already.
 pub fn end(id: u32) {
-    if let Ok(process) = open(id, PROCESS_TERMINATE) {
+    if let Ok(process) = open(id, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE) {
         // SAFETY: `process` is open with the right to end it.
         let _ = unsafe { TerminateProcess(*process, 1) };
+        // SAFETY: `process` is open with the right to wait for it.
+        let _ = unsafe { WaitForSingleObject(*process, END_LIMIT_MS) };
     }
 }
 
@@ -303,6 +310,10 @@ impl ThreadInfo {
 mod tests {
     use super::*;
     use crate::bounded::fixture::{Stopped, sleeper};
+    use crate::bounded::{NO_WINDOW, system32};
+    use crate::scratch::ScratchDir;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
 
     #[test]
     fn this_process_is_in_the_snapshot_with_its_threads_and_times() {
@@ -326,6 +337,26 @@ mod tests {
         assert!(path.ends_with("ping.exe") || path.ends_with("PING.EXE"), "{}", path.display());
         end(id);
         assert_eq!(child.0.wait().unwrap().code(), Some(1));
+    }
+
+    /// The package test's clean-up removes the install folder right after it
+    /// ended what ran from there.
+    #[test]
+    fn the_folder_of_an_ended_process_can_be_removed_at_once() {
+        let scratch = ScratchDir::create("processes-test").unwrap();
+        let folder = scratch.path().join("installed");
+        std::fs::create_dir(&folder).unwrap();
+        let program = folder.join("program.exe");
+        std::fs::copy(system32("ping.exe").unwrap(), &program).unwrap();
+        let mut command = Command::new(&program);
+        command.args(["-n", "60", "127.0.0.1"]).stdin(Stdio::null()).stdout(Stdio::null());
+        let child = Stopped(command.creation_flags(NO_WINDOW).spawn().unwrap());
+        end(child.0.id());
+        let removed = std::fs::remove_dir_all(&folder);
+        assert!(
+            removed.is_ok(),
+            "(folder of an ended process): expected it gone | received: {removed:?}"
+        );
     }
 
     #[test]
