@@ -14,10 +14,14 @@ use crate::model::{self, Tone};
 use crate::pages::settings::{setting, setting_with_wide_control};
 use crate::pages::tweaks::{self, switch};
 use crate::pages::{held_back_banner, keep_check_box};
-use crate::widgets::{self, GAP_SMALL, GAP_TIGHT};
+use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
 /// Width of a list, so that the lists of the page line up.
 const LIST_WIDTH: f64 = 300.0;
+
+/// Width of the list of default keyboards, whose lines name a keyboard and
+/// its language.
+const KEYBOARD_LIST_WIDTH: f64 = 380.0;
 
 fn input(input: RegionInput) -> Message {
     Message::Region(input)
@@ -42,10 +46,12 @@ fn keep(app: &App, config: Option<&RegionConfig>, context: &ViewContext<App>) ->
     let kept = app.standing(region_model::KEEP_SWITCH, config.enforce);
     let sync = app.standing(region_model::SYNC_SWITCH, config.sync_clock);
     widgets::card().content(
-        StackPanel::new().spacing(GAP_TIGHT).children((
-            keep_check_box(app, kept, |on| input(RegionInput::Keep(on)), context),
-            detail,
-            widgets::check_box(
+        StackPanel::new().spacing(GAP_MEDIUM).children((
+            StackPanel::new().spacing(GAP_TIGHT).children((
+                keep_check_box(app, kept, |on| input(RegionInput::Keep(on)), context),
+                detail,
+            )),
+            StackPanel::new().spacing(GAP_TIGHT).children((widgets::check_box(
                 language.pick(Text {
                     en: "Sync the clock after applying",
                     pt_br: "Sincronizar o relógio após aplicar",
@@ -61,7 +67,7 @@ fn keep(app: &App, config: Option<&RegionConfig>, context: &ViewContext<App>) ->
                 pt_br: "Sincroniza o relógio com a internet após cada alteração aqui, quando o Windows inicia, quando o PC sai da suspensão e quando as configurações são restauradas. Isso corrige um relógio desajustado por outro sistema operacional ou por uma redefinição da BIOS.",
                 es: "Sincroniza el reloj con internet después de cada cambio aquí, cuando se inicia Windows, cuando el PC se reactiva y cuando se restaura la configuración. Esto corrige un reloj que otro sistema operativo o un restablecimiento de la BIOS dejó mal.",
                 fr: "Synchronise l'horloge avec Internet après chaque modification faite ici, au démarrage de Windows, à la sortie de veille du PC et quand les paramètres sont rétablis. Cela corrige une horloge qu'un autre système d'exploitation ou une réinitialisation du BIOS a déréglée.",
-            })),
+            })),)),
         )),
     ).into()
 }
@@ -227,8 +233,17 @@ fn date_and_time(app: &App, region: &RegionStatus, context: &ViewContext<App>) -
     ]
 }
 
-/// One language: its name, its keyboards each with Remove, a list to add a
-/// keyboard from, and Move up and Remove.
+/// A keyboard of a language. Only one of several can be removed: Windows
+/// keeps no language without a keyboard, so a lone one has no button.
+fn keyboard_row(name: &str, remove: Option<Button>) -> View {
+    widgets::beside_optional(
+        widgets::body(name).vertical_alignment(VerticalAlignment::Center),
+        remove.map(Into::into),
+    )
+}
+
+/// One language: its name with Move up and Remove, its keyboards, and a list
+/// to add a keyboard from.
 fn language_card(
     app: &App,
     choices: &LoadedChoices,
@@ -239,7 +254,7 @@ fn language_card(
 ) -> KeyedView {
     let ui_lang = app.language;
     let name = region_model::language_name(Some(&**choices), &language.tag);
-    let mut lines = vec![KeyedView::new("name", widgets::strong(&name))];
+    let mut keyboards = Vec::new();
     for tip in &language.keyboards {
         let keyboard = choices.keyboard_name(tip);
         let remove = LanguageEdit::RemoveKeyboard(language.tag.clone(), tip.clone());
@@ -249,15 +264,14 @@ fn language_card(
             UiLanguage::Spanish => format!("Quitar el teclado {keyboard} de {name}"),
             UiLanguage::French => format!("Supprimer le clavier {keyboard} de {name}"),
         };
-        let row = widgets::beside(
-            widgets::body(&keyboard).vertical_alignment(VerticalAlignment::Center),
+        let button = (language.keyboards.len() > 1).then(|| {
             Button::new()
-                .is_enabled(usable && language.keyboards.len() > 1)
+                .is_enabled(usable)
                 .automation_name(remove_a11y)
                 .on_click(context.message(input(RegionInput::Languages(remove))))
-                .content(model::remove(ui_lang)),
-        );
-        lines.push(KeyedView::new(format!("keyboard-{tip}"), row));
+                .content(model::remove(ui_lang))
+        });
+        keyboards.push(KeyedView::new(format!("keyboard-{tip}"), keyboard_row(&keyboard, button)));
     }
     let add_kb_a11y = match ui_lang {
         UiLanguage::English => format!("Add a keyboard to {name}"),
@@ -305,8 +319,10 @@ fn language_card(
                 .on_click(context.message(input(RegionInput::Languages(remove))))
                 .content(model::remove(ui_lang)),
         ));
+    let title = widgets::strong(&name).vertical_alignment(VerticalAlignment::Center);
+    let mut lines = vec![KeyedView::new("name", widgets::beside(title, buttons))];
+    lines.append(&mut keyboards);
     lines.push(KeyedView::new("add-keyboard", add_keyboard));
-    lines.push(KeyedView::new("buttons", buttons));
     let view = widgets::card().content(StackPanel::new().spacing(GAP_SMALL).keyed_children(lines));
     KeyedView::new(format!("language-{}", language.tag), view)
 }
@@ -437,6 +453,7 @@ fn language_and_keyboard(
                 default_kb_label,
                 usable,
             )
+            .width(KEYBOARD_LIST_WIDTH)
             .on_selection_changed(
                 context.callback(|index| input(RegionInput::DefaultKeyboard(index))),
             ),
@@ -586,6 +603,14 @@ mod tests {
             first, expected,
             "(list): expected the items, selection, name and width the page lines up | received: {first:?}"
         );
+    }
+
+    #[test]
+    fn a_lone_keyboard_has_no_button_to_remove_it() {
+        let name = || widgets::body("US").vertical_alignment(VerticalAlignment::Center);
+        let button = || Button::new().content("Remove");
+        assert_eq!(keyboard_row("US", None), widgets::beside_optional(name(), None));
+        assert_eq!(keyboard_row("US", Some(button())), widgets::beside(name(), button()));
     }
 
     #[test]
