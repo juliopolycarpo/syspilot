@@ -308,11 +308,19 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
                 .keyed_children(filter_bar),
         ));
     }
+    let mut hidden = model::hidden_count(&app.snapshot, category, level, &app.filter, language);
+    // The sought entry is shown whatever its level.
+    if let Some(id) = &app.sought_entry {
+        let advanced_one =
+            app.snapshot.catalog.get(id).is_some_and(|tweak| {
+                tweak.category == category && !model::visible_at(tweak, level)
+            });
+        hidden -= usize::from(advanced_one);
+    }
     // A page with the sought entry on it isn't empty.
     if rows.is_empty() && app.sought_entry.is_none() {
         let nothing = if app.filter.trim().is_empty() {
-            let advanced = model::tweak_count(&app.snapshot, category, ViewLevel::Advanced);
-            model::empty_listing_text(level, advanced, language).to_owned()
+            model::empty_listing_text(hidden, language).to_owned()
         } else {
             let query = app.filter.trim();
             match language {
@@ -351,6 +359,20 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
             })),
         ));
         content.extend(checks.into_iter().map(|check| row(app, check, context)));
+    }
+    if hidden > 0 {
+        let filtered = !app.filter.trim().is_empty();
+        content.push(KeyedView::new(
+            "hidden",
+            widgets::beside_or_below(
+                app.narrow(),
+                widgets::dim(model::hidden_text(hidden, filtered, language))
+                    .vertical_alignment(VerticalAlignment::Center),
+                Button::new()
+                    .on_click(context.message(Message::ShowAdvanced(true)))
+                    .content(model::show_advanced(language)),
+            ),
+        ));
     }
     content
 }
