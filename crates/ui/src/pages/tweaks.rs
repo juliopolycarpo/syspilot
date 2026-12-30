@@ -179,9 +179,22 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
     StackPanel::new().spacing(GAP_SMALL).keyed_children(lines).into()
 }
 
+/// The entry the user came to the page of `category` for, marked, to be
+/// listed before everything else. [`listing`] leaves it out.
+pub fn sought(app: &App, category: Category, context: &ViewContext<App>) -> Option<KeyedView> {
+    let id = app.sought_entry.as_deref()?;
+    let found = model::sought_row(&app.snapshot, category, id, app.language)?;
+    let framed = widgets::frame().content(row_view(app, &found, context));
+    Some(KeyedView::new("sought", framed))
+}
+
 fn row(app: &App, row: &TweakRow, context: &ViewContext<App>) -> KeyedView {
+    KeyedView::new(row.id.clone(), row_view(app, row, context))
+}
+
+fn row_view(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
     let summary = summary(app, row, context);
-    let view = if app.level() == ViewLevel::Advanced {
+    if app.level() == ViewLevel::Advanced {
         // Details are built for an open row only: most of the page's rows
         // are closed, and a click on one sends `ShowDetails`, which draws
         // the page again with that row open and its details in place.
@@ -210,8 +223,7 @@ fn row(app: &App, row: &TweakRow, context: &ViewContext<App>) -> KeyedView {
         }
     } else {
         widgets::card().content(summary).into()
-    };
-    KeyedView::new(row.id.clone(), view)
+    }
 }
 
 /// Width of the filter box over a long list.
@@ -219,11 +231,12 @@ const FILTER_WIDTH: f64 = 320.0;
 
 /// The tweaks and checks of one category as they are listed on a page: a
 /// filter on a long list, then the tweaks, then the checks under their own
-/// heading. The Power page lists its category's tweaks with this too.
+/// heading. The Power page lists its category's tweaks with this too. The
+/// entry the user came for is left out: [`sought`] has it.
 pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec<KeyedView> {
     let language = app.language;
     let level = app.level();
-    let rows = model::tweak_rows(&app.snapshot, category, level, &app.filter, language);
+    let mut rows = model::tweak_rows(&app.snapshot, category, level, &app.filter, language);
     let mut content: Vec<KeyedView> = Vec::new();
     // With no filter the rows are every visible tweak: count them without
     // walking the catalog a second time.
@@ -232,6 +245,7 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
     } else {
         model::tweak_count(&app.snapshot, category, level)
     };
+    rows.retain(|row| app.sought_entry.as_ref() != Some(&row.id));
     // A filter is only worth its space on a long list.
     if unfiltered > 8 {
         let mut filter_bar = vec![KeyedView::new(
@@ -294,7 +308,8 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
                 .keyed_children(filter_bar),
         ));
     }
-    if rows.is_empty() {
+    // A page with the sought entry on it isn't empty.
+    if rows.is_empty() && app.sought_entry.is_none() {
         let nothing = if app.filter.trim().is_empty() {
             let advanced = model::tweak_count(&app.snapshot, category, ViewLevel::Advanced);
             model::empty_listing_text(level, advanced, language).to_owned()
@@ -343,7 +358,7 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
 /// The page of one category.
 pub fn view(app: &App, category: Category, context: &ViewContext<App>) -> View {
     let language = app.language;
-    let mut content = Vec::new();
+    let mut content: Vec<KeyedView> = sought(app, category, context).into_iter().collect();
     if let Some(note) = model::category_note(category, language) {
         content.push(KeyedView::new("note", widgets::body(note)));
     }

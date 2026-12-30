@@ -1548,6 +1548,36 @@ pub fn empty_listing_text(
     }
 }
 
+/// What `tweak` needs that is off. An entry that is on says what it waits for
+/// in its note instead.
+fn unmet_needs(
+    snapshot: &Snapshot,
+    tweak: &Tweak,
+    status: Option<&EntryStatus>,
+    (enabled, kept): (&[String], &BTreeMap<String, String>),
+    language: Language,
+) -> Option<String> {
+    if tweak.requires.is_empty() || status.is_some_and(|status| status.enabled) {
+        return None;
+    }
+    needs_text(&snapshot.catalog.unmet_requirements(enabled, kept, &tweak.id), language)
+}
+
+/// The row of the entry `id` when it belongs to `category`, whatever level it
+/// is for: the one the user came to the page for.
+pub fn sought_row(
+    snapshot: &Snapshot,
+    category: Category,
+    id: &str,
+    language: Language,
+) -> Option<TweakRow> {
+    let tweak = snapshot.catalog.get(id).filter(|tweak| tweak.category == category)?;
+    let status = snapshot.states.iter().find(|status| status.id == id);
+    let (enabled, kept) = (enabled_entry_ids(snapshot), kept_choices(snapshot));
+    let needs = unmet_needs(snapshot, tweak, status, (&enabled, &kept), language);
+    Some(tweak_row(tweak, status, needs, language))
+}
+
 /// The tweaks of one category that are visible at `level`, matching
 /// `filter` (case-insensitive, in localized title, summary or ID).
 pub fn tweak_rows(
@@ -1567,10 +1597,7 @@ pub fn tweak_rows(
         .filter(|tweak| tweak.category == category && visible_at(tweak, level))
         .map(|tweak| {
             let status = states.get(tweak.id.as_str()).copied();
-            // An entry that is on says what it waits for in its note.
-            let needs = (!tweak.requires.is_empty() && !status.is_some_and(|s| s.enabled))
-                .then(|| snapshot.catalog.unmet_requirements(&enabled, &kept, &tweak.id))
-                .and_then(|unmet| needs_text(&unmet, language));
+            let needs = unmet_needs(snapshot, tweak, status, (&enabled, &kept), language);
             tweak_row(tweak, status, needs, language)
         })
         .filter(|row| {
@@ -1691,6 +1718,9 @@ pub struct AttentionItem {
     pub note: String,
     /// The page it is dealt with on.
     pub place: AttentionPlace,
+    /// ID of the entry it is about, which has a row on that page. `None` for
+    /// the kept settings and the tuning devices, which are no entries.
+    pub entry: Option<String>,
 }
 
 /// Entries that need the user's attention, with the reason, then what the
@@ -1713,7 +1743,7 @@ pub fn attention(
             .unwrap_or_default();
         let place =
             tweak.map_or(AttentionPlace::Custom, |tweak| AttentionPlace::Category(tweak.category));
-        Some(AttentionItem { title, badge, note, place })
+        Some(AttentionItem { title, badge, note, place, entry: Some(status.id.clone()) })
     });
     entries
         .chain(kept_settings_attention(snapshot, language))
@@ -1751,6 +1781,7 @@ fn tuning_attention(snapshot: &Snapshot, language: Language) -> Vec<AttentionIte
                 badge,
                 note,
                 place: AttentionPlace::Tuning,
+                entry: None,
             })
         })
         .collect()
@@ -1821,6 +1852,7 @@ fn kept_settings_attention(snapshot: &Snapshot, language: Language) -> Vec<Atten
                 badge: Badge { text, tone },
                 note,
                 place: AttentionPlace::Category(category),
+                entry: None,
             });
         }
     }
@@ -5605,6 +5637,29 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert!(row.enabled, "(row of privacy.ads): expected the first state, which is on");
     }
 
+    /// Regression test: Home sent the user to the Security page for a check,
+    /// and at the Simple level that page lists none.
+    #[test]
+    fn a_sought_row_is_found_at_any_level_and_only_in_its_category() {
+        let snapshot = snapshot(vec![status("security.check", false, ActionState::Different)]);
+        let listed =
+            tweak_rows(&snapshot, Category::Security, ViewLevel::Simple, "", Language::English);
+        assert!(listed.is_empty(), "(Simple level): expected no row listed | received: {listed:?}");
+        let sought = sought_row(&snapshot, Category::Security, "security.check", Language::English);
+        let advanced =
+            tweak_rows(&snapshot, Category::Security, ViewLevel::Advanced, "", Language::English);
+        assert_eq!(
+            sought.as_ref(),
+            advanced.iter().find(|row| row.id == "security.check"),
+            "(sought row): expected the row of the Advanced level"
+        );
+        assert_eq!(
+            sought_row(&snapshot, Category::Privacy, "security.check", Language::English),
+            None,
+            "(another category): expected no row"
+        );
+    }
+
     #[test]
     fn filter_matches_title_summary_and_id_ignoring_case() {
         let snapshot = snapshot(vec![]);
@@ -5659,6 +5714,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(attention[0].title, "Turn off mitigations");
         assert_eq!(attention[0].badge.text, "Keeps changing");
         assert_eq!(attention[0].place, AttentionPlace::Category(Category::Security));
+        assert_eq!(attention[0].entry.as_deref(), Some("security.mitigations"));
     }
 
     /// Home listed only entries, so power settings held back or failing

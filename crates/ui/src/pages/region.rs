@@ -505,7 +505,9 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     let Some(region) = app.region_status() else {
         return crate::pages::offline::loading_hardware(app.language);
     };
-    let mut content = vec![KeyedView::new("keep", keep(app, app.region_config(), context))];
+    let mut content: Vec<KeyedView> =
+        tweaks::sought(app, Category::Region, context).into_iter().collect();
+    content.push(KeyedView::new("keep", keep(app, app.region_config(), context)));
     if region.held_back {
         let apply = input(RegionInput::ApplyAgain);
         content.push(KeyedView::new(

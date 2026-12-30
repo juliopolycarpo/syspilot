@@ -27,6 +27,8 @@ pub const CARD_BORDER: f64 = 1.0;
 pub const BUTTON_BORDER: f64 = 1.0;
 /// Corner radius of cards.
 pub const CARD_RADIUS: f64 = 8.0;
+/// Thickness of the mark around the row the user came to a page for.
+const FRAME: f64 = 2.0;
 /// Corner radius of a state badge.
 const BADGE_RADIUS: f64 = 4.0;
 /// Padding above a badge's text.
@@ -365,6 +367,16 @@ pub fn card() -> Border {
         .border_thickness(CARD_BORDER)
         .background(ThemeBrush::CardBackground)
         .border_brush(ThemeBrush::CardStroke)
+}
+
+/// The mark around the row the user came to a page for. It is drawn outside
+/// the row, which so stays in line with the others.
+pub fn frame() -> Border {
+    Border::new()
+        .margin(-FRAME)
+        .border_thickness(FRAME)
+        .corner_radius(CARD_RADIUS)
+        .border_brush(ThemeBrush::Accent)
 }
 
 /// An invisible holder that places a finished view in a grid column.
@@ -815,6 +827,21 @@ mod tests {
             heading_with_link("Right now", "All sensors", on_click),
             expected,
             "(heading with a link): expected both centred under the heading's top space"
+        );
+    }
+
+    #[test]
+    fn a_frame_takes_no_room_from_its_row() {
+        let expected: View = Border::new()
+            .margin(-2.0)
+            .border_thickness(2.0)
+            .corner_radius(8.0)
+            .border_brush(ThemeBrush::Accent)
+            .into();
+        assert_eq!(
+            View::from(frame()),
+            expected,
+            "(frame): expected a margin that takes its thickness back"
         );
     }
 

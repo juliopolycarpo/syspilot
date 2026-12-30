@@ -217,7 +217,9 @@ fn memory_management(app: &App, context: &ViewContext<App>) -> Vec<KeyedView> {
 /// performance tweaks below.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
     let language = app.language;
-    let mut content = memory_management(app, context);
+    let mut content: Vec<KeyedView> =
+        tweaks::sought(app, Category::Performance, context).into_iter().collect();
+    content.extend(memory_management(app, context));
 
     if model::tweak_count(&app.snapshot, Category::Performance, app.level()) > 0 {
         content.push(KeyedView::new(

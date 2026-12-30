@@ -697,7 +697,9 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         return crate::pages::offline::loading_hardware(app.language);
     };
     let config = app.power_config();
-    let mut content = vec![KeyedView::new("keep", keep(app, config, context))];
+    let mut content: Vec<KeyedView> =
+        tweaks::sought(app, Category::Power, context).into_iter().collect();
+    content.push(KeyedView::new("keep", keep(app, config, context)));
     if power.held_back {
         let apply = input(PowerInput::ApplyAgain);
         content.push(KeyedView::new(

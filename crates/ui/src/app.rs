@@ -560,6 +560,8 @@ pub enum Message {
     Navigate(Option<String>),
     /// Go to a page.
     Go(Page),
+    /// Go to a page for the entry with this ID, which it then lists first.
+    GoToEntry(Page, String),
     /// Windows switched between light and dark.
     Scheme(ColorScheme),
     /// The window was resized.
@@ -743,6 +745,10 @@ pub struct App {
     pub unfolded: HashSet<String>,
     /// Tweaks whose details are open at the Advanced level.
     pub details_open: HashSet<String>,
+    /// The entry the user came to this page for, by ID. The page lists it
+    /// first and marks it, at a level that would hide it too, until another
+    /// page is opened or a filter is typed.
+    pub sought_entry: Option<String>,
     /// Tuning values entered and not saved.
     pub tuning_drafts: TuningDrafts,
     /// Pending logging interval while a slider drag or numeric edit settles.
@@ -1185,6 +1191,13 @@ impl App {
         }
     }
 
+    /// Has the page shown list the entry `id` first, with its details open:
+    /// they say what the entry sets, and "Apply again" is there.
+    fn seek_entry(&mut self, id: String) {
+        self.details_open.insert(id.clone());
+        self.sought_entry = Some(id);
+    }
+
     fn listen(&mut self, background: &impl Background) {
         self.listening = true;
         let backend = Arc::clone(&self.backend);
@@ -1369,6 +1382,17 @@ impl App {
         self.request_done(None, result, context);
     }
 
+    /// The text of the page's filter box changed. The box also reports the
+    /// text it is drawn with, which is no change.
+    fn set_filter(&mut self, text: String) {
+        if text == self.filter {
+            return;
+        }
+        self.processes.page = 0;
+        self.filter = text;
+        self.sought_entry = None;
+    }
+
     fn go(&mut self, page: Page) {
         // The power tweaks live on the Power page.
         let page = match page {
@@ -1378,6 +1402,7 @@ impl App {
         if page.exists_at(self.level()) {
             self.page = page;
             self.filter.clear();
+            self.sought_entry = None;
             self.sync_wants_readings();
         }
     }
@@ -1451,6 +1476,7 @@ impl App {
             form: CustomForm::default(),
             unfolded: HashSet::new(),
             details_open: HashSet::new(),
+            sought_entry: None,
             tuning_drafts: TuningDrafts::new(),
             logging_interval_draft: None,
             logging_interval_changed: None,
@@ -1889,6 +1915,10 @@ impl Component for App {
                 }
             }
             Message::Go(page) => self.open(page, context),
+            Message::GoToEntry(page, id) => {
+                self.open(page, context);
+                self.seek_entry(id);
+            }
             // A contrast theme comes and goes with a theme change, so it is
             // asked about again here.
             Message::Scheme(scheme) => {
@@ -1911,10 +1941,7 @@ impl Component for App {
             Message::ProcessDue => self.process_due(context),
             Message::SampledProcesses(result) => self.sampled_processes(result, context),
             Message::ProcessPage(page) => self.processes.page = page,
-            Message::Filter(text) => {
-                self.processes.page = 0;
-                self.filter = text;
-            }
+            Message::Filter(text) => self.set_filter(text),
             Message::Toggle(id, on) => self.toggle_tweak(id, on, context),
             Message::Choose(id, line) => self.choose(&id, line, context),
             Message::ToggleCustom(id, on) => self.toggle_custom(id, on, context),
@@ -2859,6 +2886,30 @@ mod tests {
                 "(pane): expected one entry for {category:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_sought_entry_is_open_until_another_page_is_opened_or_a_filter_is_typed() {
+        let mut app = App::showing(tests::demo_snapshot());
+        let seek = |app: &mut App| {
+            app.go(Page::Tweaks(Category::Privacy));
+            app.seek_entry("privacy.web-search".to_owned());
+        };
+        seek(&mut app);
+        assert!(
+            app.details_open.contains("privacy.web-search"),
+            "(sought entry): expected its details open | received: {:?}",
+            app.details_open
+        );
+        app.set_filter(String::new());
+        assert!(app.sought_entry.is_some(), "(empty box drawn): expected the entry kept first");
+        app.set_filter("cortana".to_owned());
+        assert_eq!(app.sought_entry, None, "(filter typed): expected no entry kept first");
+        assert_eq!(app.filter, "cortana");
+
+        seek(&mut app);
+        app.go(Page::Home);
+        assert_eq!(app.sought_entry, None, "(another page): expected no entry kept first");
     }
 
     #[test]

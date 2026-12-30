@@ -24,6 +24,8 @@ use super::{Message, Page, PowerInput};
 pub enum Press {
     /// Go to a page.
     Go(Page),
+    /// Go to the row of the entry with this ID, on a page.
+    GoToEntry(Page, String),
     /// Open a web page.
     OpenLink(String),
     /// Hide (`true`) or show again a sensor, by key.
@@ -43,6 +45,7 @@ impl Press {
     pub fn message(&self) -> Message {
         match self {
             Self::Go(page) => Message::Go(*page),
+            Self::GoToEntry(page, id) => Message::GoToEntry(*page, id.clone()),
             Self::OpenLink(link) => Message::OpenLink(link.clone()),
             Self::HideSensor(key, hide) => Message::HideSensor(key.clone(), *hide),
             Self::Reapply(id) => Message::Reapply(id.clone()),
@@ -177,6 +180,11 @@ mod tests {
     #[test]
     fn a_press_sends_the_message_it_names() {
         assert!(matches!(Press::Go(Page::Sensors).message(), Message::Go(Page::Sensors)));
+        let entry = Press::GoToEntry(Page::Custom, "custom.one".into()).message();
+        assert!(
+            matches!(&entry, Message::GoToEntry(Page::Custom, id) if id == "custom.one"),
+            "(go to entry): expected GoToEntry(Custom, \"custom.one\") | received a different message"
+        );
         let link = Press::OpenLink("https://pawnio.eu/".into()).message();
         assert!(
             matches!(&link, Message::OpenLink(address) if address == "https://pawnio.eu/"),

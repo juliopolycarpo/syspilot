@@ -338,7 +338,21 @@ fn attention(app: &App, context: &ViewContext<App>) -> View {
                 Language::Spanish => format!("Abrir {}", destination.label(language)),
                 Language::French => format!("Ouvrir la page {}", destination.label(language)),
             };
-            Button::new().on_click(app.press(Press::Go(destination), context)).content(open).into()
+            let press = match &item.entry {
+                Some(id) => Press::GoToEntry(destination, id.clone()),
+                None => Press::Go(destination),
+            };
+            Button::new()
+                // Several items can have the same button, so its name says
+                // which one it is of.
+                .automation_name(format!(
+                    "{open}{} {}",
+                    syspilot_text::format::colon(language),
+                    item.title
+                ))
+                .on_click(app.press(press, context))
+                .content(open)
+                .into()
         });
         let text = StackPanel::new().spacing(GAP_TIGHT).children((
             widgets::title_line(
