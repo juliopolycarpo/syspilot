@@ -48,8 +48,11 @@ jobs:
       # compiled dependencies or tool files from another run must not end up
       # in a package that is signed afterwards. The build starts clean.
 
+      # The first cargo command that resolves dependencies, so not through the
+      # xtask alias, which has no --locked: it would rewrite a stale
+      # Cargo.lock, and every --locked below would then pass on the new one.
       - name: Check that the tag is the workspace version
-        run: cargo xtask check-tag --tag $env:GITHUB_REF_NAME
+        run: cargo run --locked --package xtask -- check-tag --tag $env:GITHUB_REF_NAME
 
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
