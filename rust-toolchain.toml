@@ -1,5 +1,5 @@
 [toolchain]
-channel = "1.100.0"
+channel = "1.101.0"
 # rust-analyzer too: an editor that starts it through rustup gets this
 # pinned toolchain, and without the component the server exits at start.
 components = ["rustfmt", "clippy", "rust-analyzer"]
