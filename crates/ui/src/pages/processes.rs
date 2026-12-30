@@ -364,7 +364,10 @@ fn fields(row: &ProcessRow, language: Language) -> [String; 6] {
     });
     [
         format!("{} · {}", row.name, row.pid),
-        row.cpu.map_or_else(|| "—".into(), |v| format!("{}%", model::decimal(f64::from(v), 1))),
+        row.cpu.map_or_else(
+            || "—".into(),
+            |v| syspilot_text::format::percent(language, model::decimal(f64::from(v), 1)),
+        ),
         row.memory.map_or_else(|| "—".into(), |v| model::bytes_text(v as f64)),
         row.settings.priority.map_or(missing, |p| priority_label(p, language)).to_owned(),
         efficiency(row.settings)
@@ -800,6 +803,9 @@ mod tests {
             fields(&row, language)[1..],
             ["—", "64.0 MB", "Unavailable", "Unavailable", "On"]
         );
+        row.cpu = Some(4.25);
+        assert_eq!(fields(&row, Language::French)[1], "4.2\u{a0}%", "(French): expected its space");
+        assert_eq!(fields(&row, language)[1], "4.2%");
         let wide = columns(fields(&row, language).each_ref().map(String::as_str), false);
         assert_eq!(process_line(&row, language, false), wide);
         assert_ne!(process_line(&row, language, true), wide);

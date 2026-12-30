@@ -1,6 +1,8 @@
 //! Shared formatting helpers whose grammar differs between languages:
 //! durations, relative times, counts and punctuation.
 
+use std::fmt::Display;
+
 use crate::{Language, Text};
 
 /// A colon as `language` writes it after a word: French puts a no-break
@@ -17,7 +19,7 @@ pub fn semicolon(language: Language) -> &'static str {
 
 /// `value` as a plain percentage, `10%`, as Windows' Settings writes one;
 /// French puts a no-break space before the sign.
-pub fn percent(language: Language, value: u32) -> String {
+pub fn percent(language: Language, value: impl Display) -> String {
     match language {
         Language::French => format!("{value}\u{a0}%"),
         Language::English | Language::PortugueseBrazil | Language::Spanish => {

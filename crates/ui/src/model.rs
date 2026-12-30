@@ -3374,7 +3374,7 @@ pub struct FanState {
 /// BIOS holds it when it does.
 pub fn fan_state(channel: &FanChannelStatus, language: Language) -> FanState {
     let target = channel.target_duty_pct.map_or(String::new(), |duty| {
-        let duty = syspilot_text::format::percent(language, duty.into());
+        let duty = syspilot_text::format::percent(language, duty);
         match language {
             Language::English => format!(" SysPilot is asking for {duty}."),
             Language::PortugueseBrazil => format!(" O SysPilot está pedindo {duty}."),
@@ -3583,7 +3583,7 @@ pub fn fan_problem_text(channel: &FanChannelStatus, language: Language) -> Optio
             })
             .to_owned(),
         FanProblem::ManualWithoutOriginal { duty_pct } => {
-            let duty_pct = syspilot_text::format::percent(language, (*duty_pct).into());
+            let duty_pct = syspilot_text::format::percent(language, duty_pct);
             match language {
             Language::English => format!(
                 "The fan was found set by hand to {duty_pct} with no saved BIOS settings, so SysPilot leaves it alone."
@@ -3692,7 +3692,7 @@ pub fn fan_limits_text(channel: &FanChannelStatus, language: Language) -> Option
     Some(if channel.min_duty_pct == 0 {
         sources
     } else {
-        let lowest = syspilot_text::format::percent(language, channel.min_duty_pct.into());
+        let lowest = syspilot_text::format::percent(language, channel.min_duty_pct);
         match language {
             Language::English => format!("{sources} Never below {lowest}."),
             Language::PortugueseBrazil => format!("{sources} Nunca abaixo de {lowest}."),
