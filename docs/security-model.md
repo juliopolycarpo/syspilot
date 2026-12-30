@@ -210,7 +210,7 @@ LocalSystem on every machine that has it. What a release must get past:
   the maintainer signs with a key held in an SSH agent that asks before each
   use. Taking over the repository or a workflow does not yield a release that
   installed copies accept: nothing is offered until the maintainer signs the
-  draft. `sign-release.ps1` signs only a package whose `ProductVersion` is the
+  draft. `cargo xtask sign-release` signs only a package whose `ProductVersion` is the
   tag's and whose `ProductName` and `Manufacturer` are the product's, so a
   draft that holds a package of another version is not signed.
 - **Windows Installer does the installing**, started by its full path in the

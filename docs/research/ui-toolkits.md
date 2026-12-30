@@ -99,7 +99,7 @@ catalog read over the pipe) built against windows-reactor 0.100.0 with
 | Self-contained, nothing installed     | Yes: runtime files staged next to the `.exe`    |
 | Talks to the service                  | Yes: catalog listed through `proto::Client`     |
 | Follows the system theme              | Yes, without any code                           |
-| Whole-window capture for review       | Yes, with `PrintWindow` (`scripts/capture-window.ps1`) |
+| Whole-window capture for review       | Yes, with `PrintWindow` (`cargo xtask capture-window`) |
 
 | Measure                               | Value                                           |
 |---------------------------------------|-------------------------------------------------|

@@ -17,8 +17,7 @@ toolchain version is pinned in `rust-toolchain.toml` and installs itself.
 All must pass before a change is merged. CI runs the same commands, then
 lints, documents and tests hw, svc and sensors again with `--features
 syspilot-svc/fan-control,syspilot-sensors/fan-control,syspilot-hw/spd-paging`.
-It also runs the
-script tests in PowerShell 7 and Windows PowerShell 5.1, checks the service's
+It also checks the service's
 size on a release build, and installs, updates and removes the package, with
 ten minutes for that test.
 
@@ -150,8 +149,8 @@ To revert a PR, title the revert `revert: …` rather than keeping GitHub's
    the package with a read-only token, and its `publish` job, the only one
    that can write to the repository, creates a draft release whose notes are
    the new changelog section. Edit the notes for readers of the release.
-4. Sign and publish the draft: `./scripts/sign-release.ps1 -Tag vX.Y.Z
-   -Publish`.
+4. Sign and publish the draft: `cargo xtask sign-release --tag
+   vX.Y.Z --publish`.
 
 ## Licence
 

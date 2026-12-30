@@ -87,7 +87,7 @@ fn script(description: &str, binary: &str, version: &str) -> Result<String, Stri
 
 /// `major,minor,patch,0`, as FILEVERSION wants it. Anything but three plain
 /// numbers is an error: a suffix would reach `wix build`, whose ProductVersion
-/// takes numbers only (`scripts/package.ps1`).
+/// takes numbers only (`cargo xtask package`).
 fn version_numbers(version: &str) -> Result<String, String> {
     let parts: Option<Vec<u16>> =
         version
