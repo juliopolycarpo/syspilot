@@ -71,6 +71,12 @@ decimal separator. Technical details that come from the service, such as a
 registry path or a driver's error, stay as they are, after a sentence in your
 language; a reason Windows gave comes in Windows' display language.
 
+### Find a setting
+
+The box in the title bar (Ctrl+F) looks through every page and shows what
+matches in place of the page, with its switches. Words can come in any order
+and without accents. Esc goes back. In a narrow window the box is in the menu.
+
 ### Pages
 
 - **Home**: what's on, what needs your attention, and the PC right now.

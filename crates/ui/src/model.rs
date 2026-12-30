@@ -1630,9 +1630,18 @@ fn folded(text: &str) -> String {
 
 /// Whether `texts` have every word of `filter`, in any order and each in any
 /// of them. A filter with no words matches everything.
-fn has_words(texts: &[&str], filter: &str) -> bool {
+pub fn has_words(texts: &[&str], filter: &str) -> bool {
     let texts: Vec<String> = texts.iter().map(|text| folded(text)).collect();
     folded(filter).split_whitespace().all(|word| texts.iter().any(|text| text.contains(word)))
+}
+
+/// What the button that opens the page `label` says.
+pub fn open_page(label: &str, language: Language) -> String {
+    match language {
+        Language::English => format!("Open {label}"),
+        Language::PortugueseBrazil | Language::Spanish => format!("Abrir {label}"),
+        Language::French => format!("Ouvrir la page {label}"),
+    }
 }
 
 /// The tweaks of one category that are visible at `level`, matching
@@ -5706,6 +5715,14 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             None,
             "(another category): expected no row"
         );
+    }
+
+    #[test]
+    fn the_button_that_opens_a_page_names_it() {
+        assert_eq!(open_page("Privacy", Language::English), "Open Privacy");
+        assert_eq!(open_page("Privacidade", Language::PortugueseBrazil), "Abrir Privacidade");
+        assert_eq!(open_page("Privacidad", Language::Spanish), "Abrir Privacidad");
+        assert_eq!(open_page("Sécurité", Language::French), "Ouvrir la page Sécurité");
     }
 
     #[test]
