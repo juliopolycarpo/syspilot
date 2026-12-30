@@ -136,6 +136,7 @@ fn editor(app: &App, row: &ProcessRow, context: &ViewContext<App>) -> View {
     }
     let priority = ComboBox::new()
         .automation_name(headers(l)[3])
+        .width(EDITOR_LIST_WIDTH)
         .items_source(
             priorities
                 .iter()
@@ -151,12 +152,13 @@ fn editor(app: &App, row: &ProcessRow, context: &ViewContext<App>) -> View {
         }));
     let mut items = vec![
         KeyedView::new("path", widgets::strong(format!("{path} · PID {}", row.pid))),
-        KeyedView::new("priority", widgets::beside(widgets::body(headers(l)[3]), priority)),
+        KeyedView::new("priority", editor_row(app.narrow(), headers(l)[3], priority)),
     ];
     if app.level() == model::ViewLevel::Advanced {
         let options = [None, Some(Eco::System), Some(Eco::On), Some(Eco::Off)];
         let eco = ComboBox::new()
             .automation_name("EcoQoS")
+            .width(EDITOR_LIST_WIDTH)
             .items_source(options.map(|v| v.map_or(unmanaged, |e| eco_label(e, l))))
             .selected_index(options.iter().position(|v| *v == draft.eco))
             .on_selection_changed(context.callback(move |i: Option<usize>| {
@@ -165,15 +167,15 @@ fn editor(app: &App, row: &ProcessRow, context: &ViewContext<App>) -> View {
                     ..draft
                 })
             }));
-        items.push(KeyedView::new("eco", widgets::beside(widgets::body("EcoQoS"), eco)));
+        items.push(KeyedView::new("eco", editor_row(app.narrow(), "EcoQoS", eco)));
     }
     let preset = Settings { priority: Some(Priority::Low), eco: Some(Eco::On) };
     let reset = Settings { priority: Some(Priority::Normal), eco: Some(Eco::System) };
     items.push(KeyedView::new(
         "preset",
-        widgets::beside_or_below(
+        editor_row(
             app.narrow(),
-            widgets::body(headers(l)[4]),
+            headers(l)[4],
             StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_SMALL).children((
                 Button::new()
                     .content(eco_label(Eco::On, l))
@@ -246,6 +248,30 @@ const PER_PAGE: usize = 20;
 
 /// Width of the list of orders, which holds the longest line in any language.
 const SORT_LIST_WIDTH: f64 = 200.0;
+
+/// Width of the column with a process's button, which holds the longest of
+/// its texts ("Au lancement").
+const EDIT_COLUMN_WIDTH: f64 = 120.0;
+
+/// Width of the editor's lists. They keep it whichever line is picked, so
+/// that they stay in line with each other.
+const EDITOR_LIST_WIDTH: f64 = 200.0;
+
+/// A row of the editor: what is set, and the control that sets it.
+fn editor_row(narrow: bool, label: &str, control: impl Into<View>) -> View {
+    let label = widgets::body(label).vertical_alignment(VerticalAlignment::Center);
+    widgets::beside_or_below(narrow, label, control)
+}
+
+/// The end of a process's line, with its button when it has one: the buttons
+/// end at the edge of the card, whatever they say.
+fn edit_column(button: Option<Button>) -> Border {
+    let column = Border::new().width(EDIT_COLUMN_WIDTH);
+    match button {
+        Some(button) => column.content(button.horizontal_alignment(HorizontalAlignment::Right)),
+        None => column,
+    }
+}
 
 fn priority_label(value: Priority, language: Language) -> &'static str {
     language.pick(match value {
@@ -516,11 +542,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         let mut lines = Vec::new();
         if !app.narrow() {
             let labels = columns(headers(language), true);
-            let labels = if app.can_change() {
-                widgets::beside(labels, Border::new().width(widgets::NUMBER_BOX_WIDTH))
-            } else {
-                labels
-            };
+            let labels =
+                if app.can_change() { widgets::beside(labels, edit_column(None)) } else { labels };
             lines.push(KeyedView::new("labels", labels));
         }
         for row in matches.into_iter().skip(first).take(PER_PAGE) {
@@ -565,20 +588,14 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 };
                 lines.push(KeyedView::new(
                     key.clone(),
-                    widgets::beside(
-                        line,
-                        Border::new().width(widgets::NUMBER_BOX_WIDTH).content(edit),
-                    ),
+                    widgets::beside(line, edit_column(Some(edit))),
                 ));
                 if state.editing == row.id {
                     lines.push(KeyedView::new(format!("edit-{key}"), editor(app, row, context)));
                 }
             } else {
-                let line = if app.can_change() {
-                    widgets::beside(line, Border::new().width(widgets::NUMBER_BOX_WIDTH))
-                } else {
-                    line
-                };
+                let line =
+                    if app.can_change() { widgets::beside(line, edit_column(None)) } else { line };
                 lines.push(KeyedView::new(key, line));
             }
         }
@@ -630,13 +647,16 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                         .on_click(context.message(Message::SubmitProcess(change)));
                     content.push(KeyedView::new(
                         format!("rule-{path}"),
-                        widgets::beside(
-                            widgets::body(format!(
-                                "{path}\n{scope}    {} · {priority}    EcoQoS · {eco}",
-                                headers(language)[3]
+                        widgets::card().content(widgets::beside(
+                            StackPanel::new().spacing(GAP_TIGHT).children((
+                                widgets::strong(&path),
+                                widgets::dim(format!(
+                                    "{scope}   ·   {} · {priority}   ·   EcoQoS · {eco}",
+                                    headers(language)[3]
+                                )),
                             )),
                             button,
-                        ),
+                        )),
                     ));
                 }
                 for path in &report.pending_restorations {
@@ -649,7 +669,10 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                         .on_click(context.message(Message::SubmitProcess(change)));
                     content.push(KeyedView::new(
                         format!("retry-{path}"),
-                        widgets::beside(widgets::body(path.clone()), button),
+                        widgets::card().content(widgets::beside(
+                            widgets::strong(path).vertical_alignment(VerticalAlignment::Center),
+                            button,
+                        )),
                     ));
                 }
                 if !report.history.is_empty() {
@@ -727,6 +750,30 @@ mod tests {
             .automation_name("Order of the list")
             .width(SORT_LIST_WIDTH);
         assert_eq!(sort_list(SortBy::Memory, Language::English), expected);
+    }
+
+    #[test]
+    fn the_buttons_of_the_list_end_at_the_edge_of_the_card() {
+        let column = Border::new().width(120.0);
+        assert_eq!(edit_column(None), column.clone(), "(no button): expected the room kept");
+        assert_eq!(
+            edit_column(Some(Button::new().content("Edit"))),
+            column.content(
+                Button::new().content("Edit").horizontal_alignment(HorizontalAlignment::Right)
+            ),
+        );
+    }
+
+    #[test]
+    fn an_editor_row_has_its_label_in_the_middle_of_its_control() {
+        let control = || ComboBox::new().width(EDITOR_LIST_WIDTH);
+        let label = || widgets::body("Priority").vertical_alignment(VerticalAlignment::Center);
+        assert_eq!(editor_row(false, "Priority", control()), widgets::beside(label(), control()));
+        assert_ne!(
+            editor_row(true, "Priority", control()),
+            editor_row(false, "Priority", control()),
+            "(narrow window): expected the control under its label"
+        );
     }
 
     #[test]
