@@ -2535,6 +2535,7 @@ action; Escape cancels or clears:
 | Name of a new plan | Add, when Add is enabled | Empties the box |
 | Any text box of the custom action form | "Add and turn on" (an incomplete form says what is missing, as the button does) | Clears what was typed, keeps the kind of action |
 | Tweak filter | Nothing: the list follows the text as it is typed | Clears it, as "Clear" does |
+| "Find a setting" (decision 108) | Nothing, as in the filter | Empties it, which brings the page back |
 
 A held key (a repeat) and a press with Shift, Control, Alt or the Windows key
 are ignored, so one Enter adds one plan and not two. A press that does
