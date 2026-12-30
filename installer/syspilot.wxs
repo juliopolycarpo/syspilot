@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The SysPilot installer, built by scripts/package.ps1 with the WiX toolset.
+  The SysPilot installer, built by `cargo xtask package` with the WiX toolset.
 
   Variables given on the command line:
     Stage     the folder with everything that is installed

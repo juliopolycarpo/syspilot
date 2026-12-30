@@ -286,7 +286,7 @@ one line (`proto::update`). A release is installed only if the package carries
 an OpenSSH signature (`ssh-keygen -Y sign`, Ed25519, namespace
 `syspilot-update`) from a key in `installer/update-signers`, which is compiled
 into the updater. The signing key is the maintainer's, held in an SSH agent,
-and never given to the build: CI makes a draft release, `scripts/sign-release.ps1`
+and never given to the build: CI makes a draft release, `cargo xtask sign-release`
 signs it, and publishing it is what offers it.
 
 **Why.** The service runs as LocalSystem, so it can replace itself with no
@@ -1080,7 +1080,7 @@ are now versioned files (0.4.0.0, language 1033), where they were unversioned
 and compared by hash. That changes nothing on an update: the package removes
 the old product before it installs the new one (`MajorUpgrade` with
 `Schedule="afterInstallInitialize"`), so the version rule that keeps a file of
-equal or higher version never applies. `scripts/test-package.ps1` installs,
+equal or higher version never applies. `cargo xtask test-package` installs,
 updates and removes a package built from these executables.
 
 ## 38. A fan the panic hook handed back is not taken again
@@ -1252,7 +1252,7 @@ state-free ("it is asked to close and, if it does not, ended"). Windows
 Installer's log keeps no custom action output, so which program was ended is
 only visible when the command runs by hand. The holder of the folder in the
 failed run was not seen directly: the timings fit an app that stayed alive,
-and `scripts/test-package.ps1` now reports what the installer log says about
+and `cargo xtask test-package` now reports what the installer log says about
 the folder if it recurs.
 
 **Exited means signaled.** `TerminateProcess` is asynchronous: Microsoft's page
@@ -1300,10 +1300,10 @@ test ended a copy elsewhere); it can't be ended, so the worst case is 12 s.
 
 ## 41. The package test fails where the app shows no window, and says what it was doing
 
-**Decision.** `Wait-AppOpen` in `scripts/test-package.ps1` throws when the app
+**Decision.** The package test (`xtask/src/package_test.rs`) fails when the app
 it started has not shown its window in 30 s, or ended before that. The message
 is `(app window): expected a visible SysPilot window within 30 s | received: ...`
-followed by the report of `Get-AppWindowDiagnostic` (`scripts/app-diagnostics.ps1`):
+followed by the report of `xtask/src/diagnostics.rs`:
 whether the process lives and its exit code, its processor time and thread
 count a second apart (hung or busy) with the state of the threads and what
 the waiting ones wait for (`Wait/WrLpcReply`, ...), whether
@@ -1328,21 +1328,15 @@ failure costs at most about 80 s more before the clean-up. The dump has the
 threads' stacks, the modules and the thread states, about 1 MB, not the
 process's memory (hundreds of MB).
 
-**The dump.** `scripts/dump-process.ps1` calls `MiniDumpWriteDump` from
-`dbghelp.dll` through `Add-Type`, in a process of its own that
-`Write-DiagnosticDump` stops after 60 s: the call suspends its target and reads
-it, and a target that hung can hold the dumper too, which no timeout inside the
-call can end. It first used `rundll32 comsvcs.dll, MiniDump <pid> <file>`,
-which exits with `0x80070057` and writes no file when nothing follows the file
-name on the command line. Windows PowerShell 5.1's `Start-Process` ends the
-command line with a space, PowerShell 7's doesn't (a trailing `full` makes it a
-dump of all memory, 250 MB), so the dump worked in the shell it was written in
-and failed in the package test on CI, which runs in PowerShell 7. The failure
-said only the exit code. `dump-process.ps1` names the call that failed and the
-error Windows gave, and the report says when the process had ended before it
-was dumped. The package test reaches this code only when the app shows no
-window, so `scripts/test-app-diagnostics.ps1` dumps a live process in
-PowerShell 7 and in Windows PowerShell 5.1 on every push.
+**The dump.** `cargo xtask dump-process` calls `MiniDumpWriteDump`, in a process
+of its own that the report stops after 60 s: the call suspends its target and
+reads it, and a target that hung can hold the dumper too, which no timeout
+inside the call can end. It first used `rundll32 comsvcs.dll, MiniDump <pid>
+<file>`, which exits with `0x80070057` and writes no file when nothing follows
+the file name on the command line, and said only the exit code. The task names
+the call that failed and the error Windows gave, and the report says when the
+process had ended before it was dumped. The package test reaches this code only
+when the app shows no window, so a test dumps a live process on every push.
 
 **A start that went well** prints the module count and the last three modules
 loaded after the time it took, so the report of a start that shows no window
@@ -2635,21 +2629,21 @@ costs one reading.
 
 ## 66. The package test caches WiX's cabinets and the WiX tool
 
-**Decision.** `scripts/package.ps1` passes `-cabcache target\wix-cabinet-cache`
+**Decision.** `cargo xtask package` passes `-cabcache target\wix-cabinet-cache`
 to `wix build` for a test instance, never for the product. It installs the
 pinned WiX tool into `<tool root>\syspilot-wix\<version>` (`RUNNER_TOOL_CACHE`
 on a runner, `%LOCALAPPDATA%` elsewhere), and the CI package job caches that
-folder and `~\.wix` with `actions/cache`, keyed on a hash of `wix.ps1`, which
+folder and `~\.wix` with `actions/cache`, keyed on a hash of `wix.rs`, which
 pins the version.
 
 **Why.** On CI the package test was 97 s once the PawnIO modules were in the
 packages: 46 s of `wix build`, 22 s of installing WiX (16 s to download it, 3 s
 for its first start and 3 s for the Util extension) and 25 s of installing,
-updating and removing. `test-package.ps1` builds two packages from the same
+updating and removing. The test builds two packages from the same
 files, one version apart, and WiX keys a cached cabinet on the content of its
 files, so the second build takes 1 s and not 23 s. A cache of `target\` strips
 the top-level files of each directory in it, so the tool folder lived there as
-a stripped copy that `package.ps1` deleted and installed again each run.
+a stripped copy that packaging deleted and installed again each run.
 Outside `target\` nothing strips it. With both changes the step is 56 s.
 
 **Alternative.** Building the two packages in parallel: the same 23 s of CPU on
@@ -4023,7 +4017,7 @@ the classes.
 own that a person reads: that a newer version is already installed. A property
 holds it, and four actions before `LaunchConditions` set it in English,
 Portuguese, Spanish or French from `UserLanguageID`, whatever the country, as
-the app does. `test-package.ps1` asks a built package for each of them, in the
+the app does. The package test asks a built package for each of them, in the
 sequence with a window and in the one without.
 
 **Why.** Windows Installer's own way is a package per language with a
@@ -4086,3 +4080,35 @@ sensors are closed would show a fault nothing can clear.
 **Not covered.** A new reason for a feature already failing isn't sent. Intel
 processor and Windows sensors don't track failures. A read that never returns
 ends the worker, which is another path.
+
+## 107. The repository's tooling is Rust, in `xtask`
+
+**Decision.** Packaging, the package test, signing, the captures and the checks
+CI runs are tasks of `cargo xtask`, which replace the 35 PowerShell scripts of
+`scripts/`. They call Windows through the `windows` crate and start other
+programs only for what those own: `cargo`, `wix`, `msiexec`, `gh`, `git-cliff`,
+`ssh-keygen` and `wevtutil`. `xtask` is a workspace member, so its tests are
+part of `cargo nextest run --workspace`.
+
+**Why.** The scripts had to work in PowerShell 7 and in Windows PowerShell 5.1,
+which differ in quoting, encodings and exit codes, and several bugs came from
+that and from what PowerShell does silently: a dump that worked in one shell
+only (decision 41), `-Path` reading brackets as wildcards, a step that passed
+on its last command's exit code. They had their own assertions, their own test
+list in the workflow and their own CI job, and nothing checked their types.
+Porting the icon found one more: with a mix of doubles and integers PowerShell
+had picked GDI+'s integer calls for the dial and the needle, so the committed
+icon is drawn on whole pixels. The task rounds the same way, on purpose.
+
+**Alternatives.** `windows-sys`, which the service uses, has no COM interfaces,
+and UI Automation and the PNG stream need them. `windows` was in the lock file
+for the companion already. Keeping the capture scripts in PowerShell would have
+kept both shells' rules for four files.
+
+**Cost.** The first `cargo xtask` of a checkout compiles the `windows` crate,
+about a minute. Nothing of it is linked into what ships.
+
+**Not covered.** `installer/syspilot.wxs` is WiX's own language. The PR title
+check runs in bash without a checkout, and the job that creates the draft
+release runs a few lines of PowerShell: it holds the only token that can write
+to the repository, so it builds and runs nothing from the checkout.

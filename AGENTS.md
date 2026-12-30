@@ -10,7 +10,7 @@ sensors; a WinUI app shows state and sends requests.
 ## Commands
 
 All six must pass before a merge; CI (`.github/workflows/ci.yml`) runs them with `--locked`, the
-build as `--release`. CI also gates the fan-control tier, the script tests, the service's size
+build as `--release`. CI also gates the fan-control tier, the service's size
 budget and the package test below.
 
 ```powershell
@@ -31,18 +31,10 @@ cargo build --workspace
   - `cargo nextest run -p syspilot-hw -p syspilot-sensors -p syspilot-svc --lib --bins --test driver --test worker --features syspilot-svc/fan-control,syspilot-sensors/fan-control,syspilot-hw/spd-paging`
 - Lint one crate with an extra lint: add `--no-deps`. Without it cargo stops at a finding in a
   path dependency and never lints the crate you named.
-- Script tests: `./scripts/test-assert.ps1`, `./scripts/test-leftovers.ps1`,
-  `./scripts/test-checksum.ps1`, `./scripts/test-ci-consistency.ps1`,
-  `./scripts/test-bounded-process.ps1`,
-  `./scripts/test-app-diagnostics.ps1`, `./scripts/test-make-icon.ps1`,
-  `./scripts/test-pawnio-modules.ps1`, `./scripts/test-release-package.ps1`,
-  `./scripts/test-service-version.ps1`, `./scripts/test-package-output.ps1`,
-  `./scripts/test-literal-path.ps1`, `./scripts/test-wix.ps1`,
-  `./scripts/test-workflow-permissions.ps1` (CI runs these in
-  pwsh and Windows PowerShell 5.1),
-  `./scripts/test-window-finder.ps1` (needs a desktop).
-- Installer: `cargo xtask fetch-modules`, `./scripts/package.ps1` (builds release unless
-  `-SkipBuild` is passed). `./scripts/test-package.ps1` installs, updates and removes a
+- Tooling is `xtask` (decision 107): `cargo xtask help` lists its tasks, and its tests run with the
+  workspace's. `cargo xtask check-workflows` checks `.github/workflows`; a test runs it too.
+- Installer: `cargo xtask fetch-modules`, `cargo xtask package` (builds release unless
+  `--skip-build` is passed). `cargo xtask test-package` installs, updates and removes a
   `SysPilot-Test.msi` instance (elevated, needs a release build).
 - Build output is in `target\x86_64-pc-windows-msvc\{debug,release}`: `.cargo/config.toml` sets
   the target and the static CRT. Do not set `RUSTFLAGS`; it replaces those flags.
@@ -138,7 +130,7 @@ dependency, never linked).
   and in `detail` fields.
 - UI pages take colours, typography and spacing from `crates/ui/src/widgets.rs` (high contrast
   defers to the system colours through `Palette`), never hardcoded values;
-  `./scripts/drive-app.ps1 -ProcessId <pid> -Unnamed` must print nothing on touched pages.
+  `cargo xtask drive-app --process-id <pid> --unnamed` must print nothing on touched pages.
 - `syspilot-svc.exe` has a budget (`docs/architecture/overhead.md`): 1.5 MB (CI checks it), 5 MB
   private memory, at most one wake-up a day while idle (none with updates off). A new dependency
   in `crates/svc` needs an entry in `docs/decisions.md` with its size.
@@ -198,15 +190,15 @@ cargo run -p syspilot-ui -- --instance SysPilot-Test.dev --page power --level ad
 - Test instances report updates as unavailable, so the in-app update path cannot be reached
   locally. Drive the companion directly:
   `syspilot-companion --instance SysPilot-Test.x --from <other version> --app <syspilot.exe>`.
-- Screenshots: `./scripts/capture-pages.ps1` (demo mode, output in `target/ui-shots`),
-  `./scripts/drive-app.ps1` to click by accessible name or check `-Unnamed`,
-  `./scripts/capture-window.ps1` for one window. Pass lowercase values to `-Pages`, `-Levels`,
-  `-Themes` and `-Scenario` (they are forwarded to `syspilot`).
+- Screenshots: `cargo xtask capture-pages` (demo mode, output in `target/ui-shots`),
+  `cargo xtask drive-app` to click by accessible name or check `--unnamed`,
+  `cargo xtask capture-window` for one window. Pass lowercase values to `--pages`, `--levels`,
+  `--themes` and `--scenario` (they are forwarded to `syspilot`).
 
 ## Traps
 
 - `installer/syspilot.wxs`: `--` inside an XML comment makes `wix build` exit 104 with no
-  readable message. Check an edit with `./scripts/package.ps1 -SkipBuild -Instance SysPilot-Test.x`.
+  readable message. Check an edit with `cargo xtask package --skip-build --instance SysPilot-Test.x`.
 - Windows Installer logs (`target\package-test\*.log`, UTF-16LE) hold a custom action's command
   line and duration, never what the program printed.
 - `windows-reactor` is exact-pinned in `crates/ui/Cargo.toml` (preview API). Only a `Border`
@@ -238,7 +230,7 @@ cargo run -p syspilot-ui -- --instance SysPilot-Test.dev --page power --level ad
   from `cliff.toml`. Title a revert `revert: ...`.
 - A bug or improvement outside the change gets its own issue and its own change.
 - Releases follow `CONTRIBUTING.md`: a one-commit `chore: release X.Y.Z` PR that regenerates
-  the changelog with git-cliff, a signed `vX.Y.Z` tag, then `./scripts/sign-release.ps1 -Tag
-  vX.Y.Z -Publish`.
+  the changelog with git-cliff, a signed `vX.Y.Z` tag, then `cargo xtask sign-release
+  --tag vX.Y.Z --publish`.
 - Licences differ per crate: GPL-3.0-or-later for the executables and `hw`; MIT or Apache-2.0
   for `proto`, `engine`, `pawnio`, `resource`, `text` and `xtask`.

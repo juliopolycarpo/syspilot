@@ -87,7 +87,7 @@ Adding a dependency to `crates/svc` requires an entry in
 With an instance running, no app open and logging off:
 
 ```powershell
-./scripts/measure-overhead.ps1 -Instance SysPilot-Test.dev -Seconds 60
+cargo xtask measure-overhead --instance SysPilot-Test.dev --seconds 60
 ```
 
 It reports private memory, threads, the processor time and context switches
@@ -247,7 +247,7 @@ build and new alternating, the first start after a build left out:
 The start is unchanged and the memory is within 1 MB. The shipped files are the
 same 209 names; 93 of them changed size, among them most of the larger
 libraries. The setup now also leaves a `.windows-reactor-setup.lock` in the
-folder, which `package.ps1` skips.
+folder, which `cargo xtask package` skips.
 
 Over time, at `f2c43e5` (release, demo mode, Advanced level, one run each,
 sampled every 10 s): ten minutes on Sensors kept private memory within 3 MB
@@ -301,7 +301,7 @@ run of 2,000 switches that did it climbed from 94 to 117 MB and looked like
 a leak. Selecting an item through a pattern found once adds about 2 KB a
 switch on a page that doesn't change (52.8 to 54.6 MB over 1,000). So a
 measurement that repeats `FindAll` or a lookup by name measures UI
-Automation, not the app, and `scripts/drive-app.ps1` does exactly that for
+Automation, not the app, and `cargo xtask drive-app` does exactly that for
 each call.
 
 What holds the memory: `!address -summary` of the process fresh, and after 160
@@ -506,7 +506,7 @@ median of five runs (range) from just before `CreateProcess`:
 The window is the first visible top-level window of the process whose title
 starts with "SysPilot"; the elements are a text of the page's own content
 (not the navigation pane), looked for with UI Automation as
-`scripts/drive-app.ps1` does; the processor time is `TotalProcessorTime` at 10
+`cargo xtask drive-app` does; the processor time is `TotalProcessorTime` at 10
 s with no UI Automation client attached. Each column was measured in its own
 set of runs, so the probe can't change the others. All three are lower than
 the table above (Home's elements took 1.0 s there, 0.70 s here): take them as

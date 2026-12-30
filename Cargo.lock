@@ -649,3 +649,8 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.7.0"
+dependencies = [
+ "syspilot-proto",
+ "toml",
+ "windows",
+]

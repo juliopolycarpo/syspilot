@@ -102,34 +102,6 @@ jobs:
           --lib --bins --test driver --test worker --locked --profile ci
           --features syspilot-svc/fan-control,syspilot-sensors/fan-control,syspilot-hw/spd-paging
 
-  # The scripts' own tests need no Rust toolchain, no cache and no build, so
-  # they run beside the checks instead of in front of them.
-  scripts:
-    name: Test the scripts
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      # The tests that need no desktop, in PowerShell 7 and in the Windows
-      # PowerShell 5.1 a contributor may run them with. Each runs as a process
-      # of its own with -File: called from this step, a script that ends
-      # without `exit` leaves $LASTEXITCODE at the last native command's code
-      # (taskkill's 128, for one). Every run goes on after a failure, so one
-      # report lists them all.
-      # test-window-finder.ps1 needs an interactive desktop, so it is not here.
-      - name: Run the tests in both shells
-        shell: pwsh
-        run: |
-          $failed = @()
-          foreach ($test in 'assert', 'leftovers', 'checksum', 'ci-consistency', 'bounded-process', 'app-diagnostics', 'make-icon', 'pawnio-modules', 'release-package', 'service-version', 'package-output', 'literal-path', 'wix', 'workflow-permissions') {
-            foreach ($shell in 'pwsh', 'powershell') {
-              & $shell -NoProfile -ExecutionPolicy Bypass -File "./scripts/test-$test.ps1"
-              if ($LASTEXITCODE -ne 0) { $failed += "(test-$test.ps1 in $shell): expected exit code 0 | received: $LASTEXITCODE" }
-            }
-          }
-          if ($failed) { throw ($failed -join "`n") }
-
   # The fat-LTO release build is the slowest part and needs nothing the checks
   # above produce, so it runs beside them, not after them.
   package:
@@ -152,26 +124,19 @@ jobs:
         run: cargo build --release --workspace --locked
 
       - name: Check the service's size budget
-        shell: pwsh
-        run: |
-          $limit = 1.5MB
-          $exe = Get-Item target/x86_64-pc-windows-msvc/release/syspilot-svc.exe
-          "syspilot-svc.exe: {0:N0} bytes (budget {1:N0})" -f $exe.Length, $limit
-          if ($exe.Length -gt $limit) {
-            throw "syspilot-svc.exe is over its size budget. See docs/architecture/overhead.md."
-          }
+        run: cargo xtask check-size
 
-      # The WiX tool package.ps1 installs (about 20 MB, 16 s to download) and
-      # the extension it adds to ~\.wix. The tool is installed under
+      # The WiX tool the package task installs (about 20 MB, 16 s to download)
+      # and the extension it adds to ~\.wix. The tool is installed under
       # RUNNER_TOOL_CACHE, outside target\, where rust-cache would strip
-      # wix.exe from a restored copy. The key hashes wix.ps1, which pins the
+      # wix.exe from a restored copy. The key hashes wix.rs, which pins the
       # WiX version, so a new pin installs afresh.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ${{ runner.tool_cache }}\syspilot-wix
             ~\.wix
-          key: wix-${{ runner.os }}-${{ hashFiles('scripts/wix.ps1') }}
+          key: wix-${{ runner.os }}-${{ hashFiles('xtask/src/wix.rs') }}
 
       # The same pinned, SHA-256 checked download as the release workflow:
       # without it the test packages hold no modules, and copying them, the
@@ -182,7 +147,7 @@ jobs:
       # Builds the installer from the release build, as a test instance,
       # then installs, updates and removes it on the runner and fails on
       # anything left behind. Catches a broken package before a tag does.
-      # Each msiexec run has its own limit in the script. The whole test
+      # Each msiexec run has its own limit in the task. The whole test
       # has one too, which ends every process the test started: the step's
       # own timeout does not end a step whose children still run, and a
       # run that hung that way was held for 28 minutes and kept no logs.
@@ -190,11 +155,8 @@ jobs:
       # the job, so the logs below are kept (#136).
       - name: Install and remove the package
         id: package
-        shell: pwsh
         timeout-minutes: 15
-        run: |
-          . ./scripts/bounded-process.ps1
-          exit (Invoke-BoundedProcess -What 'package test' -FilePath pwsh -Arguments '-NoProfile', '-File', './scripts/test-package.ps1' -Seconds 600)
+        run: cargo xtask test-package
 
       # Windows Installer's verbose logs of each step, the only record of
       # why a removal left something behind (#61) or where one hung (#136).

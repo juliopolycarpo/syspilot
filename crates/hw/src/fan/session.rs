@@ -617,8 +617,8 @@ may-stop = false
         /// A register of the replayed chip: the last value written to it, or
         /// the fixture's.
         fn register(&self, address: u16) -> u8 {
-            self.fan_writes().iter().rev().find(|(written, _)| *written == address).map_or_else(
-                || match address {
+            self.fan_writes().iter().rev().find(|(written, _)| *written == address).map_or(
+                match address {
                     0x102 | 0x302 => BIOS_MODE,
                     _ => BIOS_DUTY,
                 },

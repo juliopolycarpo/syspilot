@@ -7,7 +7,7 @@ name: Release
 #
 # The draft is not offered to anyone: a maintainer signs the package with the
 # release key, which is not in this repository or its secrets, and publishes
-# it (scripts/sign-release.ps1 -Tag v0.2.0 -Publish).
+# it (cargo xtask sign-release --tag v0.2.0 --publish).
 #
 # Only vX.Y.Z tags: SysPilot has no pre-releases, and cliff.toml's tag_pattern
 # would not see a tag such as v0.4.0-rc.1, so its changelog check could never
@@ -16,8 +16,9 @@ on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
-# Read-only for every job; publish raises its own. scripts/test-workflow-
-# permissions.ps1 keeps contents: write on the job that runs gh release alone.
+# Read-only for every job; publish raises its own. cargo xtask
+# check-workflows, which the tests run too, keeps contents: write on the job
+# that runs gh release alone.
 permissions:
   contents: read
 
@@ -47,20 +48,11 @@ jobs:
       # compiled dependencies or tool files from another run must not end up
       # in a package that is signed afterwards. The build starts clean.
 
+      # The first cargo command that resolves dependencies, so not through the
+      # xtask alias, which has no --locked: it would rewrite a stale
+      # Cargo.lock, and every --locked below would then pass on the new one.
       - name: Check that the tag is the workspace version
-        shell: pwsh
-        run: |
-          # Without this check a cargo failure leaves $version empty and the
-          # message below blames the tag.
-          $metadata = cargo metadata --no-deps --format-version 1
-          if ($LASTEXITCODE -ne 0) {
-            throw "(cargo metadata): expected exit code 0 | received: $LASTEXITCODE"
-          }
-          $version = ($metadata | ConvertFrom-Json).packages |
-            Where-Object name -eq 'syspilot-svc' | Select-Object -ExpandProperty version
-          if ("v$version" -ne $env:GITHUB_REF_NAME) {
-            throw "(tag): expected v$version, the version in Cargo.toml | received: $env:GITHUB_REF_NAME"
-          }
+        run: cargo run --locked --package xtask -- check-tag --tag $env:GITHUB_REF_NAME
 
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
@@ -72,26 +64,12 @@ jobs:
       # is left out of the comparison. Anything else that differs means the
       # file is stale.
       - name: Check that CHANGELOG.md is up to date
-        shell: pwsh
-        run: |
-          git cliff --output $env:RUNNER_TEMP/CHANGELOG.md
-          if ($LASTEXITCODE -ne 0) { throw "(git cliff): expected exit code 0 | received: $LASTEXITCODE" }
-          $newestDate = [regex] '(?m)^(## \[.+\]\(.+\)) - \d{4}-\d{2}-\d{2}$'
-          $expected = $newestDate.Replace((Get-Content -Raw $env:RUNNER_TEMP/CHANGELOG.md), '$1', 1)
-          $committed = $newestDate.Replace((Get-Content -Raw CHANGELOG.md), '$1', 1)
-          # -cne: PowerShell's -ne ignores case, which would pass a stale file.
-          if ($committed -cne $expected) {
-            git diff --no-index CHANGELOG.md $env:RUNNER_TEMP/CHANGELOG.md
-            throw "(CHANGELOG.md): expected the output of git cliff at $env:GITHUB_REF_NAME | received: a different file. Delete the tag, regenerate the file in a release PR (git cliff --tag $env:GITHUB_REF_NAME -o CHANGELOG.md) and tag again."
-          }
+        run: cargo xtask check-changelog --tag $env:GITHUB_REF_NAME
 
       # The newest release of the changelog, as the draft's notes for the
       # maintainer to edit before publishing.
       - name: Write the release notes
-        shell: pwsh
-        run: |
-          git cliff --latest --strip all --output $env:RUNNER_TEMP/release-notes.md
-          if ($LASTEXITCODE -ne 0) { throw "(git cliff): expected exit code 0 | received: $LASTEXITCODE" }
+        run: git cliff --latest --strip all --output $env:RUNNER_TEMP/release-notes.md
 
       # The version .config/nextest.toml requires.
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
@@ -112,25 +90,21 @@ jobs:
       - name: Fetch the PawnIO modules
         run: cargo xtask fetch-modules
 
-      # Builds the workspace and the installer. The script installs the
+      # Builds the workspace and the installer. The task installs the
       # pinned WiX toolset with the .NET SDK of the runner.
       - name: Package
-        shell: pwsh
-        run: ./scripts/package.ps1
+        run: cargo xtask package
 
       # The same package, as a test instance: installed, checked and removed
       # on the runner, which must leave nothing behind. As in CI, each
-      # msiexec run has its own limit in the script, the whole test has one
+      # msiexec run has its own limit in the task, the whole test has one
       # that ends every process it started, and the step's timeout is a
       # backstop that ends the step, not the job, so the logs below are kept
       # (#136).
       - name: Install and remove the package
         id: package
-        shell: pwsh
         timeout-minutes: 15
-        run: |
-          . ./scripts/bounded-process.ps1
-          exit (Invoke-BoundedProcess -What 'package test' -FilePath pwsh -Arguments '-NoProfile', '-File', './scripts/test-package.ps1' -Seconds 600)
+        run: cargo xtask test-package
 
       # As in CI: Windows Installer's logs of each step, when one failed,
       # timed out or was cancelled while it ran.
@@ -147,18 +121,9 @@ jobs:
       # They are checked here, so a missing file fails before the upload. The
       # signature is added by the maintainer.
       - name: Collect the release files
-        shell: pwsh
-        run: |
-          $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          $files = "dist/SysPilot-$version-x64.msi", "dist/SysPilot-$version-x64.msi.sha256", "$env:RUNNER_TEMP/release-notes.md"
-          foreach ($file in $files) {
-            if (-not (Test-Path -LiteralPath $file)) {
-              throw "(release files): expected $file | received: no such file"
-            }
-          }
-          $stage = Join-Path $env:RUNNER_TEMP 'release-files'
-          New-Item -ItemType Directory -Path $stage | Out-Null
-          Copy-Item -LiteralPath $files -Destination $stage
+        run: >
+          cargo xtask stage-release --tag $env:GITHUB_REF_NAME
+          --notes $env:RUNNER_TEMP/release-notes.md --out $env:RUNNER_TEMP/release-files
 
       - name: Keep the release files for the publish job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

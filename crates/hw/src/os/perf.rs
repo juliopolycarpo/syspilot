@@ -447,13 +447,13 @@ impl Formula {
             Self::Raw => now.count.value as f64,
             Self::TimerPercent => {
                 let grown = now.count.since(before?.count)?;
-                (elapsed_100ns > 0).then(|| 100.0 * grown as f64 / elapsed_100ns as f64)?
+                (elapsed_100ns > 0).then_some(100.0 * grown as f64 / elapsed_100ns as f64)?
             }
             Self::AverageBulk => {
                 let before = before?;
                 let grown = now.count.since(before.count)?;
                 let base = now.base.since(before.base)?;
-                (base > 0).then(|| grown as f64 / base as f64)?
+                (base > 0).then_some(grown as f64 / base as f64)?
             }
         };
         number.is_finite().then_some(number)

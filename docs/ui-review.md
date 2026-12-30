@@ -8,10 +8,10 @@ on the machine.
 
 ```powershell
 cargo build -p syspilot-ui
-powershell -Command "./scripts/capture-pages.ps1"
-powershell -Command "./scripts/capture-pages.ps1 -Scenario no-driver -Pages home,sensors,settings"
-powershell -Command "./scripts/capture-pages.ps1 -Scenario standard-user -Pages home,privacy,custom-actions,settings"
-powershell -Command "./scripts/capture-pages.ps1 -Scenario stopped -Pages home -Levels simple"
+cargo xtask capture-pages
+cargo xtask capture-pages --scenario no-driver --pages home,sensors,settings
+cargo xtask capture-pages --scenario standard-user --pages home,privacy,custom-actions,settings
+cargo xtask capture-pages --scenario stopped --pages home --levels simple
 ```
 
 This writes one PNG per page, level, theme and scenario to `target/ui-shots`
@@ -19,14 +19,13 @@ This writes one PNG per page, level, theme and scenario to `target/ui-shots`
 a click are driven by accessible name:
 
 ```powershell
-./scripts/drive-app.ps1 -ProcessId <pid> -Name 'Turn off Spectre variant 2 and Meltdown mitigations' -Action Toggle
-./scripts/capture-window.ps1 -ProcessId <pid> -Path target/ui-shots/confirm.png
+cargo xtask drive-app --process-id <pid> --name 'Turn off Spectre variant 2 and Meltdown mitigations' --action toggle
+cargo xtask capture-window --process-id <pid> --path target/ui-shots/confirm.png
 ```
 
-Both scripts find the window through `scripts/window-finder.ps1`, which picks
-the visible `SysPilot - <page>` window instead of `Process.MainWindowHandle`;
-an elevated process also owns a 50x50 overlay that the latter can return.
-`./scripts/test-window-finder.ps1` checks that lookup and needs a desktop.
+Both tasks find the window through `xtask/src/window.rs`, which picks the
+visible `SysPilot - <page>` window: an elevated process also owns a 50x50
+overlay, which a search for any visible window can return.
 
 ## Checklist
 
@@ -54,7 +53,7 @@ For every screenshot:
 Accessibility, per page at the Advanced level:
 
 ```powershell
-./scripts/drive-app.ps1 -ProcessId <pid> -Unnamed
+cargo xtask drive-app --process-id <pid> --unnamed
 ```
 
 must print nothing: every control the keyboard can reach has an accessible

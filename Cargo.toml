@@ -6,7 +6,7 @@ default-members = ["crates/*"]
 [workspace.package]
 version = "0.7.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 authors = ["Julio Polycarpo"]
 repository = "https://github.com/juliopolycarpo/syspilot"
 
