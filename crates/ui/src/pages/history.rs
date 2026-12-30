@@ -5,8 +5,8 @@ use windows_reactor::*;
 use syspilot_text::Text;
 
 use crate::app::{App, Message, Page};
-use crate::model;
 use crate::widgets::{self, GAP_MEDIUM, GAP_TIGHT};
+use crate::{local_time, model};
 
 /// The history page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
@@ -70,11 +70,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             widgets::dim(model::history::history_line_text(event, app.language))
                 .is_text_selection_enabled(true),
         ));
-        let row = history_row(
-            app.narrow(),
-            widgets::caption(model::ago_text(now, event.unix_secs, app.language)),
-            what,
-        );
+        let row = history_row(app.narrow(), when(now, event.unix_secs, app), what);
         KeyedView::new(key, widgets::card().content(row))
     });
     content.extend(events);
@@ -89,6 +85,16 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         }),
         content,
     )
+}
+
+/// When something happened: how long ago, and the date and time.
+fn when(now: u64, then: u64, app: &App) -> StackPanel {
+    let mut lines =
+        vec![KeyedView::new("ago", widgets::caption(model::ago_text(now, then, app.language)))];
+    if let Some(time) = local_time::text(then) {
+        lines.push(KeyedView::new("time", widgets::caption(time)));
+    }
+    StackPanel::new().spacing(GAP_TIGHT).keyed_children(lines)
 }
 
 /// Width of the time column beside a line in a wide window.
