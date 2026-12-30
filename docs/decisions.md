@@ -4112,3 +4112,24 @@ about a minute. Nothing of it is linked into what ships.
 check runs in bash without a checkout, and the job that creates the draft
 release runs a few lines of PowerShell: it holds the only token that can write
 to the repository, so it builds and runs nothing from the checkout.
+
+## 108. "Find a setting" shows its results in place of the page
+
+**Decision.** The title bar has a text box that looks through every page. While
+it holds something, the pages, settings and checks that match are shown where
+the page was, as the same rows with the same switches. Escape, emptying the box
+or opening a page ends it. Ctrl+F goes to the box. In a narrow window it is at
+the top of the navigation pane, as the title bar has no room for it.
+
+**Why.** The catalog has over 200 entries on 9 pages, and a page's filter finds
+only its own. A user who knows what they want to change had to guess the page.
+
+**Alternatives.** An `AutoSuggestBox` with a list under it is what other apps
+have. windows-reactor 0.101 reports only the suggestion chosen, and WinUI
+raises that for each press of an arrow key too, so the app couldn't tell moving
+through the list from picking a line. Rows in the page also show whether a
+setting is on and let the user change it there.
+
+**Not covered.** The settings that aren't catalog entries, such as sleep
+timeouts and the time zone, are found through what their page is about. Custom
+actions aren't found.

@@ -41,6 +41,11 @@ impl TextBoxKey {
     }
 }
 
+/// Whether a press is Ctrl+F, which goes to the title bar's find box.
+pub fn is_find(key: VirtualKey, modifiers: InputModifiers) -> bool {
+    key == VirtualKey::F && modifiers == InputModifiers::CONTROL
+}
+
 /// Which of the two keys do something in a box right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Keys {
@@ -102,6 +107,16 @@ pub fn max_operation_files(savable: bool, edited: bool) -> Keys {
 mod tests {
     use super::*;
     use crate::form::Field;
+
+    #[test]
+    fn only_ctrl_f_goes_to_the_find_box() {
+        assert!(is_find(VirtualKey::F, InputModifiers::CONTROL));
+        assert!(!is_find(VirtualKey::F, InputModifiers::NONE), "(F alone): expected a letter");
+        assert!(!is_find(VirtualKey::E, InputModifiers::CONTROL), "(Ctrl+E): expected nothing");
+        let mut more = InputModifiers::CONTROL;
+        more |= InputModifiers::SHIFT;
+        assert!(!is_find(VirtualKey::F, more), "(Ctrl+Shift+F): expected nothing");
+    }
 
     #[test]
     fn the_max_files_box_saves_on_enter_when_save_is_enabled_and_reverts_an_edit_on_escape() {

@@ -188,7 +188,7 @@ pub fn sought(app: &App, category: Category, context: &ViewContext<App>) -> Opti
     Some(KeyedView::new("sought", framed))
 }
 
-fn row(app: &App, row: &TweakRow, context: &ViewContext<App>) -> KeyedView {
+pub fn row(app: &App, row: &TweakRow, context: &ViewContext<App>) -> KeyedView {
     KeyedView::new(row.id.clone(), row_view(app, row, context))
 }
 
@@ -362,19 +362,22 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
     }
     if hidden > 0 {
         let filtered = !app.filter.trim().is_empty();
-        content.push(KeyedView::new(
-            "hidden",
-            widgets::beside_or_below(
-                app.narrow(),
-                widgets::dim(model::hidden_text(hidden, filtered, language))
-                    .vertical_alignment(VerticalAlignment::Center),
-                Button::new()
-                    .on_click(context.message(Message::ShowAdvanced(true)))
-                    .content(model::show_advanced(language)),
-            ),
-        ));
+        content.push(KeyedView::new("hidden", hidden_line(app, hidden, filtered, context)));
     }
     content
+}
+
+/// The line that counts the entries left out at the Simple level, with the
+/// button that shows them.
+pub fn hidden_line(app: &App, hidden: usize, filtered: bool, context: &ViewContext<App>) -> View {
+    widgets::beside_or_below(
+        app.narrow(),
+        widgets::dim(model::hidden_text(hidden, filtered, app.language))
+            .vertical_alignment(VerticalAlignment::Center),
+        Button::new()
+            .on_click(context.message(Message::ShowAdvanced(true)))
+            .content(model::show_advanced(app.language)),
+    )
 }
 
 /// The page of one category.

@@ -26,7 +26,7 @@ use crate::model::{
 };
 use crate::preferences::{Preferences, Store, Theme};
 use crate::widgets::{self, Palette, glyph};
-use crate::{launch, pages, unseen};
+use crate::{keys, launch, pages, unseen};
 
 mod actions;
 mod logging;
@@ -564,6 +564,10 @@ pub enum Message {
     Go(Page),
     /// Go to a page for the entry with this ID, which it then lists first.
     GoToEntry(Page, String),
+    /// The text of the title bar's find box changed.
+    Find(String),
+    /// Ctrl+F.
+    FocusFindBox,
     /// Windows switched between light and dark.
     Scheme(ColorScheme),
     /// The window was resized.
@@ -732,6 +736,11 @@ pub struct App {
     pub processes: Processes,
     /// Text in the page filter box.
     pub filter: String,
+    /// The text of the find box. While it holds something, what it finds in
+    /// every page is shown in place of the page.
+    pub find: String,
+    /// The find box, which Ctrl+F focuses.
+    pub find_box: ElementRef<TextBox>,
     /// Switch positions the user chose that the service has not confirmed.
     pub pending: HashMap<String, bool>,
     /// What the user last picked from a tweak's list of choices, by the
@@ -1395,6 +1404,11 @@ impl App {
         self.sought_entry = None;
     }
 
+    /// Whether the results of the find box are shown in place of the page.
+    fn finding(&self) -> bool {
+        !self.find.trim().is_empty()
+    }
+
     fn go(&mut self, page: Page) {
         // The power tweaks live on the Power page.
         let page = match page {
@@ -1404,6 +1418,7 @@ impl App {
         if page.exists_at(self.level()) {
             self.page = page;
             self.filter.clear();
+            self.find.clear();
             self.sought_entry = None;
             self.sync_wants_readings();
         }
@@ -1471,6 +1486,8 @@ impl App {
             language,
             processes: Processes::default(),
             filter: String::new(),
+            find: String::new(),
+            find_box: ElementRef::default(),
             pending: HashMap::new(),
             picked: HashMap::new(),
             dialog: None,
@@ -1921,6 +1938,11 @@ impl Component for App {
                 self.open(page, context);
                 self.seek_entry(id);
             }
+            Message::Find(text) => self.find = text,
+            Message::FocusFindBox => {
+                // `false` only means that no box is shown.
+                let _ = self.find_box.request_focus();
+            }
             // A contrast theme comes and goes with a theme change, so it is
             // asked about again here.
             Message::Scheme(scheme) => {
@@ -2212,15 +2234,22 @@ impl Component for App {
         };
 
         let level = self.level();
+        // A picked item reports no second click, and while the results are
+        // shown a click on the page's own item must bring it back.
+        let finding = self.finding();
         let menu = Page::ALL.into_iter().filter(|page| page.exists_at(level)).map(|page| {
             let item = NavigationViewItem::new()
                 .tag(page.tag())
-                .is_selected(page == self.page)
+                .is_selected(page == self.page && !finding)
                 .selects_on_invoked(true)
                 .content(page.label(self.language))
                 .icon(Icon::font(page.glyph()));
             KeyedView::new(page.tag(), item)
         });
+        let find_box =
+            matches!(self.link, Link::Ready).then(|| pages::find::find_box(self, context));
+        let (in_title_bar, in_pane) =
+            if self.narrow() { (None, find_box) } else { (find_box, None) };
         let navigation =
             NavigationView::new()
                 .pane_display_mode(NavigationViewPaneDisplayMode::Auto)
@@ -2232,10 +2261,15 @@ impl Component for App {
                 }))
                 .grid_row(1)
                 .keyed_menu_items(menu)
+                .pane_custom_content(widgets::filled(Border::new(), in_pane.map(Into::into)))
                 .content(content);
 
         let show_advanced = model::show_advanced(self.language);
-        let title_bar = TitleBar::new().title("SysPilot").grid_row(0).right_header(
+        let title_bar = TitleBar::new()
+            .title("SysPilot")
+            .grid_row(0)
+            .content(widgets::filled(Border::new(), in_title_bar.map(Into::into)))
+            .right_header(
             CheckBox::new()
                 .is_checked(level == ViewLevel::Advanced)
                 .on_is_checked_changed(widgets::on_checked(context, Message::ShowAdvanced))
@@ -2252,10 +2286,23 @@ impl Component for App {
                 })),
         );
 
-        Grid::new()
-            .rows([GridLength::Auto, GridLength::Star(1.0)])
-            .children((title_bar, navigation))
-            .content_dialog(self.dialog_view(context))
+        // The toolkit's accelerators have no F, but a border hears every key
+        // pressed inside it.
+        let focus_find_box = context.message(Message::FocusFindBox);
+        let window = Border::new()
+            .on_preview_key_down(RoutedCallback::new(move |event: KeyEventInfo| {
+                let pressed = keys::is_find(event.key, event.modifiers);
+                if pressed {
+                    focus_find_box.call(());
+                }
+                pressed
+            }))
+            .content(
+                Grid::new()
+                    .rows([GridLength::Auto, GridLength::Star(1.0)])
+                    .children((title_bar, navigation)),
+            );
+        Grid::new().children((window,)).content_dialog(self.dialog_view(context))
     }
 }
 
@@ -2338,6 +2385,7 @@ impl App {
         }
 
         let page = match self.page {
+            _ if self.finding() => pages::find::view(self, context),
             _ if self.page_is_waiting_for_hardware() => {
                 pages::offline::loading_hardware(self.language)
             }
@@ -2376,7 +2424,10 @@ impl App {
             .children((
                 banners,
                 // Keyed by page, so each page starts scrolled to its top.
-                Grid::new().grid_row(1).keyed_children([KeyedView::new(self.page.tag(), page)]),
+                Grid::new().grid_row(1).keyed_children([KeyedView::new(
+                    if self.finding() { "find" } else { self.page.tag() },
+                    page,
+                )]),
             ))
             .into()
     }
@@ -2913,6 +2964,18 @@ mod tests {
         seek(&mut app);
         app.go(Page::Home);
         assert_eq!(app.sought_entry, None, "(another page): expected no entry kept first");
+    }
+
+    #[test]
+    fn what_was_searched_for_is_gone_when_a_page_is_opened() {
+        let mut app = App::showing(tests::demo_snapshot());
+        app.find = "  ".to_owned();
+        assert!(!app.finding(), "(only spaces): expected the page");
+        app.find = "edge".to_owned();
+        assert!(app.finding(), "(a word): expected the results");
+        let page = app.page;
+        app.go(page);
+        assert_eq!(app.find, "", "(the same page opened): expected the results closed");
     }
 
     #[test]

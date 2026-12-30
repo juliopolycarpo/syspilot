@@ -3,6 +3,7 @@
 
 pub mod custom;
 pub mod fans;
+pub mod find;
 pub mod history;
 pub mod home;
 pub mod offline;

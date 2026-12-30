@@ -332,12 +332,7 @@ fn attention(app: &App, context: &ViewContext<App>) -> View {
             AttentionPlace::Tuning => Page::Tuning,
         };
         let action = destination.exists_at(level).then(|| {
-            let open = match language {
-                Language::English => format!("Open {}", destination.label(language)),
-                Language::PortugueseBrazil => format!("Abrir {}", destination.label(language)),
-                Language::Spanish => format!("Abrir {}", destination.label(language)),
-                Language::French => format!("Ouvrir la page {}", destination.label(language)),
-            };
+            let open = model::open_page(destination.label(language), language);
             let press = match &item.entry {
                 Some(id) => Press::GoToEntry(destination, id.clone()),
                 None => Press::Go(destination),
