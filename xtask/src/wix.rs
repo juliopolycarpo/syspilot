@@ -182,8 +182,10 @@ mod tests {
         );
         fake_tool(&folder, "dotnet", &body);
         assert_eq!(install(folder.as_os_str(), &tool_root), Ok(tools.join("wix.exe")));
+        // A batch file sees the quotes around an argument, and one with a `~`,
+        // as in a short folder name, gets them.
         assert_eq!(
-            fs::read_to_string(&calls).unwrap().trim(),
+            fs::read_to_string(&calls).unwrap().trim().replace('"', ""),
             format!("tool install wix --version 5.0.2 --tool-path {}", tools.display())
         );
     }
