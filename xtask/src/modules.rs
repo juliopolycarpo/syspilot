@@ -9,9 +9,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::scratch::ScratchDir;
 use crate::sha256::sha256_file_hex;
 
 /// One file taken out of the release archive.
@@ -180,34 +179,6 @@ impl Transport for WindowsTools {
     }
 }
 
-/// A fresh, empty scratch directory removed on drop.
-struct ScratchDir(PathBuf);
-
-impl ScratchDir {
-    /// `create_dir` (not `create_dir_all`) so a pre-existing directory,
-    /// which someone else could have prepared, is an error.
-    fn create() -> Result<Self, String> {
-        // The clock alone does not tell two calls in one process apart: on
-        // Windows it can stand still between them. The count does.
-        static CREATED: AtomicU32 = AtomicU32::new(0);
-        let count = CREATED.fetch_add(1, Ordering::Relaxed);
-        let nanos =
-            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-        let path = std::env::temp_dir()
-            .join(format!("syspilot-fetch-modules-{}-{nanos}-{count}", std::process::id()));
-        fs::create_dir(&path).map_err(|error| {
-            format!("(fetch-modules): cannot create {}: {error}", path.display())
-        })?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// Compares two hashes, naming both on mismatch.
 pub fn check_hash(what: &str, expected: &str, received: &str) -> Result<(), String> {
     if expected.eq_ignore_ascii_case(received) {
@@ -318,14 +289,14 @@ pub fn fetch_modules(
     // An unfinished copy from an earlier run is garbage whatever happens next.
     remove_files(&unfinished_files(directory))?;
 
-    let scratch = ScratchDir::create()?;
-    let archive = scratch.0.join("release.zip");
+    let scratch = ScratchDir::create("fetch-modules")?;
+    let archive = scratch.path().join("release.zip");
     transport.download(pins.archive_url, &archive)?;
     let archive_hash = sha256_file_hex(&archive)
         .map_err(|error| format!("(fetch-modules): cannot read {}: {error}", archive.display()))?;
     check_hash("release archive", pins.archive_sha256, &archive_hash)?;
 
-    let extracted = scratch.0.join("extracted");
+    let extracted = scratch.path().join("extracted");
     fs::create_dir(&extracted).map_err(|error| {
         format!("(fetch-modules): cannot create {}: {error}", extracted.display())
     })?;
@@ -353,6 +324,39 @@ pub fn fetch_modules(
         return Err(message);
     }
     Ok(Outcome::Fetched(pins.files.iter().map(|file| file.target).collect()))
+}
+
+/// Copies the modules and licence texts of `source` into `destination`, which
+/// is created, and returns the names it copied.
+///
+/// The installer harvests everything it is given, so what is copied is what
+/// ships: any other file in `source` is a leftover of something tried by hand
+/// and stays out. An unfinished copy is an interrupted fetch, which may have
+/// left a module truncated or missing, so it stops the package.
+pub fn copy_modules(source: &Path, destination: &Path) -> Result<Vec<String>, String> {
+    let name_of =
+        |path: &PathBuf| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let unfinished = unfinished_files(source);
+    if !unfinished.is_empty() {
+        let names: Vec<String> = unfinished.iter().map(name_of).collect();
+        return Err(format!(
+            "(pawnio-modules): expected no unfinished downloads in {} | received: {}. Delete them and run cargo xtask fetch-modules --force",
+            source.display(),
+            names.join(", ")
+        ));
+    }
+    fs::create_dir_all(destination).map_err(|error| {
+        format!("(pawnio-modules): cannot create {}: {error}", destination.display())
+    })?;
+    let mut copied = Vec::new();
+    for file in files_in(source, is_fetch_file) {
+        let name = name_of(&file);
+        fs::copy(&file, destination.join(&name)).map_err(|error| {
+            format!("(pawnio-modules): cannot copy {}: {error}", file.display())
+        })?;
+        copied.push(name);
+    }
+    Ok(copied)
 }
 
 /// Builds pins for test data: hashes computed from the given contents.
@@ -504,13 +508,14 @@ mod tests {
     fn scratch_directories_made_at_the_same_moment_are_different_ones() {
         // Tests run as threads of one process and used to collide here.
         let made: Vec<Result<ScratchDir, String>> = std::thread::scope(|scope| {
-            let makers: Vec<_> = (0..32).map(|_| scope.spawn(ScratchDir::create)).collect();
+            let makers: Vec<_> =
+                (0..32).map(|_| scope.spawn(|| ScratchDir::create("fetch-modules"))).collect();
             makers.into_iter().map(|maker| maker.join().expect("the maker ran")).collect()
         });
         let mut paths: Vec<PathBuf> = made
             .iter()
             .map(|scratch| match scratch {
-                Ok(scratch) => scratch.0.clone(),
+                Ok(scratch) => scratch.path().to_path_buf(),
                 Err(problem) => {
                     panic!("(scratch directory): expected one each | received: {problem}")
                 }
@@ -730,5 +735,38 @@ mod tests {
             assert_eq!(file.sha256.len(), 64, "{}: expected a 64-digit hash", file.target);
             assert!(file.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
         }
+    }
+
+    #[test]
+    fn only_modules_and_licence_texts_are_packaged() {
+        let scratch = ScratchDir::create("modules-test").unwrap();
+        let source = scratch.path().join("source");
+        fs::create_dir_all(source.join("nested")).unwrap();
+        for name in [
+            "AMDFamily17.bin",
+            "LpcIO.bin",
+            "LICENSE-LGPL-2.1.txt",
+            "old-module.bin.bak",
+            "notes.txt",
+            r"nested\Deep.bin",
+        ] {
+            fs::write(source.join(name), name).unwrap();
+        }
+        let copy = scratch.path().join("copy");
+        let expected = ["AMDFamily17.bin", "LICENSE-LGPL-2.1.txt", "LpcIO.bin"];
+        assert_eq!(copy_modules(&source, &copy).unwrap(), expected);
+        assert_eq!(crate::leftovers::leftover_names(&copy), expected);
+        assert_eq!(fs::read(copy.join("LpcIO.bin")).unwrap(), b"LpcIO.bin");
+
+        fs::write(source.join("IntelMSR.bin.part"), "half a module").unwrap();
+        let refused = scratch.path().join("refused");
+        assert_eq!(
+            copy_modules(&source, &refused).unwrap_err(),
+            format!(
+                "(pawnio-modules): expected no unfinished downloads in {} | received: IntelMSR.bin.part. Delete them and run cargo xtask fetch-modules --force",
+                source.display()
+            )
+        );
+        assert!(!refused.exists());
     }
 }
