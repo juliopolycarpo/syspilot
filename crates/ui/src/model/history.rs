@@ -133,18 +133,19 @@ pub fn history_line_text(event: &HistoryEvent, language: Language) -> String {
             format!("{lead} {detail}. {}", sentence(error))
         }
         HistoryNote::Contested { value, retry_secs } => {
+            let wait = syspilot_text::format::duration(language, *retry_secs);
             let lead = match language {
                 Language::English => format!(
-                    "Another program keeps changing this to {value}. SysPilot tries again in {retry_secs} s:"
+                    "Another program keeps changing this to {value}. SysPilot tries again in {wait}:"
                 ),
                 Language::PortugueseBrazil => format!(
-                    "Outro programa continua mudando isto para {value}. O SysPilot tenta de novo em {retry_secs} s:"
+                    "Outro programa continua mudando isto para {value}. O SysPilot tenta de novo em {wait}:"
                 ),
                 Language::Spanish => format!(
-                    "Otro programa sigue cambiando esto a {value}. SysPilot lo vuelve a intentar en {retry_secs} s:"
+                    "Otro programa sigue cambiando esto a {value}. SysPilot lo vuelve a intentar en {wait}:"
                 ),
                 Language::French => format!(
-                    "Un autre programme remet sans cesse ce paramètre à {value}. SysPilot réessaie dans {retry_secs}\u{a0}s\u{a0}:"
+                    "Un autre programme remet sans cesse ce paramètre à {value}. SysPilot réessaie dans {wait}\u{a0}:"
                 ),
             };
             format!("{lead} {detail}")
@@ -645,7 +646,7 @@ mod tests {
         assert_eq!(
             history_line_text(&event(VALUE, Some(note)), Language::PortugueseBrazil),
             format!(
-                "Outro programa continua mudando isto para dword:3. O SysPilot tenta de novo em 120 s: {VALUE}"
+                "Outro programa continua mudando isto para dword:3. O SysPilot tenta de novo em 2 min: {VALUE}"
             )
         );
     }

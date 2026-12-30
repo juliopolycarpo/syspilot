@@ -12,6 +12,7 @@ mod folder_checks;
 mod form;
 mod keys;
 mod launch;
+mod local_time;
 mod locale;
 mod model;
 mod pages;
