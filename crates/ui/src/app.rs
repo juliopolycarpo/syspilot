@@ -2261,7 +2261,13 @@ impl Component for App {
                 }))
                 .grid_row(1)
                 .keyed_menu_items(menu)
-                .pane_custom_content(widgets::filled(Border::new(), in_pane.map(Into::into)))
+                .pane_custom_content(widgets::filled(
+                    Border::new(),
+                    // Some room between the box and the first page.
+                    in_pane.map(|find_box: Border| {
+                        find_box.margin(Thickness::new(0.0, 0.0, 0.0, widgets::GAP_SMALL)).into()
+                    }),
+                ))
                 .content(content);
 
         let show_advanced = model::show_advanced(self.language);
