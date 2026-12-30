@@ -319,7 +319,7 @@ fn scripted_states() -> Vec<EntryStatus> {
             "privacy.web-search",
             true,
             ActionState::Contested { retry_in_secs: 840 },
-            "dword:1",
+            "dword:0",
             23,
         ),
         entry(
@@ -367,8 +367,32 @@ fn unscripted_current(actions: &[Action]) -> &'static str {
     match actions.first() {
         Some(Action::Power(_)) => "AC 5, DC 5",
         Some(Action::Service(_)) => "manual",
-        _ => "dword:1",
+        _ => "(absent)",
     }
+}
+
+/// The value `action` leaves in place, in the form the engine reports it.
+fn value_in_place(action: &Action) -> String {
+    let index = |value: Option<u32>| value.map_or("-".to_owned(), |value| value.to_string());
+    match action {
+        Action::Registry(registry) => registry.data.to_string(),
+        Action::Service(service) => service.start.to_string(),
+        Action::Power(power) => format!("AC {}, DC {}", index(power.ac), index(power.dc)),
+        Action::Command(_) => String::new(),
+    }
+}
+
+/// Has an entry in place report what its actions set, as the service would:
+/// a page that shows "Applied" beside another value would teach a review the
+/// wrong thing.
+fn report_in_place(status: &mut EntryStatus, tweak: &Tweak) {
+    if status.state != ActionState::Compliant {
+        return;
+    }
+    let Some(actions) = tweak.actions_for(status.choice.as_deref()) else { return };
+    let report =
+        |action| ActionStatus { state: ActionState::Compliant, current: value_in_place(action) };
+    status.actions = actions.iter().map(report).collect();
 }
 
 fn states_for(catalog: &Catalog) -> Vec<EntryStatus> {
@@ -384,6 +408,7 @@ fn states_for(catalog: &Catalog) -> Vec<EntryStatus> {
             });
             if status.enabled {
                 status.choice = tweak.default_choice().map(|choice| choice.key.clone());
+                report_in_place(&mut status, tweak);
             }
             status
         })
@@ -1497,11 +1522,17 @@ fn change_tweaks(snapshot: &mut Snapshot, changes: &[TweakChange]) -> Result<(),
     }
     for TweakChange { id, keep } in changes {
         let enabled = *keep != Keep::LeaveAlone;
+        let tweak = snapshot.catalog.get(id).cloned();
         let status = entry_state(snapshot, id)?;
         status.enabled = enabled;
         status.choice = choices.get(id).cloned();
         status.drift_count = 0;
         status.state = if enabled { ActionState::Compliant } else { ActionState::Different };
+        if let Some(tweak) = &tweak {
+            let current = unscripted_current(&tweak.actions).to_owned();
+            status.actions = vec![ActionStatus { state: status.state.clone(), current }];
+            report_in_place(status, tweak);
+        }
         if let Some(profile) = &mut snapshot.profile {
             profile.enabled.retain(|enabled_id| enabled_id != id);
             profile.choices.remove(id);
@@ -2051,6 +2082,37 @@ mod tests {
                 "(demo state): expected a catalog entry with the ID | received: {}",
                 status.id
             );
+        }
+    }
+
+    /// Regression test: the page showed "Applied" on a tweak that sets 1,
+    /// over "Now: dword:0".
+    #[test]
+    fn an_applied_tweak_reports_the_values_it_sets() {
+        let demo = DemoBackend::new(Scenario::Healthy);
+        let turned_on = "privacy.cortana";
+        let change = TweakChange { id: turned_on.into(), keep: Keep::Default };
+        let mut snapshot = demo.load().unwrap();
+        change_tweaks(&mut snapshot, &[change]).unwrap();
+        let mut checked = Vec::new();
+        for status in snapshot.states.iter().filter(|s| s.enabled) {
+            let Some(tweak) = snapshot.catalog.get(&status.id) else { continue };
+            if status.state != ActionState::Compliant {
+                continue;
+            }
+            let wanted: Vec<String> = tweak
+                .actions_for(status.choice.as_deref())
+                .expect("the actions of a kept choice")
+                .iter()
+                .map(value_in_place)
+                .collect();
+            let reported: Vec<String> =
+                status.actions.iter().map(|action| action.current.clone()).collect();
+            assert_eq!(reported, wanted, "({}): expected the values it sets", status.id);
+            checked.push(status.id.as_str());
+        }
+        for id in ["privacy.advertising-id", turned_on] {
+            assert!(checked.contains(&id), "({id}): expected it applied | received: {checked:?}");
         }
     }
 
