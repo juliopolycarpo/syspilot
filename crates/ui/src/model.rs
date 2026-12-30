@@ -1523,29 +1523,61 @@ pub fn tweak_count(snapshot: &Snapshot, category: Category, level: ViewLevel) ->
 }
 
 /// What a category page says when it lists nothing and no filter is typed.
-/// `advanced_count` is how many entries the category has at the Advanced
-/// level (see [`tweak_count`]): only when the Advanced level has some is it
-/// pointed to, as the Simple level hides them.
-pub fn empty_listing_text(
-    level: ViewLevel,
-    advanced_count: usize,
-    language: Language,
-) -> &'static str {
-    if level == ViewLevel::Simple && advanced_count > 0 {
-        language.pick(Text {
-            en: "There is nothing here at the Simple level. The Advanced level lists the settings and checks of this page.",
-            pt_br: "Não há nada aqui no nível Simples. O nível Avançado lista as configurações e verificações desta página.",
-            es: "No hay nada aquí en el nivel Básico. El nivel Avanzado muestra la configuración y las comprobaciones de esta página.",
-            fr: "Il n'y a rien ici au niveau Simple. Le niveau Avancé affiche les paramètres et les vérifications de cette page.",
-        })
+/// `hidden` is how many entries [`hidden_count`] counts: when there are some,
+/// it is only the Simple level that has nothing.
+pub fn empty_listing_text(hidden: usize, language: Language) -> &'static str {
+    language.pick(if hidden > 0 {
+        Text {
+            en: "There is nothing here at the Simple level.",
+            pt_br: "Não há nada aqui no nível Simples.",
+            es: "No hay nada aquí en el nivel Básico.",
+            fr: "Il n'y a rien ici au niveau Simple.",
+        }
     } else {
-        language.pick(Text {
+        Text {
             en: "There is nothing here.",
             pt_br: "Não há nada aqui.",
             es: "No hay nada aquí.",
             fr: "Il n'y a rien ici.",
-        })
+        }
+    })
+}
+
+/// How many entries of `category` that match `filter` are left out at `level`.
+pub fn hidden_count(
+    snapshot: &Snapshot,
+    category: Category,
+    level: ViewLevel,
+    filter: &str,
+    language: Language,
+) -> usize {
+    let count = |level| tweak_rows(snapshot, category, level, filter, language).len();
+    match level {
+        ViewLevel::Simple => count(ViewLevel::Advanced) - count(ViewLevel::Simple),
+        ViewLevel::Advanced => 0,
     }
+}
+
+/// The line under a list that leaves out `hidden` entries, beside the button
+/// that shows them. While a filter is typed they are the ones that match it.
+pub fn hidden_text(hidden: usize, filtered: bool, language: Language) -> String {
+    let colon = syspilot_text::format::colon(language);
+    let text = language.pick(if filtered {
+        Text {
+            en: "Matching advanced settings and checks not shown",
+            pt_br: "Configurações e verificações avançadas correspondentes não exibidas",
+            es: "Ajustes y comprobaciones avanzados coincidentes sin mostrar",
+            fr: "Paramètres et vérifications avancés correspondants non affichés",
+        }
+    } else {
+        Text {
+            en: "Advanced settings and checks not shown",
+            pt_br: "Configurações e verificações avançadas não exibidas",
+            es: "Ajustes y comprobaciones avanzados sin mostrar",
+            fr: "Paramètres et vérifications avancés non affichés",
+        }
+    });
+    format!("{text}{colon} {hidden}")
 }
 
 /// What `tweak` needs that is off. An entry that is on says what it waits for
@@ -4986,48 +5018,43 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     }
 
     #[test]
-    fn an_empty_page_points_to_the_advanced_level_only_when_it_has_something() {
-        let simple = ViewLevel::Simple;
-        let cases = [
-            (simple, 5, true, "Simple level, Advanced has entries"),
-            (simple, 0, false, "Simple level, nothing at Advanced either"),
-            (ViewLevel::Advanced, 5, false, "already at the Advanced level"),
-            (ViewLevel::Advanced, 0, false, "Advanced level, empty category"),
-        ];
-        for (level, advanced, points, case) in cases {
-            let received = empty_listing_text(level, advanced, Language::English);
-            assert_eq!(
-                received.contains("The Advanced level lists"),
-                points,
-                "({case}): expected pointing to the Advanced level: {points} | received: {received:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn every_category_page_empty_at_the_simple_level_says_what_the_advanced_level_adds() {
-        // The text is only true if the Advanced level has entries for the
-        // page, and every page that lists a category shares it.
+    fn a_page_counts_what_the_simple_level_leaves_out() {
         use crate::backend::Backend;
         let snapshot = crate::demo::DemoBackend::new(crate::demo::Scenario::Healthy)
             .load()
             .expect("the demo loads");
+        let hidden = |category, level, filter: &str| {
+            hidden_count(&snapshot, category, level, filter, Language::English)
+        };
         for category in Category::ALL {
             let simple = tweak_count(&snapshot, category, ViewLevel::Simple);
             let advanced = tweak_count(&snapshot, category, ViewLevel::Advanced);
-            if simple == 0 {
-                let received = empty_listing_text(ViewLevel::Simple, advanced, Language::English);
-                assert!(
-                    advanced == 0 || received.contains("Advanced level"),
-                    "({category:?}, {advanced} entries at Advanced): expected the Advanced level pointed to | received: {received:?}"
-                );
-            }
+            assert_eq!(
+                hidden(category, ViewLevel::Simple, ""),
+                advanced - simple,
+                "({category:?} at the Simple level): expected what only Advanced lists"
+            );
+            assert_eq!(hidden(category, ViewLevel::Advanced, ""), 0, "({category:?} at Advanced)");
         }
-        let security = tweak_count(&snapshot, Category::Security, ViewLevel::Simple);
         assert_eq!(
-            security, 0,
-            "(Security at the Simple level): expected the empty page this text is for | received: {security} entries"
+            tweak_count(&snapshot, Category::Security, ViewLevel::Simple),
+            0,
+            "(Security at the Simple level): expected the empty page that needs the button"
         );
+        let matching = hidden(Category::Privacy, ViewLevel::Simple, "privacy.web-search");
+        assert_eq!(matching, 1, "(filter for an advanced entry): expected it counted alone");
+    }
+
+    #[test]
+    fn a_list_says_how_many_entries_it_leaves_out() {
+        let english = Language::English;
+        assert_eq!(hidden_text(41, false, english), "Advanced settings and checks not shown: 41");
+        assert_eq!(
+            hidden_text(1, true, english),
+            "Matching advanced settings and checks not shown: 1"
+        );
+        assert_eq!(empty_listing_text(0, english), "There is nothing here.");
+        assert_eq!(empty_listing_text(5, english), "There is nothing here at the Simple level.");
     }
 
     #[test]
